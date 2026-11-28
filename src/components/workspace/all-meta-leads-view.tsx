@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useMemo, useRef } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import { Table2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -30,7 +30,7 @@ import {
   type ActiveColumnSectionKey,
 } from '@/components/workspace/workspace-filters';
 import { WorkspaceActionsMenu } from '@/components/workspace/workspace-actions-menu';
-import { MetaExportButton } from '@/components/workspace/meta-export-dialog';
+import { MetaExportDialog } from '@/components/workspace/meta-export-dialog';
 import { ColumnsMenu } from '@/components/workspace/columns-menu';
 import { HiddenRowsMenu } from '@/components/workspace/hidden-rows-menu';
 import type { HiddenRowInfo } from '@/lib/flows/workspace-row-prefs';
@@ -364,6 +364,10 @@ export function AllMetaLeadsView(props: {
     kpiEmptyTitle,
     onClearKpiBucket,
   } = props;
+
+  // Export Excel dialog (opened from the Settings menu; starts at
+  // Step 1 Filters every time via the dialog's open reset).
+  const [exportOpen, setExportOpen] = useState(false);
 
   // Fixed All-view columns as shared Workspace flow-column entries
   // (spec order) plus the shared Latest Recording system column
@@ -944,12 +948,29 @@ export function AllMetaLeadsView(props: {
             >
               <SelectValue placeholder="All tables" />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent
+              className="max-w-[calc(100vw-2rem)]"
+              style={{
+                // Size to the longest table name instead of the
+                // trigger: never narrower than the trigger, never
+                // wider than the viewport. Inline style wins over
+                // the base `w-(--anchor-width)` class
+                // deterministically.
+                width: 'max-content',
+                minWidth: 'var(--anchor-width)',
+                maxWidth: 'calc(100vw - 2rem)',
+              }}
+            >
               <SelectItem value={SELECT_ALL_TABLES}>
                 All tables{tables.length > 0 ? ` (${tables.length})` : ''}
               </SelectItem>
               {tables.map((t) => (
-                <SelectItem key={t.flowId} value={t.flowId}>
+                <SelectItem
+                  key={t.flowId}
+                  value={t.flowId}
+                  title={t.tableName}
+                  className="[&>span]:min-w-0 [&>span]:shrink [&>span]:break-words [&>span]:whitespace-normal"
+                >
                   {t.tableName}
                 </SelectItem>
               ))}
@@ -1001,16 +1022,20 @@ export function AllMetaLeadsView(props: {
               ))}
             </SelectContent>
           </Select>
-          <MetaExportButton
-            tableId={ALL_META_LEADS_ID}
-            tableName="All_Meta_Leads"
-            isAllView
-            forms={tables.map((t) => ({
-              flowId: t.flowId,
-              tableName: t.tableName,
-            }))}
-            teamMembers={teamMembers}
-          />
+          {exportOpen ? (
+            <MetaExportDialog
+              tableId={ALL_META_LEADS_ID}
+              tableName="All_Meta_Leads"
+              isAllView
+              forms={tables.map((t) => ({
+                flowId: t.flowId,
+                tableName: t.tableName,
+              }))}
+              teamMembers={teamMembers}
+              open={exportOpen}
+              onOpenChange={setExportOpen}
+            />
+          ) : null}
           <WorkspaceActionsMenu
             filters={
               <WorkspaceFilters
@@ -1055,6 +1080,8 @@ export function AllMetaLeadsView(props: {
             onOpenAssignment={() => {}}
             showTravelSettings={false}
             onOpenTravelSettings={() => {}}
+            showExportExcel
+            onExportExcel={() => setExportOpen(true)}
           />
         </div>
       </div>

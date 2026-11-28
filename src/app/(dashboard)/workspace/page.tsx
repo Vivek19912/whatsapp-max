@@ -41,7 +41,7 @@ import {
   WorkspaceTableSelector,
 } from '@/components/workspace/workspace-header';
 import { WorkspaceActionsMenu } from '@/components/workspace/workspace-actions-menu';
-import { MetaExportButton } from '@/components/workspace/meta-export-dialog';
+import { MetaExportDialog } from '@/components/workspace/meta-export-dialog';
 import { WorkspaceFollowupKpis } from '@/components/workspace/workspace-followup-kpis';
 import {
   TableHScrollbar,
@@ -754,6 +754,10 @@ export default function WorkspacePage() {
   // Workspace actions menu with separate view / edit entries).
   const [travelDialogOpen, setTravelDialogOpen] = useState(false);
   const [travelViewMode, setTravelViewMode] = useState(false);
+  // Export Excel dialog for Meta tables (opened from the Settings
+  // menu; starts at Step 1 Filters every time via the dialog's
+  // open reset). Never offered for WhatsApp Flow tables.
+  const [exportOpen, setExportOpen] = useState(false);
   const [editingField, setEditingField] = useState<WorkspaceField | null>(null);
   // Workspace filters (Date over Submission Time + Assigned To over
   // the live roster). Applied state only — the panel owns its
@@ -3635,17 +3639,21 @@ export default function WorkspacePage() {
                   actions here. */}
                     <div className="flex shrink-0 items-center gap-2 lg:ml-auto">
                       {isMetaTable && !isAllMetaLeads && flowId ? (
-                        <MetaExportButton
-                          tableId={flowId}
-                          tableName={
-                            payload?.meta?.flowName ??
-                            activeFlowName ??
-                            'Meta_Leads'
-                          }
-                          isAllView={false}
-                          forms={[]}
-                          teamMembers={teamMembers}
-                        />
+                        exportOpen ? (
+                          <MetaExportDialog
+                            tableId={flowId}
+                            tableName={
+                              payload?.meta?.flowName ??
+                              activeFlowName ??
+                              'Meta_Leads'
+                            }
+                            isAllView={false}
+                            forms={[]}
+                            teamMembers={teamMembers}
+                            open={exportOpen}
+                            onOpenChange={setExportOpen}
+                          />
+                        ) : null
                       ) : null}
                       <WorkspaceActionsMenu
                         filters={
@@ -3712,6 +3720,10 @@ export default function WorkspacePage() {
                           setAssignmentViewMode(mode === 'view');
                           setAssignmentDialogOpen(true);
                         }}
+                        showExportExcel={
+                          isMetaTable && !isAllMetaLeads && !!flowId
+                        }
+                        onExportExcel={() => setExportOpen(true)}
                       />
                     </div>
                   </div>

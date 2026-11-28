@@ -84,6 +84,7 @@ describe('workspace actions menu trigger (single visible control)', () => {
     expect(html).not.toContain('Auto-send WhatsApp');
     expect(html).not.toContain('Add Column');
     expect(html).not.toContain('Travel CRM');
+    expect(html).not.toContain('Export Excel');
     expect(html).not.toContain('>View<');
     expect(html).not.toContain('>Edit<');
     expect(html).not.toContain('Configure Sheet');
@@ -120,6 +121,13 @@ describe('workspace actions menu panel (grouped, bounded, collision-aware)', () 
     expect(src).toContain('Add Column');
     expect(src).toContain('Assignment');
     expect(src).toContain('Travel CRM Settings');
+    expect(src).toContain('Export Excel');
+    // Meta-only entry with a download icon, opened via the
+    // page-level handler after the menu closes.
+    expect(src).toContain('showExportExcel');
+    expect(src).toContain('onExportExcel');
+    expect(src).toContain('runAndClose(onExportExcel)');
+    expect(src).toContain('Download');
     expect(src).toContain('onAddColumn');
     expect(src).toContain('onOpenAssignment');
     expect(src).toContain('onOpenTravelSettings');
@@ -258,6 +266,12 @@ describe('workspace page wires every tool through the single menu', () => {
     expect(src).toContain('canAddColumn={canEditSettings}');
     expect(src).toContain('showAssignment={isOwner}');
     expect(src).toContain('showTravelSettings={flowId !== null}');
+    // Export Excel is a Settings entry on Meta tables only
+    // (dialog mounts outside the menu, opens at Step 1).
+    expect(src).toContain('showExportExcel={');
+    expect(src).toContain('onExportExcel={() => setExportOpen(true)}');
+    expect(src).toContain('<MetaExportDialog');
+    expect(src).toContain('open={exportOpen}');
     // View opens the read-only dialog, Edit the full editor.
     expect(src).toContain("setAssignmentViewMode(mode === 'view')");
     expect(src).toContain('setAssignmentDialogOpen(true)');

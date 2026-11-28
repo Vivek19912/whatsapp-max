@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Download, Loader2 } from 'lucide-react';
+import { ArrowRight, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -70,30 +70,7 @@ function downloadBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
-export function MetaExportButton(props: MetaExportDialogProps) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="h-9 gap-1.5"
-        onClick={() => setOpen(true)}
-        aria-label="Export Excel"
-        title="Export Excel"
-      >
-        <Download className="h-4 w-4" aria-hidden />
-        <span className="hidden sm:inline">Export Excel</span>
-      </Button>
-      {open ? (
-        <MetaExportDialog {...props} open={open} onOpenChange={setOpen} />
-      ) : null}
-    </>
-  );
-}
-
-function MetaExportDialog(
+export function MetaExportDialog(
   props: MetaExportDialogProps & {
     open: boolean;
     onOpenChange: (v: boolean) => void;

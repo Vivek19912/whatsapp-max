@@ -829,12 +829,28 @@ describe('meta-export — options authorization', () => {
 });
 
 describe('meta-export — UI gates', () => {
-  it('export button appears only for meta tables (never whatsapp_flow)', () => {
+  it('export lives in Settings for meta tables only (never whatsapp_flow)', () => {
     const page = src('src/app/(dashboard)/workspace/page.tsx');
-    expect(page).toContain('MetaExportButton');
+    // The dialog mounts directly; no standalone toolbar button remains.
+    expect(page).toContain('MetaExportDialog');
+    expect(page).not.toContain('MetaExportButton');
+    // Gated to single Meta tables — WhatsApp tables never pass it.
     expect(page).toContain('isMetaTable && !isAllMetaLeads');
+    expect(page).toContain('showExportExcel={');
     const view = src('src/components/workspace/all-meta-leads-view.tsx');
-    expect(view).toContain('MetaExportButton');
+    expect(view).toContain('MetaExportDialog');
+    expect(view).not.toContain('MetaExportButton');
+    expect(view).toContain('showExportExcel');
+  });
+
+  it('settings menu offers Export Excel with a download icon', () => {
+    const menu = src('src/components/workspace/workspace-actions-menu.tsx');
+    expect(menu).toContain('Export Excel');
+    expect(menu).toContain('Download');
+    expect(menu).toContain('showExportExcel');
+    expect(menu).toContain('onExportExcel');
+    // Menu closes first, then the outside-mounted dialog opens at Step 1.
+    expect(menu).toContain('runAndClose(onExportExcel)');
   });
 });
 

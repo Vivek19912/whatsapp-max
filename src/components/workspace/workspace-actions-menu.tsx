@@ -1,7 +1,14 @@
 "use client";
 
 import { useState, type ComponentType, type ReactNode } from "react";
-import { Eye, Pencil, Plus, Settings2, UserPlus } from "lucide-react";
+import {
+  Download,
+  Eye,
+  Pencil,
+  Plus,
+  Settings2,
+  UserPlus,
+} from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -31,6 +38,15 @@ export interface WorkspaceActionsMenuProps {
   showTravelSettings?: boolean;
   /** Existing Travel CRM Settings handler (opens view or edit dialog). */
   onOpenTravelSettings: (mode: "view" | "edit") => void;
+  /**
+   * Meta-only: show the Export Excel entry (All Meta Leads and
+   * individual Meta Lead Ads tables; never WhatsApp Flow tables).
+   * The dialog itself lives outside this menu and is opened via
+   * onExportExcel, starting at Step 1 (Filters).
+   */
+  showExportExcel?: boolean;
+  /** Existing export-dialog opener (opens the two-step dialog). */
+  onExportExcel?: () => void;
 }
 
 /**
@@ -93,8 +109,8 @@ function SettingRow({
  * Workspace table tools: one compact Settings/Actions icon button
  * (tooltip + accessible label "Workspace actions"). Clicking it
  * opens a grouped popover — "Table tools" (Filters, Columns,
- * Hidden rows, Add Column, Travel CRM Settings) and "Automation
- * & assignment" (Assignment).
+ * Hidden rows, Add Column, Travel CRM Settings, Export Excel on
+ * Meta tables) and "Automation & assignment" (Assignment).
  *
  * The Filters / Columns / Hidden-rows entries reuse the exact
  * components (and handlers, permissions, filter state, and API
@@ -123,6 +139,8 @@ export function WorkspaceActionsMenu({
   onOpenAssignment,
   showTravelSettings = true,
   onOpenTravelSettings,
+  showExportExcel = false,
+  onExportExcel,
 }: WorkspaceActionsMenuProps) {
   const [open, setOpen] = useState(false);
 
@@ -131,7 +149,8 @@ export function WorkspaceActionsMenu({
     columns != null ||
     hiddenRows != null ||
     canAddColumn ||
-    showTravelSettings;
+    showTravelSettings ||
+    showExportExcel;
   const hasAutomation = showAssignment;
 
   function runAndClose(fn: () => void) {
@@ -186,6 +205,20 @@ export function WorkspaceActionsMenu({
                   onView={() => runAndClose(() => onOpenTravelSettings("view"))}
                   onEdit={() => runAndClose(() => onOpenTravelSettings("edit"))}
                 />
+              ) : null}
+              {showExportExcel && onExportExcel ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => runAndClose(onExportExcel)}
+                  aria-label="Export Excel"
+                  title="Export Excel"
+                  className="shrink-0 gap-1.5"
+                >
+                  <Download className="h-4 w-4" aria-hidden />
+                  Export Excel
+                </Button>
               ) : null}
             </div>
           </section>
