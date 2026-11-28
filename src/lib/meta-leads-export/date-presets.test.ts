@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveExportDateRange } from './date-presets';
+import {
+  EXPORT_DATE_PRESET_LABELS,
+  EXPORT_DATE_PRESETS,
+  resolveExportDateRange,
+} from './date-presets';
 
 const NOW = new Date('2026-11-28T15:30:00');
 
@@ -58,5 +62,32 @@ describe('resolveExportDateRange (Submission Time only)', () => {
         NOW
       )
     ).toThrow();
+  });
+
+  it('every preset has a human-readable label, never the raw value', () => {
+    expect(EXPORT_DATE_PRESETS).toHaveLength(8);
+    expect(EXPORT_DATE_PRESET_LABELS).toEqual({
+      allTime: 'All Time',
+      today: 'Today',
+      yesterday: 'Yesterday',
+      last7: 'Last 7 Days',
+      last30: 'Last 30 Days',
+      thisMonth: 'This Month',
+      lastMonth: 'Last Month',
+      custom: 'Custom Date Range',
+    });
+    for (const p of EXPORT_DATE_PRESETS) {
+      expect(EXPORT_DATE_PRESET_LABELS[p]).not.toBe(p);
+    }
+  });
+
+  it('month boundaries handle year transitions', () => {
+    const jan = new Date('2026-01-15T12:00:00');
+    const thisM = resolveExportDateRange('thisMonth', {}, jan)!;
+    expect(thisM.from).toBe(new Date(2026, 0, 1).toISOString());
+    expect(thisM.to).toBe(new Date(2026, 1, 1).toISOString());
+    const lastM = resolveExportDateRange('lastMonth', {}, jan)!;
+    expect(lastM.from).toBe(new Date(2025, 11, 1).toISOString());
+    expect(lastM.to).toBe(new Date(2026, 0, 1).toISOString());
   });
 });

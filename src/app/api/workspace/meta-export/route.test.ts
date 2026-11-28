@@ -133,16 +133,27 @@ function dedupeMockLeads(
   return [...byId.values()];
 }
 
+/** Half-open [from, to) over started_at, mirroring the real RPC. */
+function filterMockByDate(
+  rows: Array<Record<string, unknown>>,
+  params: Record<string, unknown>
+): Array<Record<string, unknown>> {
+  const from = params.p_started_from as string | null;
+  const to = params.p_started_to as string | null;
+  return rows.filter(
+    (r) =>
+      (!from || String(r.started_at) >= from) &&
+      (!to || String(r.started_at) < to)
+  );
+}
+
 /** Aggregate behind get_meta_export_form_counts in tests. */
 function mockFormCounts(params: Record<string, unknown>) {
   let rows = dedupeMockLeads([...h.rpcRows]);
   rows = rows.filter((r) => (r.account_id ?? 'acct-1') === h.accountId);
   const flowId = params.p_flow_id as string | null;
   if (flowId) rows = rows.filter((r) => r.flow_id === flowId);
-  const from = params.p_started_from as string | null;
-  const to = params.p_started_to as string | null;
-  if (from) rows = rows.filter((r) => String(r.started_at) >= from);
-  if (to) rows = rows.filter((r) => String(r.started_at) < to);
+  rows = filterMockByDate(rows, params);
   const rawAssignee =
     typeof params.p_assignee === 'string' ? params.p_assignee.trim() : '';
   rows = filterMockAssignee(rows, rawAssignee);
@@ -225,6 +236,9 @@ function fakeSupabase() {
       // Tenant scope mirrors the real RPC (account from auth.uid):
       // rows from other accounts never surface.
       rows = rows.filter((r) => (r.account_id ?? 'acct-1') === h.accountId);
+      // Submission Time window mirrors the real RPC half-open
+      // [from, to) over started_at.
+      rows = filterMockByDate(rows, params);
       // Honor the assignee filter the same way the real RPC does:
       // member ids match their own Assigned-To value rows,
       // 'unassigned' matches runs with no live assignment.
@@ -1550,6 +1564,120 @@ describe('meta-export — Step-1 form counts (counts=1)', () => {
     );
     expect(searched.status).toBe(200);
     expect(searched.body).toEqual(plain.body);
+  });
+
+  async function exportDataRowCount(query: string) {
+    const res = await GET(req(query));
+    expect(res.status).toBe(200);
+    const buf = await res.arrayBuffer();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    return wb.getWorksheet('Leads')!.rowCount - 1;
+  }
+
+  it('matching counts agree with the actual export for identical filters', async () => {
+    const window =
+      'dateFrom=2026-11-24T00:00:00.000Z&dateTo=2026-11-26T00:00:00.000Z';
+    // All view: only run-1 (2026-11-25) falls inside the window.
+    const { status, body } = await getCounts(
+      `?tableId=all-meta-leads&counts=1&${window}`
+    );
+    expect(status).toBe(200);
+    const exported = await exportDataRowCount(
+      `?tableId=all-meta-leads&${window}`
+    );
+    expect(exported).toBe(1);
+    expect(body?.all.matching).toBe(exported);
+    expect(byId(body).get('flow-meta-1')?.matching).toBe(1);
+    expect(byId(body).get('flow-meta-2')?.matching).toBe(0);
+    // Single-table agreement on the same window.
+    const single = await getCounts(`?tableId=flow-meta-1&counts=1&${window}`);
+    const singleExported = await exportDataRowCount(
+      `?tableId=flow-meta-1&${window}`
+    );
+    expect(single.body?.forms[0].matching).toBe(singleExported);
+    // Totals agree with the unfiltered export.
+    const totals = await getCounts('?tableId=all-meta-leads&counts=1');
+    const allExported = await exportDataRowCount('?tableId=all-meta-leads');
+    expect(totals.body?.all.total).toBe(allExported);
+    expect(allExported).toBe(2);
+  });
+
+  it('last-7-day and last-30-day windows produce different matching counts', async () => {
+    // Windows exactly as resolveExportDateRange('last7'/'last30')
+    // yields for NOW=2026-11-28 (see date-presets tests).
+    h.rpcRows = [
+      rpcRow({
+        run_id: 'run-a',
+        meta_lead_id: 'lead-a',
+        flow_id: 'flow-meta-1',
+        flow_name: 'Meta Lead Ads · Himachal Trip Instant Form',
+        started_at: '2026-11-25T10:00:00.000Z',
+      }),
+      rpcRow({
+        run_id: 'run-b',
+        meta_lead_id: 'lead-b',
+        flow_id: 'flow-meta-2',
+        flow_name: 'Meta Lead Ads · Rajasthan Instant Form',
+        started_at: '2026-11-10T10:00:00.000Z',
+      }),
+    ];
+    const last7 = await getCounts(
+      '?tableId=all-meta-leads&counts=1' +
+        '&dateFrom=2026-11-22T00:00:00.000Z&dateTo=2026-11-29T00:00:00.000Z'
+    );
+    expect(last7.body?.all).toEqual({ total: 2, matching: 1 });
+    // Totals are stable across windows; only matching moves.
+    expect(byId(last7.body).get('flow-meta-1')).toEqual({
+      flowId: 'flow-meta-1',
+      total: 1,
+      matching: 1,
+    });
+    expect(byId(last7.body).get('flow-meta-2')).toEqual({
+      flowId: 'flow-meta-2',
+      total: 1,
+      matching: 0,
+    });
+    const last30 = await getCounts(
+      '?tableId=all-meta-leads&counts=1' +
+        '&dateFrom=2026-10-30T00:00:00.000Z&dateTo=2026-11-29T00:00:00.000Z'
+    );
+    expect(last30.body?.all).toEqual({ total: 2, matching: 2 });
+    expect(byId(last30.body).get('flow-meta-2')?.matching).toBe(1);
+  });
+
+  it('month windows use calendar boundaries (half-open, no bleed)', async () => {
+    h.rpcRows = [
+      rpcRow({
+        run_id: 'run-nov',
+        meta_lead_id: 'lead-nov',
+        flow_id: 'flow-meta-1',
+        flow_name: 'Meta Lead Ads · Himachal Trip Instant Form',
+        // Exactly midnight Nov 1: belongs to November, not October.
+        started_at: '2026-11-01T00:00:00.000Z',
+      }),
+      rpcRow({
+        run_id: 'run-oct',
+        meta_lead_id: 'lead-oct',
+        flow_id: 'flow-meta-2',
+        flow_name: 'Meta Lead Ads · Rajasthan Instant Form',
+        started_at: '2026-10-31T12:00:00.000Z',
+      }),
+    ];
+    const thisMonth = await getCounts(
+      '?tableId=all-meta-leads&counts=1' +
+        '&dateFrom=2026-11-01T00:00:00.000Z&dateTo=2026-12-01T00:00:00.000Z'
+    );
+    expect(byId(thisMonth.body).get('flow-meta-1')?.matching).toBe(1);
+    expect(byId(thisMonth.body).get('flow-meta-2')?.matching).toBe(0);
+    const lastMonth = await getCounts(
+      '?tableId=all-meta-leads&counts=1' +
+        '&dateFrom=2026-10-01T00:00:00.000Z&dateTo=2026-11-01T00:00:00.000Z'
+    );
+    expect(byId(lastMonth.body).get('flow-meta-1')?.matching).toBe(0);
+    expect(byId(lastMonth.body).get('flow-meta-2')?.matching).toBe(1);
+    expect(thisMonth.body?.all.total).toBe(2);
+    expect(lastMonth.body?.all.total).toBe(2);
   });
 
   it('counts enforce the same gates as export', async () => {

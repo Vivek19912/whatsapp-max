@@ -24,15 +24,15 @@ function toCount(v: unknown): number {
 
 /**
  * Dropdown suffix for one option, e.g. " (250 total · 85
- * matching)". Empty string when counts are unavailable (still
- * loading or fetch failed) so the bare name renders instead of
- * a misleading zero.
+ * will be exported)". Empty string when counts are unavailable
+ * (still loading or fetch failed) so the bare name renders instead
+ * of a misleading zero.
  */
 export function formatFormCountsSuffix(
   counts: FormLeadCounts | null | undefined
 ): string {
   if (!counts) return '';
-  return ` (${toCount(counts.total)} total · ${toCount(counts.matching)} matching)`;
+  return ` (${toCount(counts.total)} total · ${toCount(counts.matching)} will be exported)`;
 }
 
 /**

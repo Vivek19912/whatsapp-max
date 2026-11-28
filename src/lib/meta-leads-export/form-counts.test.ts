@@ -7,14 +7,16 @@ import {
 } from './form-counts';
 
 describe('form-counts — dropdown labels', () => {
-  it('formats the total/matching suffix', () => {
+  it('formats the total/will-be-exported suffix', () => {
     const c: FormLeadCounts = { total: 250, matching: 85 };
-    expect(formatFormCountsSuffix(c)).toBe(' (250 total · 85 matching)');
+    expect(formatFormCountsSuffix(c)).toBe(
+      ' (250 total · 85 will be exported)'
+    );
   });
 
   it('renders zeros explicitly once counts are known', () => {
     expect(formatFormCountsSuffix({ total: 0, matching: 0 })).toBe(
-      ' (0 total · 0 matching)'
+      ' (0 total · 0 will be exported)'
     );
   });
 
@@ -25,11 +27,11 @@ describe('form-counts — dropdown labels', () => {
 
   it('floors fractional and clamps negative/garbage values', () => {
     expect(formatFormCountsSuffix({ total: 7.9, matching: -3 })).toBe(
-      ' (7 total · 0 matching)'
+      ' (7 total · 0 will be exported)'
     );
     expect(
       formatFormCountsSuffix({ total: Number.NaN, matching: 'x' as never })
-    ).toBe(' (0 total · 0 matching)');
+    ).toBe(' (0 total · 0 will be exported)');
   });
 });
 

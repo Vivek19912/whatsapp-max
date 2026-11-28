@@ -8,7 +8,6 @@ import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -45,7 +44,6 @@ import {
   type ExportColumnGroup,
   type SelectableExportColumn,
 } from '@/lib/meta-leads-export/column-selection';
-import { ALL_META_LEADS_ID } from '@/lib/workspace/all-meta-leads';
 import { MetaExportColumnsStep } from './meta-export-columns-step';
 
 interface MetaExportForm {
@@ -101,15 +99,7 @@ function MetaExportDialog(
     onOpenChange: (v: boolean) => void;
   }
 ) {
-  const {
-    tableId,
-    tableName,
-    isAllView,
-    forms,
-    teamMembers,
-    open,
-    onOpenChange,
-  } = props;
+  const { tableId, isAllView, forms, teamMembers, open, onOpenChange } = props;
   const [preset, setPreset] = useState<ExportDatePreset>('last30');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -135,6 +125,15 @@ function MetaExportDialog(
     FormLeadCounts
   > | null>(null);
   const [allCounts, setAllCounts] = useState<FormLeadCounts | null>(null);
+  // Batched roster fallback for a selected assignee missing from
+  // the page's teamMembers (removed teammate / stale roster): one
+  // account-scoped GET /api/account/members lookup per unknown id,
+  // cached for the dialog session. A null name means looked up but
+  // not found (renders "Unknown Agent", never the raw UUID).
+  const [rosterLookup, setRosterLookup] = useState<Record<
+    string,
+    string | null
+  > | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -152,6 +151,7 @@ function MetaExportDialog(
     setLoadingColumns(false);
     setFormCounts(null);
     setAllCounts(null);
+    setRosterLookup(null);
   }, [open, tableId]);
 
   // Stable key for the visible form set (the parent builds `forms`
@@ -176,6 +176,12 @@ function MetaExportDialog(
     } catch {
       return;
     }
+    // Clear stale counts the moment filters change: options fall
+    // back to bare names until the fresh fetch resolves, so a slow
+    // or failed request can never leave wrong numbers on screen.
+    // (Totals are refetched too — they are cheap aggregates.)
+    setFormCounts(null);
+    setAllCounts(null);
     let cancelled = false;
     const timer = setTimeout(() => {
       (async () => {
@@ -219,6 +225,42 @@ function MetaExportDialog(
     assignee,
     formIdsKey,
   ]);
+
+  // Resolve a selected assignee id that is absent from teamMembers
+  // (removed teammate / stale roster) with one batched, RLS-scoped
+  // roster read — the same GET /api/account/members source the
+  // page uses. Skipped for the sentinels, for roster hits, and for
+  // ids already looked up. The UUID stays the internal value; only
+  // the displayed name comes from the lookup.
+  useEffect(() => {
+    if (!open) return;
+    if (assignee === 'all' || assignee === 'unassigned') return;
+    if (teamMembers.some((m) => m.user_id === assignee)) return;
+    if (rosterLookup && assignee in rosterLookup) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/account/members', { cache: 'no-store' });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json().catch(() => null)) as {
+          members?: Array<{ user_id?: unknown; full_name?: unknown }>;
+        } | null;
+        const found = Array.isArray(data?.members)
+          ? data.members.find((m) => m?.user_id === assignee)
+          : undefined;
+        if (cancelled) return;
+        const name =
+          typeof found?.full_name === 'string' ? found.full_name : null;
+        setRosterLookup((prev) => ({ ...(prev ?? {}), [assignee]: name }));
+      } catch {
+        if (!cancelled)
+          setRosterLookup((prev) => ({ ...(prev ?? {}), [assignee]: null }));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, assignee, teamMembers, rosterLookup]);
 
   const canExport = useMemo(() => {
     if (!tableId) return false;
@@ -424,6 +466,26 @@ function MetaExportDialog(
     formFilter === '__all' || !selectedForm
       ? allFormsLabel
       : `${selectedForm.tableName}${formatFormCountsSuffix(formCounts?.[formFilter])}`;
+  // Submission Time and Assignment triggers likewise render
+  // human-readable labels, never raw enum values (`last30`,
+  // `all`, member ids). The menus already list labels; the closed
+  // trigger must agree with them. A selected id missing from the
+  // page roster resolves via the batched lookup below; ids that
+  // resolve to nobody render as "Unknown Agent", never the UUID.
+  const dateTriggerLabel = EXPORT_DATE_PRESET_LABELS[preset] ?? preset;
+  const assigneeMember: AssigneeMember | undefined =
+    teamMembers.find((m) => m.user_id === assignee) ??
+    (rosterLookup && assignee in rosterLookup
+      ? { user_id: assignee, full_name: rosterLookup[assignee] }
+      : undefined);
+  const assigneeTriggerLabel =
+    assignee === 'all'
+      ? 'All Agents'
+      : assignee === 'unassigned'
+        ? 'Unassigned'
+        : assigneeMember
+          ? assigneeDisplayName(assigneeMember)
+          : 'Unknown Agent';
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -437,13 +499,6 @@ function MetaExportDialog(
       >
         <DialogHeader>
           <DialogTitle>Export Excel</DialogTitle>
-          {step === 1 ? (
-            <DialogDescription>
-              {isAllView || tableId === ALL_META_LEADS_ID
-                ? `All Meta Leads — one worksheet combining every form. Filters narrow Submission Time and lead attributes.`
-                : `${tableName} — exports only this table's leads into one worksheet.`}
-            </DialogDescription>
-          ) : null}
         </DialogHeader>
 
         {step === 1 ? (
@@ -458,7 +513,9 @@ function MetaExportDialog(
                   }}
                 >
                   <SelectTrigger id="meta-export-date" className="h-9">
-                    <SelectValue placeholder="Date range" />
+                    <SelectValue placeholder="Date range">
+                      {dateTriggerLabel}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     {EXPORT_DATE_PRESETS.map((p) => (
@@ -532,6 +589,10 @@ function MetaExportDialog(
                       ))}
                     </SelectContent>
                   </Select>
+                  <p className="text-muted-foreground text-xs">
+                    Total leads shows all leads in the selected form. Will be
+                    exported shows how many leads match your selected filters.
+                  </p>
                 </div>
               ) : null}
 
@@ -544,7 +605,9 @@ function MetaExportDialog(
                   }}
                 >
                   <SelectTrigger id="meta-export-assignee" className="h-9">
-                    <SelectValue placeholder="All agents" />
+                    <SelectValue placeholder="All agents">
+                      {assigneeTriggerLabel}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Agents</SelectItem>

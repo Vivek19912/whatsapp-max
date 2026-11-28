@@ -49,6 +49,39 @@ describe('meta-export dialog — two-step workflow wiring', () => {
     expect(src).toContain('formatFormCountsSuffix(formCounts?.[formFilter])');
   });
 
+  it('Submission Time and Assignment triggers show labels, never raw values', () => {
+    // The closed triggers previously rendered the raw select values
+    // (`last30`, `all`) while the open menus showed labels.
+    expect(src).not.toContain('<SelectValue placeholder="Date range" />');
+    expect(src).not.toContain('<SelectValue placeholder="All agents" />');
+    expect(src).toContain('{dateTriggerLabel}');
+    expect(src).toContain('{assigneeTriggerLabel}');
+    expect(src).toContain('EXPORT_DATE_PRESET_LABELS[preset] ?? preset');
+    expect(src).not.toContain('>last30<');
+  });
+
+  it('Assignment shows agent names, never a UUID', () => {
+    // Options render names; the trigger resolves the roster first
+    // and falls back to one batched account/members read for ids
+    // missing from it (removed teammate / stale roster).
+    expect(src).toContain("fetch('/api/account/members'");
+    expect(src).toContain('rosterLookup');
+    expect(src).toContain('assignee in rosterLookup');
+    // Unresolvable ids render a safe fallback, never the raw UUID.
+    expect(src).toContain("'Unknown Agent'");
+    // The UUID stays the internal value for filters and export.
+    expect(src).toContain("qs.set('assignee', assignee)");
+    expect(src).toContain('value={m.user_id}');
+  });
+
+  it('Form dropdown explains the counts in plain language', () => {
+    expect(src).toContain('Total leads shows all leads in the selected form.');
+    expect(src).toContain('Will be');
+    expect(src).toContain(
+      'exported shows how many leads match your selected filters.'
+    );
+  });
+
   it('Step-1 counts refresh when Submission Time or Assignment changes', () => {
     expect(src).toContain("qs.set('counts', '1')");
     expect(src).toContain('normalizeFormCountsResponse');
@@ -68,6 +101,10 @@ describe('meta-export dialog — two-step workflow wiring', () => {
     expect(fx).not.toContain('search');
     expect(src).toContain('setFormCounts(normalized.byFlowId)');
     expect(src).toContain('setAllCounts(normalized.all)');
+    // Stale counts are cleared the moment filters change (bare
+    // names render until the fresh fetch resolves).
+    expect(fx).toContain('setFormCounts(null)');
+    expect(fx).toContain('setAllCounts(null)');
     // Counts never reach the export request.
     const buildStart = src.indexOf('const buildFilterParams');
     const buildEnd = src.indexOf('const handleNext');
