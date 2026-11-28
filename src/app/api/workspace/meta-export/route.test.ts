@@ -1680,6 +1680,47 @@ describe('meta-export — Step-1 form counts (counts=1)', () => {
     expect(lastMonth.body?.all.total).toBe(2);
   });
 
+  it('excludes zero-total forms server-side; aggregates cover eligible forms', async () => {
+    h.rpcRows = [
+      rpcRow({
+        run_id: 'run-1',
+        meta_lead_id: 'lead-1',
+        flow_id: 'flow-meta-1',
+      }),
+    ];
+    const { status, body } = await getCounts(
+      '?tableId=all-meta-leads&counts=1'
+    );
+    expect(status).toBe(200);
+    // flow-meta-2 has no leads: no option entry at all (not even a
+    // zero row that would confirm its existence via counts).
+    expect(body?.forms).toEqual([
+      { flowId: 'flow-meta-1', total: 1, matching: 1 },
+    ]);
+    expect(body?.all).toEqual({ total: 1, matching: 1 });
+  });
+
+  it('forms with leads but zero matching stay listed (exclusion keys on totals)', async () => {
+    // Window covers only run-1 (2026-11-25); run-2 (2026-11-20)
+    // falls outside, so flow-meta-2 keeps total 1, matching 0.
+    const { status, body } = await getCounts(
+      '?tableId=all-meta-leads&counts=1' +
+        '&dateFrom=2026-11-24T00:00:00.000Z&dateTo=2026-11-26T00:00:00.000Z'
+    );
+    expect(status).toBe(200);
+    // Date filtering must not hide the form: eligibility ignores it.
+    expect(body?.forms.map((f) => f.flowId).sort()).toEqual([
+      'flow-meta-1',
+      'flow-meta-2',
+    ]);
+    expect(byId(body).get('flow-meta-2')).toEqual({
+      flowId: 'flow-meta-2',
+      total: 1,
+      matching: 0,
+    });
+    expect(body?.all).toEqual({ total: 2, matching: 1 });
+  });
+
   it('counts enforce the same gates as export', async () => {
     expect((await getCounts('?tableId=flow-wa&counts=1')).status).toBe(400);
     expect(

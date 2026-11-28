@@ -12,7 +12,8 @@
 //   source=all|organic|paid, campaign, ad
 //   options=1 (distinct filter options, no file)
 //   columns=1 (available export columns, grouped — Step 2)
-//   counts=1 (per-form total + matching lead counts, no file)
+//   counts=1 (per-form total + matching lead counts, no file;
+//   zero-total forms excluded server-side, aggregates unchanged)
 //
 // Auth: getCurrentAccount (RLS). Agent isolation mirrors
 // GET /api/workspace/all-meta-leads (forced own assignee when
@@ -1007,13 +1008,22 @@ export async function GET(request: Request) {
       ]);
 
       // Intersect with the visible scope (agents never observe
-      // other tables' counts) and zero-fill visible forms with no
-      // leads so every dropdown option shows both counts.
-      const forms = visibleCountIds.map((flowId) => ({
-        flowId,
-        total: totals.get(flowId) ?? 0,
-        matching: matching.get(flowId) ?? 0,
-      }));
+      // other tables' counts) and exclude zero-total forms
+      // server-side by Total Leads (never by matching): a form with
+      // leads but none matching the dialog filters stays listed.
+      // Excluded rows contribute 0 to both aggregates, so `all`
+      // is identical with or without them.
+      const forms = visibleCountIds.flatMap((flowId) => {
+        const total = totals.get(flowId) ?? 0;
+        if (total <= 0) return [];
+        return [
+          {
+            flowId,
+            total,
+            matching: matching.get(flowId) ?? 0,
+          },
+        ];
+      });
       return NextResponse.json({
         all: {
           total: forms.reduce((sum, f) => sum + f.total, 0),

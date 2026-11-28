@@ -37,13 +37,12 @@ export function formatFormCountsSuffix(
 
 /**
  * Normalize a counts=1 response into All + per-flow counts.
- * Visible forms with no server entry are zero-filled so every
- * dropdown option shows both counts.
+ * Only flows the server lists are returned: zero-total forms are
+ * excluded server-side and never reintroduced here, so the
+ * dropdown can hide them by key presence. Unknown/malformed
+ * entries are dropped.
  */
-export function normalizeFormCountsResponse(
-  data: unknown,
-  visibleFlowIds: readonly string[]
-): FormCountsResponse {
+export function normalizeFormCountsResponse(data: unknown): FormCountsResponse {
   const byFlowId: Record<string, FormLeadCounts> = {};
   const forms = (data as { forms?: unknown } | null)?.forms;
   if (Array.isArray(forms)) {
@@ -59,9 +58,6 @@ export function normalizeFormCountsResponse(
         matching: toCount(entry.matching),
       };
     }
-  }
-  for (const id of visibleFlowIds) {
-    byFlowId[id] ??= { total: 0, matching: 0 };
   }
   const all = (data as { all?: unknown } | null)?.all as
     { total?: unknown; matching?: unknown } | null | undefined;

@@ -199,10 +199,7 @@ function MetaExportDialog(
           if (!res.ok || cancelled) return;
           const data = await res.json().catch(() => null);
           if (cancelled) return;
-          const normalized = normalizeFormCountsResponse(
-            data,
-            formIdsKey === '' ? [] : formIdsKey.split('|')
-          );
+          const normalized = normalizeFormCountsResponse(data);
           setFormCounts(normalized.byFlowId);
           setAllCounts(normalized.all);
         } catch {
@@ -480,7 +477,7 @@ function MetaExportDialog(
       : undefined);
   const assigneeTriggerLabel =
     assignee === 'all'
-      ? 'All Agents'
+      ? 'All Salesperson'
       : assignee === 'unassigned'
         ? 'Unassigned'
         : assigneeMember
@@ -577,7 +574,13 @@ function MetaExportDialog(
                       }}
                     >
                       <SelectItem value="__all">{allFormsLabel}</SelectItem>
-                      {forms.map((f) => (
+                      {/* While counts load, list every form bare; once
+                        loaded, only forms the server returned (Total
+                        Leads > 0 — never filtered by matching). */}
+                      {(formCounts === null
+                        ? forms
+                        : forms.filter((f) => f.flowId in formCounts)
+                      ).map((f) => (
                         <SelectItem
                           key={f.flowId}
                           value={f.flowId}
@@ -605,12 +608,12 @@ function MetaExportDialog(
                   }}
                 >
                   <SelectTrigger id="meta-export-assignee" className="h-9">
-                    <SelectValue placeholder="All agents">
+                    <SelectValue placeholder="All salesperson">
                       {assigneeTriggerLabel}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">All Agents</SelectItem>
+                    <SelectItem value="all">All Salesperson</SelectItem>
                     <SelectItem value="unassigned">Unassigned</SelectItem>
                     {teamMembers.map((m) => (
                       <SelectItem key={m.user_id} value={m.user_id}>

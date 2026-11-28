@@ -58,6 +58,10 @@ describe('meta-export dialog — two-step workflow wiring', () => {
     expect(src).toContain('{assigneeTriggerLabel}');
     expect(src).toContain('EXPORT_DATE_PRESET_LABELS[preset] ?? preset');
     expect(src).not.toContain('>last30<');
+    // Assignment "all" option reads "All Salesperson"; the internal
+    // value stays `all`.
+    expect(src).toContain('All Salesperson');
+    expect(src).toContain('<SelectItem value="all">All Salesperson');
   });
 
   it('Assignment shows agent names, never a UUID', () => {
@@ -80,6 +84,14 @@ describe('meta-export dialog — two-step workflow wiring', () => {
     expect(src).toContain(
       'exported shows how many leads match your selected filters.'
     );
+  });
+
+  it('hides zero-total forms once counts load; lists all while loading', () => {
+    // While loading (formCounts null) every form renders bare;
+    // once loaded, only server-returned flows (Total Leads > 0 —
+    // never filtered by matching) render as options.
+    expect(src).toContain('formCounts === null');
+    expect(src).toContain('forms.filter((f) => f.flowId in formCounts)');
   });
 
   it('Step-1 counts refresh when Submission Time or Assignment changes', () => {
