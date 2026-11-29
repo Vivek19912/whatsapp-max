@@ -334,4 +334,100 @@ describe('buildMetaLeadsWorkbook', () => {
       })
     ).rejects.toThrow(/reference sheet/);
   });
+
+  it('writes Asia/Kolkata wall-clock dates as genuine Excel dates', async () => {
+    const buf = await buildMetaLeadsWorkbook({
+      columns: [
+        {
+          key: 'submission_time',
+          header: 'Submission Time',
+          kind: 'date',
+          group: 'basic',
+          numFmt: 'dd-mm-yyyy hh:mm AM/PM',
+        },
+        {
+          key: 'follow_up',
+          header: 'Next Follow-up',
+          kind: 'date',
+          group: 'management',
+          numFmt: 'dd-mm-yyyy hh:mm AM/PM',
+        },
+        {
+          key: 'last_contact',
+          header: 'Last Contact Date',
+          kind: 'date',
+          group: 'management',
+          numFmt: 'dd-mm-yyyy',
+        },
+      ],
+      rows: [
+        {
+          submission_time: new Date('2026-11-27T05:17:29.000Z'),
+          follow_up: new Date('2026-11-28T03:30:00.000Z'),
+          last_contact: new Date('2026-11-27T18:45:00.000Z'),
+        },
+        { submission_time: null, follow_up: null, last_contact: null },
+      ],
+    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Uint8Array.from(buf).buffer);
+    const ws = wb.getWorksheet('Leads')!;
+    const header = ws.getRow(1).values as unknown[];
+    const idxOf = (h: string) =>
+      (header as unknown[]).findIndex((v) => v === h);
+    const sub = ws.getRow(2).getCell(idxOf('Submission Time'));
+    const fup = ws.getRow(2).getCell(idxOf('Next Follow-up'));
+    const lcd = ws.getRow(2).getCell(idxOf('Last Contact Date'));
+    // Genuine Date values (sortable/filterable), never plain text.
+    for (const cell of [sub, fup, lcd]) {
+      expect(cell.value).toBeInstanceOf(Date);
+    }
+    const wall = (v: unknown) => {
+      const d = v as Date;
+      return [
+        d.getUTCFullYear(),
+        d.getUTCMonth() + 1,
+        d.getUTCDate(),
+        d.getUTCHours(),
+        d.getUTCMinutes(),
+      ].join('-');
+    };
+    // 05:17 UTC -> 10:47 IST; 03:30 UTC next day -> 09:00 IST.
+    expect(wall(sub.value)).toBe('2026-11-27-10-47');
+    expect(wall(fup.value)).toBe('2026-11-28-9-0');
+    // 18:45 UTC Nov 27 = 00:15 IST Nov 28 (correct IST calendar date).
+    expect(wall(lcd.value)).toBe('2026-11-28-0-15');
+    expect(sub.numFmt).toBe('dd-mm-yyyy hh:mm AM/PM');
+    expect(lcd.numFmt).toBe('dd-mm-yyyy');
+    // Empty dates stay empty, never epoch text.
+    expect(ws.getRow(3).getCell(idxOf('Submission Time')).value).toBeNull();
+    expect(ws.getRow(3).getCell(idxOf('Next Follow-up')).value).toBeNull();
+    expect(ws.getRow(3).getCell(idxOf('Last Contact Date')).value).toBeNull();
+  });
+
+  it('keeps chronological order after the IST shift', async () => {
+    const buf = await buildMetaLeadsWorkbook({
+      columns: [
+        {
+          key: 'submission_time',
+          header: 'Submission Time',
+          kind: 'date',
+          group: 'basic',
+        },
+      ],
+      rows: [
+        { submission_time: new Date('2026-11-26T20:00:00.000Z') },
+        { submission_time: new Date('2026-11-26T21:00:00.000Z') },
+        { submission_time: new Date('2026-11-27T05:00:00.000Z') },
+      ],
+    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Uint8Array.from(buf).buffer);
+    const ws = wb.getWorksheet('Leads')!;
+    const serials = [2, 3, 4].map(
+      (r) => (ws.getRow(r).getCell(1).value as Date).getTime()
+    );
+    expect(serials[0]).toBeLessThan(serials[1]);
+    expect(serials[1]).toBeLessThan(serials[2]);
+  });
 });

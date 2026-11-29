@@ -2063,3 +2063,180 @@ describe('meta-export — Form Answers without labels + Form Questions sheet', (
     expect(rows).toEqual(['Rajasthan Instant Form']);
   });
 });
+
+describe('meta-export - Asia/Kolkata wall-clock dates in Excel', () => {
+  async function sheet(query: string): Promise<ExcelJS.Worksheet> {
+    const res = await GET(req(query));
+    expect(res.status).toBe(200);
+    const buf = await res.arrayBuffer();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    const ws = wb.getWorksheet('Leads');
+    expect(ws).toBeDefined();
+    return ws!;
+  }
+
+  function cellDate(
+    ws: ExcelJS.Worksheet,
+    row: number,
+    header: string
+  ): unknown {
+    const headerVals = ws.getRow(1).values as unknown[];
+    const idx = (headerVals as unknown[]).findIndex((v) => v === header);
+    return ws.getRow(row).getCell(idx).value;
+  }
+
+  function wallUTC(v: unknown): string {
+    const d = v as Date;
+    return [
+      d.getUTCFullYear(),
+      d.getUTCMonth() + 1,
+      d.getUTCDate(),
+      d.getUTCHours(),
+      d.getUTCMinutes(),
+    ].join('-');
+  }
+
+  function seedIstRuns() {
+    h.rpcRows = [
+      rpcRow({
+        run_id: 'run-ist-1',
+        meta_lead_id: 'lead-ist-1',
+        flow_id: 'flow-meta-1',
+        started_at: '2026-11-27T05:17:29.000Z',
+        ended_at: '2026-11-27T05:17:29.000Z',
+        contact_name: 'Rupan Das',
+        vars: { full_name: 'Rupan Das' },
+      }),
+      rpcRow({
+        run_id: 'run-ist-2',
+        meta_lead_id: 'lead-ist-2',
+        flow_id: 'flow-meta-2',
+        flow_name: 'Meta Lead Ads · Rajasthan Instant Form',
+        meta_form_db_id: 'mdb-2',
+        started_at: '2026-11-27T03:16:41.000Z',
+        ended_at: '2026-11-27T03:16:41.000Z',
+        contact_name: 'Dattatray Sinare',
+        vars: { full_name: 'Dattatray Sinare' },
+      }),
+      rpcRow({
+        run_id: 'run-ist-3',
+        meta_lead_id: 'lead-ist-3',
+        flow_id: 'flow-meta-1',
+        started_at: null,
+        ended_at: null,
+        contact_name: 'No Time',
+        vars: { full_name: 'No Time' },
+      }),
+    ];
+    h.fields.push({
+      id: 'f-nfd',
+      account_id: 'acct-1',
+      flow_id: 'flow-meta-1',
+      name: 'Next Follow-up Date & Time',
+      field_type: 'text',
+      options: null,
+      default_value: null,
+      position: 9,
+    });
+    h.values.push(
+      {
+        account_id: 'acct-1',
+        field_id: 'f-nfd',
+        flow_run_id: 'run-ist-1',
+        value_text: '2026-11-28T03:30:00.000Z',
+      },
+      {
+        account_id: 'acct-1',
+        field_id: 'f-nfd',
+        flow_run_id: 'run-ist-3',
+        value_text: 'not-a-date',
+      }
+    );
+    h.fields.push({
+      id: 'f-lcd-ist',
+      account_id: 'acct-1',
+      flow_id: 'flow-meta-1',
+      name: 'Last Contact Date',
+      field_type: 'date',
+      options: null,
+      default_value: null,
+      position: 10,
+    });
+    h.values.push({
+      account_id: 'acct-1',
+      field_id: 'f-lcd-ist',
+      flow_run_id: 'run-ist-1',
+      value_text: '2026-11-27T18:45:00.000Z',
+    });
+  }
+
+  it('All view renders Submission Time in IST, not UTC (production cases)', async () => {
+    seedIstRuns();
+    const ws = await sheet('?tableId=all-meta-leads');
+    const run1 = cellDate(ws, 2, 'Submission Time');
+    const run2 = cellDate(ws, 3, 'Submission Time');
+    expect(run1).toBeInstanceOf(Date);
+    expect(run2).toBeInstanceOf(Date);
+    // 2026-11-27T05:17:29Z -> 27-11-2026 10:47 AM IST (Workspace).
+    expect(wallUTC(run1)).toBe('2026-11-27-10-47');
+    // 2026-11-27T03:16:41Z -> 27-11-2026 08:46 AM IST (Workspace).
+    expect(wallUTC(run2)).toBe('2026-11-27-8-46');
+    expect(ws.getRow(2).getCell(2).numFmt).toBe('dd-mm-yyyy hh:mm AM/PM');
+  });
+
+  it('single-table export matches the All view IST rendering', async () => {
+    seedIstRuns();
+    const ws = await sheet('?tableId=flow-meta-1');
+    const run1 = cellDate(ws, 2, 'Submission Time');
+    expect(run1).toBeInstanceOf(Date);
+    expect(wallUTC(run1)).toBe('2026-11-27-10-47');
+  });
+
+  it('Next Follow-up converts to IST with time preserved', async () => {
+    seedIstRuns();
+    const ws = await sheet('?tableId=all-meta-leads');
+    const fup = cellDate(ws, 2, 'Follow-up information');
+    expect(fup).toBeInstanceOf(Date);
+    // 03:30 UTC Nov 28 -> 09:00 IST Nov 28.
+    expect(wallUTC(fup)).toBe('2026-11-28-9-0');
+  });
+
+  it('Last Contact Date uses the IST calendar date, even near UTC midnight', async () => {
+    seedIstRuns();
+    const ws = await sheet('?tableId=all-meta-leads');
+    const headerVals = ws.getRow(1).values as unknown[];
+    const idx = (headerVals as unknown[]).findIndex(
+      (v) => v === 'Last Contact Date'
+    );
+    const lcd = ws.getRow(2).getCell(idx).value;
+    expect(lcd).toBeInstanceOf(Date);
+    // 18:45 UTC Nov 27 = 00:15 IST Nov 28 (correct IST calendar date).
+    expect(wallUTC(lcd)).toBe('2026-11-28-0-15');
+    expect(ws.getRow(2).getCell(idx).numFmt).toBe('dd-mm-yyyy');
+  });
+
+  it('empty dates stay empty and invalid strings pass through untouched', async () => {
+    seedIstRuns();
+    const ws = await sheet('?tableId=all-meta-leads');
+    const headerVals = ws.getRow(1).values as unknown[];
+    const idx = (headerVals as unknown[]).findIndex(
+      (v) => v === 'Submission Time'
+    );
+    // run-ist-3 has no Submission Time at all.
+    expect(ws.getRow(4).getCell(idx).value).toBeNull();
+    // Invalid follow-up text never becomes a date (existing safe fallback).
+    const bad = cellDate(ws, 4, 'Follow-up information');
+    expect(bad instanceof Date ? 'DATE' : String(bad)).toBe('Invalid Date');
+  });
+
+  it('serials encode exactly one +05:30 shift (no double conversion)', async () => {
+    seedIstRuns();
+    const ws = await sheet('?tableId=all-meta-leads');
+    const v = cellDate(ws, 2, 'Submission Time') as Date;
+    // Excel serial (ms) == original UTC instant + exactly 5.5 hours.
+    expect(v.getTime() - Date.parse('2026-11-27T05:17:29.000Z')).toBe(
+      5.5 * 3600 * 1000
+    );
+  });
+});

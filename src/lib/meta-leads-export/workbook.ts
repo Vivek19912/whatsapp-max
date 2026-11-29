@@ -13,6 +13,7 @@
 import ExcelJS from 'exceljs';
 
 import { EXPORT_SHEET_NAME, sanitizeExcelValue } from './constants';
+import { toExcelISTWallClock } from './ist-dates';
 import type { ExportColumnGroup } from './column-selection';
 
 export interface ExportColumn {
@@ -243,9 +244,15 @@ export async function buildMetaLeadsWorkbook(args: {
       }
       if (c.kind === 'date') {
         const d = v instanceof Date ? v : new Date(String(v));
-        values[c.key] = Number.isNaN(d.getTime())
-          ? sanitizeExcelValue(String(v))
-          : d;
+        if (Number.isNaN(d.getTime())) {
+          values[c.key] = sanitizeExcelValue(String(v));
+          continue;
+        }
+        // Asia/Kolkata wall clock as the serial (Excel has no
+        // timezone; the UTC instant would render 5:30 behind the
+        // Workspace display). Genuine Date, so sorting and
+        // filtering keep working.
+        values[c.key] = toExcelISTWallClock(d) ?? d;
         continue;
       }
       if (c.kind === 'number' && typeof v === 'number') {
@@ -286,8 +293,10 @@ export async function buildMetaLeadsWorkbook(args: {
       const r = extraWs.addRow(
         row.map((v) => {
           if (v === null || v === undefined || v === '') return null;
-          if (v instanceof Date)
-            return Number.isNaN(v.getTime()) ? String(v) : v;
+          if (v instanceof Date) {
+            if (Number.isNaN(v.getTime())) return String(v);
+            return toExcelISTWallClock(v) ?? v;
+          }
           if (typeof v === 'number') return v;
           return sanitizeExcelValue(v);
         })
