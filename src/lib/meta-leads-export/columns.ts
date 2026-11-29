@@ -29,6 +29,9 @@ import { groupExportColumnKey } from './column-selection';
 /** Excel display format for Submission Time: `28-11-2026 05:34 PM`. */
 export const SUBMISSION_TIME_NUM_FMT = 'dd-mm-yyyy hh:mm AM/PM';
 
+/** Excel display format for Follow-up information: `30-11-2026 11:30 AM`. */
+export const FOLLOW_UP_DATETIME_NUM_FMT = 'dd-mm-yyyy hh:mm AM/PM';
+
 /** Excel display format for date-only columns (Last Contact Date). */
 export const DATE_ONLY_NUM_FMT = 'dd-mm-yyyy';
 
@@ -58,6 +61,11 @@ function isLastContactDateColumn(header: string): boolean {
       .toLowerCase()
       .replace(/[\s_]+/g, '') === 'lastcontactdate'
   );
+}
+
+/** True for the Next Follow-up business field (any casing). */
+function isFollowUpDateTimeColumn(name: string): boolean {
+  return /next.?follow.?up/i.test(name.trim());
 }
 
 export interface WorkspaceFieldLite {
@@ -181,7 +189,11 @@ export function buildSingleTableExportColumns(args: {
       key,
       header: label,
       kind: /follow-up|date|time/i.test(f.name) ? 'date' : 'text',
-      ...(isLastContactDateColumn(label) ? { numFmt: DATE_ONLY_NUM_FMT } : {}),
+      ...(isLastContactDateColumn(label)
+        ? { numFmt: DATE_ONLY_NUM_FMT }
+        : isFollowUpDateTimeColumn(f.name)
+          ? { numFmt: FOLLOW_UP_DATETIME_NUM_FMT }
+          : {}),
       group: groupExportColumnKey(key),
     });
   }
@@ -306,6 +318,7 @@ export function buildAllMetaExportColumns(args: {
         key: 'follow_up',
         header: 'Follow-up information',
         kind: 'date',
+        numFmt: FOLLOW_UP_DATETIME_NUM_FMT,
         group: groupExportColumnKey('follow_up'),
       });
   }

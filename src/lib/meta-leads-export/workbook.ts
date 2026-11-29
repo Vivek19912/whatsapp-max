@@ -13,7 +13,12 @@
 import ExcelJS from 'exceljs';
 
 import { EXPORT_SHEET_NAME, sanitizeExcelValue } from './constants';
-import { toExcelISTWallClock } from './ist-dates';
+import { EXPORT_LISTS_SHEET_NAME } from './dropdowns';
+import {
+  istWallClockToDate,
+  parseExportDateTime,
+  toExcelISTWallClock,
+} from './ist-dates';
 import type { ExportColumnGroup } from './column-selection';
 
 export interface ExportColumn {
@@ -43,6 +48,27 @@ export interface ExportColumn {
 
 export interface ExportRow {
   [key: string]: string | number | Date | boolean | null | undefined;
+}
+
+/**
+ * Excel dropdown (data validation) for one export column.
+ *
+ * Only genuinely selectable Workspace columns receive entries —
+ * never Form Answers, free text, names, phones, dates, or numbers.
+ * `options` applies to every data cell in the column; `perRow`
+ * (parallel to `rows`) overrides per cell for flow-specific option
+ * sets, with null/undefined entries meaning "no dropdown for this
+ * cell" (e.g. the row's form has no such field). Values are never
+ * touched — validation only offers picks, including for cells whose
+ * stored value is empty or legacy (outside the list).
+ */
+export interface ExportCellDropdown {
+  /** Column key (matches ExportColumn.key). */
+  columnKey: string;
+  /** Shared options for every data cell in the column. */
+  options?: readonly string[];
+  /** Per-row options (parallel to rows); null = no dropdown here. */
+  perRow?: ReadonlyArray<readonly string[] | null | undefined>;
 }
 
 /**
@@ -108,6 +134,25 @@ function fitWidths(headers: string[], baseWidths: number[]): number[] {
   });
 }
 
+/**
+ * One date-kind cell value: genuine Excel date (IST wall clock),
+ * null for empty, or the verbatim string when the value is not a
+ * recognizable datetime. Recognized shapes — real Dates, ISO/zoned
+ * instants, date-only days, and bare `YYYY-MM-DD HH:mm` wall-clock
+ * readings — always resolve deterministically (never the server's
+ * local timezone) and are never shifted twice: instants shift once,
+ * wall-clock readings are used as-is.
+ */
+function exportDateCellValue(v: unknown): Date | string | null {
+  if (v === null || v === undefined || v === '') return null;
+  const parsed = parseExportDateTime(v);
+  if (!parsed) {
+    return sanitizeExcelValue(typeof v === 'string' ? v : String(v)) as string;
+  }
+  if (parsed.kind === 'istWall') return istWallClockToDate(parsed.wall);
+  return toExcelISTWallClock(parsed.date) ?? parsed.date;
+}
+
 function columnLetter(n: number): string {
   let s = '';
   let i = n;
@@ -117,6 +162,98 @@ function columnLetter(n: number): string {
     i = Math.floor((i - 1) / 26);
   }
   return s;
+}
+
+/**
+ * Normalize one option list for validation use: trimmed,
+ * non-empty, order-preserving dedupe. Empty results carry no
+ * dropdown.
+ */
+function cleanOptions(list: readonly string[] | null | undefined): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const v of list ?? []) {
+    if (typeof v !== 'string') continue;
+    const t = v.trim();
+    if (t === '' || seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+  }
+  return out;
+}
+
+/**
+ * Excel dropdowns for selectable columns, sourced from range
+ * references on a hidden helper sheet (never inline comma lists,
+ * so commas/quotes/`=` inside option names stay intact and long
+ * lists never hit the inline-length limit). Identical option sets
+ * share one helper column; values, formats, widths, styling,
+ * freeze, and autofilter are untouched. The helper sheet is
+ * veryHidden, so the only visible sheets stay Leads (+ Form
+ * Questions when present). No validation is added when there is
+ * nothing to validate (no dropdowns, no data rows, or every list
+ * empty) — those workbooks keep their exact prior structure.
+ */
+function applyDropdownValidations(
+  workbook: ExcelJS.Workbook,
+  ws: ExcelJS.Worksheet,
+  columns: ExportColumn[],
+  rowCount: number,
+  dropdowns: ExportCellDropdown[] | undefined
+): void {
+  if (!dropdowns || dropdowns.length === 0 || rowCount === 0) return;
+  const indexByKey = new Map<string, number>();
+  columns.forEach((c, idx) => {
+    if (!indexByKey.has(c.key)) indexByKey.set(c.key, idx + 1);
+  });
+  // Per data-cell option list (1-based column, 0-based row).
+  const cellLists = new Map<string, string[]>();
+  for (const d of dropdowns) {
+    const col = indexByKey.get(d.columnKey);
+    if (col === undefined) continue;
+    const shared = cleanOptions(d.options);
+    for (let r = 0; r < rowCount; r += 1) {
+      const per = d.perRow?.[r];
+      const list = per !== null && per !== undefined ? cleanOptions(per) : shared;
+      if (list.length === 0) continue;
+      cellLists.set(`${col}:${r}`, list);
+    }
+  }
+  if (cellLists.size === 0) return;
+  // Dedupe identical lists (order-sensitive) to shared ranges.
+  const rangeByList = new Map<string, string>();
+  const helper = workbook.addWorksheet(EXPORT_LISTS_SHEET_NAME);
+  helper.state = 'veryHidden';
+  let helperCol = 0;
+  const rangeFor = (list: string[]): string => {
+    const key = JSON.stringify(list);
+    const hit = rangeByList.get(key);
+    if (hit) return hit;
+    helperCol += 1;
+    const letter = columnLetter(helperCol);
+    list.forEach((opt, i) => {
+      // Same formula-injection guard as data cells: a leading
+      // text marker forces text display, and the dropdown shows
+      // the same text the data cells hold.
+      const safe =
+        typeof sanitizeExcelValue(opt) === 'string'
+          ? (sanitizeExcelValue(opt) as string)
+          : opt;
+      helper.getRow(i + 1).getCell(helperCol).value = safe;
+    });
+    const ref = `'${EXPORT_LISTS_SHEET_NAME}'!$${letter}$1:$${letter}$${list.length}`;
+    rangeByList.set(key, ref);
+    return ref;
+  };
+  for (const [cellKey, list] of cellLists) {
+    const [colStr, rowStr] = cellKey.split(':');
+    const cell = ws.getRow(Number(rowStr) + 2).getCell(Number(colStr));
+    cell.dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: [rangeFor(list)],
+    };
+  }
 }
 
 /** Excel row height (pt) of one wrapped Calibri-11 text line. */
@@ -199,6 +336,12 @@ export async function buildMetaLeadsWorkbook(args: {
    * this and keep their exact single-worksheet structure.
    */
   extraSheets?: ExtraWorksheet[];
+  /**
+   * Excel dropdowns (data validation) for selectable columns.
+   * Values, headers, order, formats, styling, freeze, and
+   * autofilter are untouched — validation only offers picks.
+   */
+  dropdowns?: ExportCellDropdown[];
 }): Promise<Buffer> {
   const { columns, rows } = args;
   if (rows.length + 1 > 1_048_576) {
@@ -238,21 +381,12 @@ export async function buildMetaLeadsWorkbook(args: {
     const values: Record<string, unknown> = {};
     for (const c of columns) {
       const v = row[c.key];
-      if (v === null || v === undefined || v === '') {
-        values[c.key] = null;
+      if (c.kind === 'date') {
+        values[c.key] = exportDateCellValue(v);
         continue;
       }
-      if (c.kind === 'date') {
-        const d = v instanceof Date ? v : new Date(String(v));
-        if (Number.isNaN(d.getTime())) {
-          values[c.key] = sanitizeExcelValue(String(v));
-          continue;
-        }
-        // Asia/Kolkata wall clock as the serial (Excel has no
-        // timezone; the UTC instant would render 5:30 behind the
-        // Workspace display). Genuine Date, so sorting and
-        // filtering keep working.
-        values[c.key] = toExcelISTWallClock(d) ?? d;
+      if (v === null || v === undefined || v === '') {
+        values[c.key] = null;
         continue;
       }
       if (c.kind === 'number' && typeof v === 'number') {
@@ -308,6 +442,10 @@ export async function buildMetaLeadsWorkbook(args: {
     }
     freezeAndFilter(extraWs, extra.headers.length);
   }
+
+  // Hidden validation lists last, so user-facing sheets (Leads,
+  // Form Questions) keep their order and the helper stays unseen.
+  applyDropdownValidations(workbook, ws, columns, rows.length, args.dropdowns);
 
   const buf = await workbook.xlsx.writeBuffer();
   return Buffer.from(buf as ArrayBuffer);

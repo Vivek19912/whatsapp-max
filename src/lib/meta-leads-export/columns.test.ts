@@ -5,6 +5,7 @@ import {
   buildSingleTableExportColumns,
   DATE_ONLY_NUM_FMT,
   filterColumnsByKeys,
+  FOLLOW_UP_DATETIME_NUM_FMT,
   resolveExportHeader,
   SUBMISSION_TIME_NUM_FMT,
 } from './columns';
@@ -170,9 +171,26 @@ describe('meta-leads-export columns (reuse Workspace logic)', () => {
     expect(byHeader.get('Last Contact Date')?.kind).toBe('date');
     expect(byHeader.get('Last Contact Date')?.numFmt).toBe(DATE_ONLY_NUM_FMT);
     expect(DATE_ONLY_NUM_FMT).toBe('dd-mm-yyyy');
-    // Unrelated date columns keep the workbook default format.
+    // Follow-up keeps time in dd-mm-yyyy 12-hour AM/PM (IST wall clock).
     expect(byHeader.get('Next Follow-up Date & Time')?.kind).toBe('date');
-    expect(byHeader.get('Next Follow-up Date & Time')?.numFmt).toBeUndefined();
+    expect(byHeader.get('Next Follow-up Date & Time')?.numFmt).toBe(
+      FOLLOW_UP_DATETIME_NUM_FMT
+    );
+    expect(FOLLOW_UP_DATETIME_NUM_FMT).toBe('dd-mm-yyyy hh:mm AM/PM');
+  });
+
+  it('Follow-up information uses dd-mm-yyyy hh:mm AM/PM in the All view', () => {
+    const cols = buildAllMetaExportColumns({ tables: [], fieldsByFlow: {} });
+    const byKey = new Map(cols.map((c) => [c.key, c]));
+    expect(byKey.get('follow_up')?.header).toBe('Follow-up information');
+    expect(byKey.get('follow_up')?.kind).toBe('date');
+    expect(byKey.get('follow_up')?.numFmt).toBe(
+      'dd-mm-yyyy hh:mm AM/PM'
+    );
+    // Submission Time and Last Contact Date formats are untouched.
+    expect(byKey.get('submission_time')?.numFmt).toBe(
+      SUBMISSION_TIME_NUM_FMT
+    );
   });
 
   it('drops the duplicate dynamic phone question column, keeps system Column D', () => {

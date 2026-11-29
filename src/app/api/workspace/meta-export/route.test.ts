@@ -9,6 +9,13 @@ import ExcelJS from 'exceljs';
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  CALL_STATUS_OPTIONS,
+  FOLLOW_UP_STATUS_OPTIONS,
+  LEAD_TYPE_OPTIONS,
+  STAGE_OPTIONS,
+} from '@/lib/flows/workspace-defaults';
+
 const root = process.cwd();
 const src = (p: string) => readFileSync(`${root}/${p}`, 'utf8');
 
@@ -1987,10 +1994,10 @@ describe('meta-export — Form Answers without labels + Form Questions sheet', (
   it('All Meta Leads workbook has exactly Leads + Form Questions sheets', async () => {
     seedTwoForms();
     const wb = await workbook('?tableId=all-meta-leads');
-    expect(wb.worksheets.map((ws) => ws.name)).toEqual([
-      'Leads',
-      'Form Questions',
-    ]);
+    // User-facing sheets only — the validation helper stays hidden.
+    expect(
+      wb.worksheets.filter((ws) => ws.state === 'visible').map((ws) => ws.name)
+    ).toEqual(['Leads', 'Form Questions']);
   });
 
   it('Form Answers holds answers only, in order, with blanks keeping positions', async () => {
@@ -2035,11 +2042,10 @@ describe('meta-export — Form Answers without labels + Form Questions sheet', (
 
   it('column selection keeps both sheets; single tables stay single-sheet', async () => {
     seedTwoForms();
+    const visibleNames = (wb: ExcelJS.Workbook) =>
+      wb.worksheets.filter((ws) => ws.state === 'visible').map((ws) => ws.name);
     const sub = await workbook('?tableId=all-meta-leads&col=name&col=form_answers');
-    expect(sub.worksheets.map((ws) => ws.name)).toEqual([
-      'Leads',
-      'Form Questions',
-    ]);
+    expect(visibleNames(sub)).toEqual(['Leads', 'Form Questions']);
     const header = sub.getWorksheet('Leads')!.getRow(1).values as unknown[];
     expect((header as unknown[]).slice(1).map(String)).toEqual([
       'Name',
@@ -2049,7 +2055,7 @@ describe('meta-export — Form Answers without labels + Form Questions sheet', (
     expect(sub.getWorksheet('Form Questions')!.rowCount).toBe(4);
 
     const single = await workbook('?tableId=flow-meta-1');
-    expect(single.worksheets.map((ws) => ws.name)).toEqual(['Leads']);
+    expect(visibleNames(single)).toEqual(['Leads']);
   });
 
   it('questions sheet follows the form filter scope', async () => {
@@ -2202,6 +2208,39 @@ describe('meta-export - Asia/Kolkata wall-clock dates in Excel', () => {
     expect(wallUTC(fup)).toBe('2026-11-28-9-0');
   });
 
+  it('Follow-up information uses dd-mm-yyyy hh:mm AM/PM in the All view', async () => {
+    seedIstRuns();
+    const ws = await sheet('?tableId=all-meta-leads');
+    const headerVals = ws.getRow(1).values as unknown[];
+    const idx = (headerVals as unknown[]).findIndex(
+      (v) => v === 'Follow-up information'
+    );
+    expect(idx).toBeGreaterThan(0);
+    expect(ws.getRow(2).getCell(idx).numFmt).toBe('dd-mm-yyyy hh:mm AM/PM');
+    // Submission Time and Last Contact Date formats are untouched.
+    const subIdx = (headerVals as unknown[]).findIndex(
+      (v) => v === 'Submission Time'
+    );
+    expect(ws.getRow(2).getCell(subIdx).numFmt).toBe(
+      'dd-mm-yyyy hh:mm AM/PM'
+    );
+    expect(ws.getRow(2).getCell(idx).value).toBeInstanceOf(Date);
+  });
+
+  it('single-table Next Follow-up matches the All view IST rendering', async () => {
+    seedIstRuns();
+    const ws = await sheet('?tableId=flow-meta-1');
+    const headerVals = ws.getRow(1).values as unknown[];
+    const idx = (headerVals as unknown[]).findIndex(
+      (v) => v === 'Next Follow-up Date & Time'
+    );
+    expect(idx).toBeGreaterThan(0);
+    const cell = ws.getRow(2).getCell(idx);
+    expect(cell.value).toBeInstanceOf(Date);
+    expect(wallUTC(cell.value)).toBe('2026-11-28-9-0');
+    expect(cell.numFmt).toBe('dd-mm-yyyy hh:mm AM/PM');
+  });
+
   it('Last Contact Date uses the IST calendar date, even near UTC midnight', async () => {
     seedIstRuns();
     const ws = await sheet('?tableId=all-meta-leads');
@@ -2225,9 +2264,9 @@ describe('meta-export - Asia/Kolkata wall-clock dates in Excel', () => {
     );
     // run-ist-3 has no Submission Time at all.
     expect(ws.getRow(4).getCell(idx).value).toBeNull();
-    // Invalid follow-up text never becomes a date (existing safe fallback).
+    // Invalid follow-up text stays verbatim, never coerced into a date.
     const bad = cellDate(ws, 4, 'Follow-up information');
-    expect(bad instanceof Date ? 'DATE' : String(bad)).toBe('Invalid Date');
+    expect(bad instanceof Date ? 'DATE' : String(bad)).toBe('not-a-date');
   });
 
   it('serials encode exactly one +05:30 shift (no double conversion)', async () => {
@@ -2238,5 +2277,266 @@ describe('meta-export - Asia/Kolkata wall-clock dates in Excel', () => {
     expect(v.getTime() - Date.parse('2026-11-27T05:17:29.000Z')).toBe(
       5.5 * 3600 * 1000
     );
+  });
+});
+
+describe('meta-export — Workspace-matching Excel dropdowns', () => {
+  async function book(query: string) {
+    const res = await GET(req(query));
+    expect(res.status).toBe(200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await res.arrayBuffer());
+    return wb;
+  }
+
+  function colIdx(ws: ExcelJS.Worksheet, header: string): number {
+    const vals = ws.getRow(1).values as unknown[];
+    const idx = (vals as unknown[]).findIndex((v) => v === header);
+    expect(idx).toBeGreaterThan(0);
+    return idx;
+  }
+
+  function dvOf(ws: ExcelJS.Worksheet, row: number, col: number) {
+    return (
+      ws.getRow(row).getCell(col) as unknown as {
+        dataValidation?: { type?: string; formulae?: string[] };
+      }
+    ).dataValidation;
+  }
+
+  /** Resolve a `'_Lists'!$X$1:$X$N` formula to its option values. */
+  function listFor(wb: ExcelJS.Workbook, formula: string): string[] {
+    const m = /^'_Lists'!\$([A-Z]+)\$(\d+):\$([A-Z]+)\$(\d+)$/.exec(formula);
+    expect(m).not.toBeNull();
+    const helper = wb.getWorksheet('_Lists')!;
+    const colLetter = m![1];
+    const col = colLetter
+      .split('')
+      .reduce((n, ch) => n * 26 + (ch.charCodeAt(0) - 64), 0);
+    const out: string[] = [];
+    for (let r = Number(m![2]); r <= Number(m![4]); r += 1) {
+      out.push(String(helper.getRow(r).getCell(col).value ?? ''));
+    }
+    return out;
+  }
+
+  function allHelperLists(wb: ExcelJS.Workbook): string[][] {
+    const helper = wb.getWorksheet('_Lists');
+    if (!helper) return [];
+    const out: string[][] = [];
+    for (let c = 1; c <= helper.columnCount; c += 1) {
+      const col: string[] = [];
+      for (let r = 1; r <= helper.rowCount; r += 1) {
+        const v = helper.getRow(r).getCell(c).value;
+        if (v === null || v === undefined || v === '') break;
+        col.push(String(v));
+      }
+      if (col.length > 0) out.push(col);
+    }
+    return out;
+  }
+
+  function seedDropdownFlows() {
+    h.profiles = [
+      { user_id: 'u-1', full_name: 'Aarav', account_id: 'acct-1', created_at: '2026-01-01' },
+      { user_id: 'u-2', full_name: 'Bina', account_id: 'acct-1', created_at: '2026-01-02' },
+    ];
+    const std = (flow: string, p: number, extra: Record<string, unknown>) => ({
+      account_id: 'acct-1',
+      flow_id: flow,
+      position: p,
+      default_value: null,
+      ...extra,
+    });
+    h.fields = [
+      std('flow-meta-1', 0, { id: 'f1-asg', name: 'Assigned To', field_type: 'single_select', options: ['Unassigned'] }),
+      std('flow-meta-1', 1, { id: 'f1-type', name: 'Lead Type', field_type: 'single_select', options: [...LEAD_TYPE_OPTIONS] }),
+      std('flow-meta-1', 2, { id: 'f1-stage', name: 'Stage', field_type: 'single_select', options: [...STAGE_OPTIONS] }),
+      std('flow-meta-1', 3, { id: 'f1-call', name: 'Call Status', field_type: 'single_select', options: [...CALL_STATUS_OPTIONS] }),
+      std('flow-meta-1', 4, { id: 'f1-fus', name: 'Follow-Up Status', field_type: 'single_select', options: [...FOLLOW_UP_STATUS_OPTIONS] }),
+      std('flow-meta-1', 5, { id: 'f1-nfu', name: 'Next Follow-up Date & Time', field_type: 'datetime', options: null }),
+      std('flow-meta-1', 6, { id: 'f1-note', name: 'Notes', field_type: 'text', options: null }),
+      std('flow-meta-2', 0, { id: 'f2-asg', name: 'Assigned To', field_type: 'single_select', options: ['Unassigned'] }),
+      std('flow-meta-2', 1, { id: 'f2-type', name: 'Lead Type', field_type: 'single_select', options: [...LEAD_TYPE_OPTIONS] }),
+      std('flow-meta-2', 2, { id: 'f2-stage', name: 'Stage', field_type: 'single_select', options: [...STAGE_OPTIONS] }),
+      std('flow-meta-2', 3, { id: 'f2-call', name: 'Call Status', field_type: 'single_select', options: [...CALL_STATUS_OPTIONS] }),
+      // Flow 2 customizes Follow-Up Status: must never merge with flow 1.
+      std('flow-meta-2', 4, { id: 'f2-fus', name: 'Follow-Up Status', field_type: 'single_select', options: ['Waiting', 'Done'] }),
+      std('flow-meta-2', 5, { id: 'f2-nfu', name: 'Next Follow-up Date & Time', field_type: 'datetime', options: null }),
+    ];
+    h.rpcRows = [
+      rpcRow({
+        run_id: 'run-dd-1',
+        flow_id: 'flow-meta-1',
+        meta_lead_id: 'lead-dd-1',
+        vars: { full_name: 'Aarav', phone_number: '+911111', city: 'Manali' },
+      }),
+      rpcRow({
+        run_id: 'run-dd-2',
+        flow_id: 'flow-meta-2',
+        flow_name: 'Meta Lead Ads · Rajasthan Instant Form',
+        meta_form_db_id: 'mdb-2',
+        meta_lead_id: 'lead-dd-2',
+        vars: { full_name: 'Bina', phone_number: '+912222', city: 'Jaipur' },
+      }),
+    ];
+    h.values = [
+      { account_id: 'acct-1', field_id: 'f1-asg', flow_run_id: 'run-dd-1', value_text: 'u-1' },
+      { account_id: 'acct-1', field_id: 'f1-type', flow_run_id: 'run-dd-1', value_text: 'Hot' },
+      { account_id: 'acct-1', field_id: 'f1-stage', flow_run_id: 'run-dd-1', value_text: 'Qualified' },
+      { account_id: 'acct-1', field_id: 'f1-call', flow_run_id: 'run-dd-1', value_text: 'Connected' },
+      { account_id: 'acct-1', field_id: 'f1-fus', flow_run_id: 'run-dd-1', value_text: 'Booked' },
+      { account_id: 'acct-1', field_id: 'f1-note', flow_run_id: 'run-dd-1', value_text: 'Ring twice' },
+      { account_id: 'acct-1', field_id: 'f2-asg', flow_run_id: 'run-dd-2', value_text: 'u-2' },
+      { account_id: 'acct-1', field_id: 'f2-type', flow_run_id: 'run-dd-2', value_text: 'Warm' },
+      { account_id: 'acct-1', field_id: 'f2-stage', flow_run_id: 'run-dd-2', value_text: 'Contacted' },
+      { account_id: 'acct-1', field_id: 'f2-call', flow_run_id: 'run-dd-2', value_text: 'Busy' },
+      { account_id: 'acct-1', field_id: 'f2-fus', flow_run_id: 'run-dd-2', value_text: 'Waiting' },
+    ];
+  }
+
+  it('All view Type/Stage/Call Status match the configured options', async () => {
+    seedDropdownFlows();
+    const wb = await book('?tableId=all-meta-leads');
+    const ws = wb.getWorksheet('Leads')!;
+    for (const [header, expected] of [
+      ['Type', [...LEAD_TYPE_OPTIONS]],
+      ['Stage', [...STAGE_OPTIONS]],
+      ['Call Status', [...CALL_STATUS_OPTIONS]],
+    ] as const) {
+      const idx = colIdx(ws, header);
+      const dv = dvOf(ws, 2, idx);
+      expect(dv?.type).toBe('list');
+      expect(listFor(wb, dv!.formulae![0])).toEqual(expected);
+      // Second row (other form, same canonical set) shares the list.
+      expect(dvOf(ws, 3, idx)?.formulae?.[0]).toBe(dv!.formulae![0]);
+    }
+    // Existing values preserved.
+    expect(ws.getRow(2).getCell(colIdx(ws, 'Type')).value).toBe('Hot');
+    expect(ws.getRow(3).getCell(colIdx(ws, 'Stage')).value).toBe('Contacted');
+  });
+
+  it('All view Assigned To shows roster names, never UUIDs', async () => {
+    seedDropdownFlows();
+    const wb = await book('?tableId=all-meta-leads');
+    const ws = wb.getWorksheet('Leads')!;
+    const idx = colIdx(ws, 'Assigned To');
+    const dv = dvOf(ws, 2, idx);
+    expect(dv?.type).toBe('list');
+    const opts = listFor(wb, dv!.formulae![0]);
+    expect(opts).toEqual(['Unassigned', 'Aarav', 'Bina']);
+    for (const o of opts) expect(o).not.toMatch(/^[0-9a-f-]{36}$/i);
+    // Resolved display values preserved (raw UUIDs never in cells).
+    expect(ws.getRow(2).getCell(idx).value).toBe('Aarav');
+    expect(ws.getRow(3).getCell(idx).value).toBe('Bina');
+  });
+
+  it('All view Follow-Up Status keeps per-form lists without merging', async () => {
+    seedDropdownFlows();
+    const wb = await book('?tableId=all-meta-leads');
+    const ws = wb.getWorksheet('Leads')!;
+    const idx = colIdx(ws, 'Follow-Up Status');
+    const f1 = dvOf(ws, 2, idx)?.formulae?.[0];
+    const f2 = dvOf(ws, 3, idx)?.formulae?.[0];
+    expect(f1).toBeDefined();
+    expect(f2).toBeDefined();
+    expect(f1).not.toBe(f2);
+    expect(listFor(wb, f1!)).toEqual([...FOLLOW_UP_STATUS_OPTIONS]);
+    expect(listFor(wb, f2!)).toEqual(['Waiting', 'Done']);
+    // No merged list anywhere in the helper.
+    for (const l of allHelperLists(wb)) {
+      expect(l).not.toEqual([...FOLLOW_UP_STATUS_OPTIONS, 'Waiting', 'Done']);
+    }
+    expect(ws.getRow(2).getCell(idx).value).toBe('Booked');
+    expect(ws.getRow(3).getCell(idx).value).toBe('Waiting');
+  });
+
+  it('Form Answers, text, phone, and date columns have no dropdown', async () => {
+    seedDropdownFlows();
+    const wb = await book('?tableId=all-meta-leads');
+    const ws = wb.getWorksheet('Leads')!;
+    for (const header of [
+      'Form Answers',
+      'Name',
+      'Phone Number',
+      'Submission Time',
+      'Follow-up information',
+      'Meta Lead Ads Table',
+      'Source',
+    ]) {
+      const idx = colIdx(ws, header);
+      expect(dvOf(ws, 2, idx)).toBeUndefined();
+      expect(dvOf(ws, 3, idx)).toBeUndefined();
+    }
+  });
+
+  it('single-table export uses only its own form options', async () => {
+    seedDropdownFlows();
+    const wb = await book('?tableId=flow-meta-1');
+    const ws = wb.getWorksheet('Leads')!;
+    expect(
+      wb.worksheets.filter((w) => w.state === 'visible').map((w) => w.name)
+    ).toEqual(['Leads']);
+    // Stored "Lead Type" renders under its "Type" display alias.
+    const typeIdx = colIdx(ws, 'Type');
+    const dv = dvOf(ws, 2, typeIdx);
+    expect(listFor(wb, dv!.formulae![0])).toEqual([...LEAD_TYPE_OPTIONS]);
+    const fusIdx = colIdx(ws, 'Follow-Up Status');
+    expect(listFor(wb, dvOf(ws, 2, fusIdx)!.formulae![0])).toEqual([
+      ...FOLLOW_UP_STATUS_OPTIONS,
+    ]);
+    // Flow 2's custom list leaks nowhere into this export.
+    for (const l of allHelperLists(wb)) {
+      expect(l).not.toContain('Waiting');
+    }
+    const asgIdx = colIdx(ws, 'Assigned To');
+    expect(listFor(wb, dvOf(ws, 2, asgIdx)!.formulae![0])).toEqual([
+      'Unassigned',
+      'Aarav',
+      'Bina',
+    ]);
+    // Notes (text) and Next Follow-up (datetime) stay plain cells.
+    expect(dvOf(ws, 2, colIdx(ws, 'Notes'))).toBeUndefined();
+    expect(dvOf(ws, 2, colIdx(ws, 'Next Follow-up Date & Time'))).toBeUndefined();
+    expect(ws.getRow(2).getCell(colIdx(ws, 'Notes')).value).toBe('Ring twice');
+  });
+
+  it('form filter scopes dropdown options to the included form', async () => {
+    seedDropdownFlows();
+    const wb = await book('?tableId=all-meta-leads&formId=flow-meta-2');
+    const ws = wb.getWorksheet('Leads')!;
+    expect(ws.rowCount).toBe(2);
+    const idx = colIdx(ws, 'Follow-Up Status');
+    expect(listFor(wb, dvOf(ws, 2, idx)!.formulae![0])).toEqual(['Waiting', 'Done']);
+    const lists = allHelperLists(wb);
+    expect(lists).not.toContainEqual([...FOLLOW_UP_STATUS_OPTIONS]);
+  });
+
+  it('restricted agents never observe other forms option sets', async () => {
+    seedDropdownFlows();
+    h.role = 'agent';
+    h.restricted = true;
+    h.userId = 'u-1';
+    const wb = await book('?tableId=all-meta-leads');
+    const ws = wb.getWorksheet('Leads')!;
+    // Only the agent's own lead exports.
+    expect(ws.rowCount).toBe(2);
+    expect(ws.getRow(2).getCell(colIdx(ws, 'Assigned To')).value).toBe('Aarav');
+    for (const l of allHelperLists(wb)) {
+      expect(l).not.toContain('Waiting');
+    }
+  });
+
+  it('visible sheets stay Leads + Form Questions with a hidden helper', async () => {
+    seedDropdownFlows();
+    const wb = await book('?tableId=all-meta-leads');
+    expect(wb.worksheets.map((w) => w.name)).toEqual([
+      'Leads',
+      'Form Questions',
+      '_Lists',
+    ]);
+    expect(wb.getWorksheet('Leads')!.state).toBe('visible');
+    expect(wb.getWorksheet('Form Questions')!.state).toBe('visible');
+    expect(wb.getWorksheet('_Lists')!.state).toBe('veryHidden');
   });
 });

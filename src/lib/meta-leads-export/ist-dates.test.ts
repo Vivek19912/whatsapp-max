@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   EXPORT_TIME_ZONE,
   formatISTForExport,
+  istWallClockToDate,
+  parseExportDateTime,
   toExcelISTWallClock,
 } from './ist-dates';
 
@@ -113,5 +115,59 @@ describe('toExcelISTWallClock — UTC instant to IST wall clock', () => {
     expect(toExcelISTWallClock(invalid)).toBe(invalid);
     expect(formatISTForExport(null)).toBe('');
     expect(formatISTForExport(new Date('not-a-date'))).toBe('');
+  });
+});
+
+describe('parseExportDateTime — wall clock vs instant', () => {
+  it('parses bare wall-clock readings as IST wall time (no shift)', () => {
+    const bare = parseExportDateTime('2026-11-30 11:30');
+    expect(bare).not.toBeNull();
+    expect(bare?.kind).toBe('istWall');
+    if (bare && bare.kind === 'istWall') {
+      expect(istWallClockToDate(bare.wall).toISOString()).toBe(
+        '2026-11-30T11:30:00.000Z'
+      );
+    }
+    // Dot separator, T separator, single-digit parts all behave the same.
+    expect(parseExportDateTime('2026-11-30 11.30')?.kind).toBe('istWall');
+    expect(parseExportDateTime('2026-11-30T11:30')?.kind).toBe('istWall');
+    expect(parseExportDateTime('2026-1-5 9:05')?.kind).toBe('istWall');
+  });
+
+  it('treats explicit UTC markers as instants (shift applies)', () => {
+    const a = parseExportDateTime('2026-11-30 11:30 UTC');
+    expect(a?.kind).toBe('instant');
+    const b = parseExportDateTime('2026-11-30T11:30:00Z');
+    expect(b?.kind).toBe('instant');
+    const c = parseExportDateTime('2026-11-30T11:30:00+05:30');
+    expect(c?.kind).toBe('instant');
+    if (a?.kind === 'instant') {
+      expect(a.date.toISOString()).toBe('2026-11-30T11:30:00.000Z');
+    }
+  });
+
+  it('keeps ISO instants and date-only days on the instant path', () => {
+    expect(parseExportDateTime('2026-11-27T05:17:29.000Z')?.kind).toBe(
+      'instant'
+    );
+    expect(parseExportDateTime('2026-11-27')?.kind).toBe('instant');
+  });
+
+  it('rejects impossible calendar dates and non-dates', () => {
+    expect(parseExportDateTime('2026-02-30 10:00')).toBeNull();
+    expect(parseExportDateTime('2026-13-01 10:00')).toBeNull();
+    expect(parseExportDateTime('2026-11-30 25:00')).toBeNull();
+    expect(parseExportDateTime('not-a-date')).toBeNull();
+    expect(parseExportDateTime('')).toBeNull();
+    expect(parseExportDateTime(null)).toBeNull();
+    expect(parseExportDateTime(123)).toBeNull();
+    expect(parseExportDateTime(new Date('nope'))).toBeNull();
+  });
+
+  it('passes real Dates through as instants', () => {
+    const d = new Date('2026-11-27T05:17:29.000Z');
+    const out = parseExportDateTime(d);
+    expect(out?.kind).toBe('instant');
+    if (out?.kind === 'instant') expect(out.date).toBe(d);
   });
 });

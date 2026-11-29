@@ -102,3 +102,38 @@ export async function fetchAssigneeDisplayNames(
   }
   return out;
 }
+
+/**
+ * Full account roster for the Assigned-To Excel dropdown — the same
+ * source the Workspace editor uses (GET /api/account/members reads
+ * the caller's account profiles ordered by creation). Account-scoped
+ * and never throws: failures yield an empty roster so the export
+ * still succeeds with values intact, just without the dropdown.
+ */
+export async function fetchAssigneeRoster(
+  supabase: SupabaseClient,
+  accountId: string
+): Promise<AssigneeMember[]> {
+  try {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('user_id, full_name')
+      .eq('account_id', accountId)
+      .order('created_at', { ascending: true });
+    if (error || !data) return [];
+    const out: AssigneeMember[] = [];
+    for (const p of data as Array<{
+      user_id?: unknown;
+      full_name?: unknown;
+    }>) {
+      if (typeof p.user_id !== 'string' || p.user_id.trim() === '') continue;
+      out.push({
+        user_id: p.user_id,
+        full_name: typeof p.full_name === 'string' ? p.full_name : null,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}

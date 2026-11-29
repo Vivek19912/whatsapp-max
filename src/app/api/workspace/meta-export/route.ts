@@ -78,13 +78,21 @@ import {
 } from '@/lib/meta-leads-export/constants';
 import {
   buildMetaLeadsWorkbook,
+  type ExportCellDropdown,
   type ExportColumn,
   type ExportRow,
 } from '@/lib/meta-leads-export/workbook';
 import {
   fetchAssigneeDisplayNames,
+  fetchAssigneeRoster,
   resolveExportAssigneeName,
 } from '@/lib/meta-leads-export/assignees';
+import {
+  assigneeDropdownOptions,
+  businessFieldNames,
+  canonicalBusinessOptions,
+  workspaceFieldDropdownOptions,
+} from '@/lib/meta-leads-export/dropdowns';
 import { fetchAllWorkspaceValues } from '@/lib/flows/workspace-values';
 import type { FlowNodeLite } from '@/lib/flows/sheet-columns';
 
@@ -1343,6 +1351,36 @@ export async function GET(request: Request) {
       unresolvedAssignees.size > 0
         ? { 'X-Export-Unresolved-Assignees': String(unresolvedAssignees.size) }
         : {};
+    // Full account roster for the Assigned-To Excel dropdown — the
+    // same source the Workspace editor uses (GET /api/account/members
+    // reads the caller's account profiles; any member may call it, so
+    // restricted agents see the same roster in the UI). Never throws:
+    // an empty roster still exports values intact, with Unassigned.
+    const rosterMembers = await fetchAssigneeRoster(supabase, accountId);
+    const assigneeOptions = assigneeDropdownOptions(rosterMembers);
+    // Per-flow stored options for one dedicated business field name
+    // (case-insensitive), falling back to the canonical spec when the
+    // flow has no such field row — the same fallback the All view
+    // renders with. Returns null only when neither exists.
+    const businessOptionsForFlow = (
+      flowIdKey: string,
+      key: 'type' | 'stage' | 'callStatus'
+    ): string[] | null => {
+      const def = (fieldDefsByFlow[flowIdKey] ?? []).find((f) =>
+        businessFieldNames(key).some(
+          (n) => f.name.trim().toLowerCase() === n.trim().toLowerCase()
+        )
+      );
+      if (def) {
+        const fromStored = workspaceFieldDropdownOptions({
+          name: def.name,
+          field_type: def.field_type,
+          options: def.options,
+        });
+        if (fromStored) return fromStored;
+      }
+      return canonicalBusinessOptions(key);
+    };
     const logUnresolved = () => {
       if (unresolvedAssignees.size === 0) return;
       console.warn('[meta-export] unresolved assignee ids', {
@@ -1507,15 +1545,13 @@ export async function GET(request: Request) {
           lead_type: readValue(r.run_id, r.flow_id, ['lead type']) ?? 'Fresh',
           stage: readValue(r.run_id, r.flow_id, ['stage']) ?? 'New Lead',
           call_status: readValue(r.run_id, r.flow_id, ['call status']),
-          follow_up: readValue(r.run_id, r.flow_id, [
-            'next follow-up date & time',
-          ])
-            ? new Date(
-                readValue(r.run_id, r.flow_id, [
-                  'next follow-up date & time',
-                ]) as string
-              )
-            : null,
+          // Raw stored value — the workbook is the single place that
+          // interprets dates (UTC instants shift to IST; bare
+          // wall-clock readings and date-only strings stay on their
+          // calendar day; anything else stays verbatim text).
+          follow_up:
+            readValue(r.run_id, r.flow_id, ['next follow-up date & time']) ||
+            null,
           meta_ad: textOrNull(r.ad_name),
           meta_campaign: textOrNull(r.campaign_name),
           meta_source_type:
@@ -1539,9 +1575,52 @@ export async function GET(request: Request) {
         return out;
       });
 
+      // Excel dropdowns (data validation) for genuinely selectable
+      // columns only — never Form Answers, text, phones, or dates.
+      // Dedicated business columns resolve per row from each row's
+      // originating flow stored options (canonical fallback), so
+      // customized flows keep their own lists instead of merging;
+      // identical lists dedupe to one helper range downstream.
+      // Union single_select columns resolve per row from the matching
+      // flow field; cells whose flow lacks the field get no dropdown.
+      // Assigned To offers the account roster (names, never UUIDs).
+      const allDropdowns: ExportCellDropdown[] = [];
+      if (exportColumns.some((c) => c.key === 'assigned_to')) {
+        allDropdowns.push({ columnKey: 'assigned_to', options: assigneeOptions });
+      }
+      for (const [columnKey, bizKey] of [
+        ['lead_type', 'type'],
+        ['stage', 'stage'],
+        ['call_status', 'callStatus'],
+      ] as const) {
+        if (!exportColumns.some((c) => c.key === columnKey)) continue;
+        allDropdowns.push({
+          columnKey,
+          perRow: filtered.map((r) => businessOptionsForFlow(r.flow_id, bizKey)),
+        });
+      }
+      for (const u of unionCols) {
+        const columnKey = `union:${u.key}`;
+        if (!exportColumns.some((c) => c.key === columnKey)) continue;
+        if (u.fieldType !== 'single_select') continue;
+        allDropdowns.push({
+          columnKey,
+          perRow: filtered.map((r) => {
+            const match = findUnionFieldDef(fieldDefsByFlow[r.flow_id] ?? [], u);
+            if (!match) return null;
+            return workspaceFieldDropdownOptions({
+              name: match.name,
+              field_type: match.field_type,
+              options: match.options,
+            });
+          }),
+        });
+      }
+
       const buffer = await buildMetaLeadsWorkbook({
         columns: exportColumns,
         rows,
+        dropdowns: allDropdowns,
         // Form Questions reference: one row per question of every
         // form represented in this export (first-appearance order),
         // numbered to match the Leads sheet's answer lines.
@@ -1750,18 +1829,41 @@ export async function GET(request: Request) {
               : null;
             continue;
           }
-          out[`field:${f.id}`] =
-            v && /follow-up|date|time/i.test(f.name) && Date.parse(v)
-              ? new Date(v)
-              : v;
+          // Raw stored value — date interpretation (UTC instant vs IST
+          // wall clock vs verbatim text) happens once, in the workbook.
+          out[`field:${f.id}`] = v;
         }
         void findFieldId;
         return out;
       });
 
+    // Excel dropdowns for this table's genuinely selectable workspace
+    // fields only — the table's own stored options (never another
+    // form's), roster names for Assigned To. Answers, text, phones,
+    // and dates never receive dropdowns.
+    const defsForFlow = fieldDefsByFlow[flowId] ?? [];
+    const defById = new Map(defsForFlow.map((f) => [f.id, f]));
+    const singleDropdowns: ExportCellDropdown[] = [];
+    for (const c of singleExportColumns) {
+      if (!c.key.startsWith('field:')) continue;
+      const def = defById.get(c.key.slice('field:'.length));
+      if (!def) continue;
+      if (isAssigneeField({ name: def.name })) {
+        singleDropdowns.push({ columnKey: c.key, options: assigneeOptions });
+        continue;
+      }
+      const opts = workspaceFieldDropdownOptions({
+        name: def.name,
+        field_type: def.field_type,
+        options: def.options,
+      });
+      if (opts) singleDropdowns.push({ columnKey: c.key, options: opts });
+    }
+
     const buffer = await buildMetaLeadsWorkbook({
       columns: singleExportColumns,
       rows,
+      dropdowns: singleDropdowns,
     });
     const filename = buildExportFilename(exportLabel);
     logUnresolved();

@@ -430,4 +430,224 @@ describe('buildMetaLeadsWorkbook', () => {
     expect(serials[0]).toBeLessThan(serials[1]);
     expect(serials[1]).toBeLessThan(serials[2]);
   });
+
+  it('Follow-up information renders UTC instants as IST dd-mm-yyyy hh:mm AM/PM', async () => {    const buf = await buildMetaLeadsWorkbook({
+      columns: [
+        {
+          key: 'follow_up',
+          header: 'Follow-up information',
+          kind: 'date',
+          group: 'management',
+          numFmt: 'dd-mm-yyyy hh:mm AM/PM',
+        },
+      ],
+      rows: [
+        // Task acceptance: 11:30 UTC -> 05:00 PM IST same calendar day.
+        { follow_up: '2026-11-30T11:30:00.000Z' },
+        // Task acceptance: 16:30 UTC -> 10:00 PM IST same calendar day.
+        { follow_up: '2026-11-27T16:30:00.000Z' },
+        // UTC-midnight crossover: 18:45 UTC Nov 27 -> 00:15 IST Nov 28.
+        { follow_up: new Date('2026-11-27T18:45:00.000Z') },
+        // Bare wall-clock readings are already IST: never shifted twice.
+        { follow_up: '2026-11-30 11:30' },
+        { follow_up: '2026-11-30 11.30' },
+        // Empty stays empty; invalid/descriptive text stays verbatim text.
+        { follow_up: null },
+        { follow_up: '' },
+        { follow_up: 'not-a-date' },
+        { follow_up: 'Call back tomorrow morning' },
+      ],
+    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Uint8Array.from(buf).buffer);
+    const ws = wb.getWorksheet('Leads')!;
+    const header = ws.getRow(1).values as unknown[];
+    const idx =
+      (header as unknown[]).findIndex((v) => v === 'Follow-up information') ||
+      1;
+    const wall = (v: unknown) => {
+      const d = v as Date;
+      return [
+        d.getUTCFullYear(),
+        d.getUTCMonth() + 1,
+        d.getUTCDate(),
+        d.getUTCHours(),
+        d.getUTCMinutes(),
+      ].join('-');
+    };
+    const c2 = ws.getRow(2).getCell(idx);
+    const c3 = ws.getRow(3).getCell(idx);
+    const c4 = ws.getRow(4).getCell(idx);
+    const c5 = ws.getRow(5).getCell(idx);
+    const c6 = ws.getRow(6).getCell(idx);
+    for (const c of [c2, c3, c4, c5, c6]) {
+      expect(c.value).toBeInstanceOf(Date);
+      expect(c.numFmt).toBe('dd-mm-yyyy hh:mm AM/PM');
+    }
+    expect(wall(c2.value)).toBe('2026-11-30-17-0');
+    expect(wall(c3.value)).toBe('2026-11-27-22-0');
+    expect(wall(c4.value)).toBe('2026-11-28-0-15');
+    // Bare readings pass through unshifted (no double conversion).
+    expect(wall(c5.value)).toBe('2026-11-30-11-30');
+    expect(wall(c6.value)).toBe('2026-11-30-11-30');
+    // No double shift: serial minus source instant is exactly +05:30.
+    expect((c2.value as Date).getTime()).toBe(
+      new Date('2026-11-30T11:30:00.000Z').getTime() + 5.5 * 3_600_000
+    );
+    expect(ws.getRow(7).getCell(idx).value).toBeNull();
+    expect(ws.getRow(8).getCell(idx).value).toBeNull();
+    expect(ws.getRow(9).getCell(idx).value).toBe('not-a-date');
+    expect(ws.getRow(10).getCell(idx).value).toBe(
+      'Call back tomorrow morning'
+    );
+  });
+});
+
+describe('buildMetaLeadsWorkbook dropdowns', () => {
+  const dvOf = (ws: ExcelJS.Worksheet, row: number, col: number) =>
+    (
+      ws.getRow(row).getCell(col) as unknown as {
+        dataValidation?: { type?: string; formulae?: string[] };
+      }
+    ).dataValidation;
+
+  async function load(buf: Uint8Array) {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Uint8Array.from(buf).buffer);
+    return wb;
+  }
+
+  it('adds shared dropdowns to selectable cells, none elsewhere, values intact', async () => {
+    const buf = await buildMetaLeadsWorkbook({
+      columns: [
+        { key: 'name', header: 'Name', kind: 'text', group: 'basic' },
+        { key: 'type', header: 'Type', kind: 'text', group: 'management' },
+        {
+          key: 'form_answers',
+          header: 'Form Answers',
+          kind: 'text',
+          group: 'basic',
+        },
+        {
+          key: 'follow_up',
+          header: 'Follow-up information',
+          kind: 'date',
+          group: 'management',
+          numFmt: 'dd-mm-yyyy hh:mm AM/PM',
+        },
+      ],
+      rows: [
+        { name: 'Aarav', type: 'Fresh', form_answers: 'City: Manali', follow_up: '2026-11-28T03:30:00.000Z' },
+        { name: 'Bina', type: 'Hot', form_answers: null, follow_up: null },
+      ],
+      dropdowns: [
+        { columnKey: 'type', options: ['Fresh', 'Hot', 'Warm', 'Cold', 'Prospect'] },
+      ],
+    });
+    const wb = await load(buf);
+    const ws = wb.getWorksheet('Leads')!;
+    // Selectable cells carry a list validation; everything else none.
+    expect(dvOf(ws, 2, 2)?.type).toBe('list');
+    expect(dvOf(ws, 3, 2)?.type).toBe('list');
+    expect(dvOf(ws, 2, 1)).toBeUndefined();
+    expect(dvOf(ws, 2, 3)).toBeUndefined();
+    expect(dvOf(ws, 2, 4)).toBeUndefined();
+    // Existing values preserved, dates still real Dates with numFmt.
+    expect(ws.getRow(2).getCell(2).value).toBe('Fresh');
+    expect(ws.getRow(3).getCell(2).value).toBe('Hot');
+    expect(ws.getRow(2).getCell(4).value).toBeInstanceOf(Date);
+    expect(ws.getRow(2).getCell(4).numFmt).toBe('dd-mm-yyyy hh:mm AM/PM');
+    // Helper sheet hidden; visible sheets unchanged.
+    expect(wb.worksheets.map((w) => w.name)).toEqual(['Leads', '_Lists']);
+    expect(wb.getWorksheet('_Lists')!.state).toBe('veryHidden');
+    expect(ws.state).toBe('visible');
+  });
+
+  it('supports per-row option sets without merging, keeps legacy values', async () => {
+    const buf = await buildMetaLeadsWorkbook({
+      columns: [
+        { key: 'status', header: 'Follow-Up Status', kind: 'text', group: 'management' },
+      ],
+      rows: [{ status: 'Booked' }, { status: 'Custom-Legacy' }, { status: null }],
+      dropdowns: [
+        {
+          columnKey: 'status',
+          perRow: [
+            ['Follow-up Pending', 'Booked'],
+            ['Custom A', 'Custom B'],
+            null,
+          ],
+        },
+      ],
+    });
+    const wb = await load(buf);
+    const ws = wb.getWorksheet('Leads')!;
+    const r2 = dvOf(ws, 2, 1)?.formulae?.[0];
+    const r3 = dvOf(ws, 3, 1)?.formulae?.[0];
+    expect(r2).toBeDefined();
+    expect(r3).toBeDefined();
+    // Different option sets resolve to different helper ranges.
+    expect(r2).not.toBe(r3);
+    // No dropdown where the row has no options; legacy value preserved.
+    expect(dvOf(ws, 4, 1)).toBeUndefined();
+    expect(ws.getRow(3).getCell(1).value).toBe('Custom-Legacy');
+    const helper = wb.getWorksheet('_Lists')!;
+    expect(helper.state).toBe('veryHidden');
+  });
+
+  it('handles special characters and creates no helper when empty', async () => {
+    const buf = await buildMetaLeadsWorkbook({
+      columns: [
+        { key: 'stage', header: 'Stage', kind: 'text', group: 'management' },
+        { key: 'phone', header: 'Phone Number', kind: 'text', group: 'basic' },
+      ],
+      rows: [{ stage: 'Follow Up', phone: '+911234' }],
+      dropdowns: [
+        {
+          columnKey: 'stage',
+          options: ['New Lead', 'Follow Up, ASAP', 'Say "hi"', '=odd', 'A&B<C>D'],
+        },
+      ],
+    });
+    const wb = await load(buf);
+    const ws = wb.getWorksheet('Leads')!;
+    expect(dvOf(ws, 2, 1)?.type).toBe('list');
+    expect(dvOf(ws, 2, 2)).toBeUndefined();
+    expect(ws.getRow(2).getCell(1).value).toBe('Follow Up');
+    const helper = wb.getWorksheet('_Lists')!;
+    const vals: unknown[] = [];
+    for (let r = 1; r <= helper.rowCount; r += 1) vals.push(helper.getRow(r).getCell(1).value);
+    expect(vals).toEqual(['New Lead', 'Follow Up, ASAP', 'Say "hi"', "'=odd", 'A&B<C>D']);
+
+    // No dropdowns at all → byte-identical prior structure, no helper.
+    const plain = await buildMetaLeadsWorkbook({
+      columns: [{ key: 'name', header: 'Name', kind: 'text', group: 'basic' }],
+      rows: [{ name: 'Aarav' }],
+    });
+    const wb2 = await load(plain);
+    expect(wb2.worksheets.map((w) => w.name)).toEqual(['Leads']);
+  });
+
+  it('keeps Form Questions visible alongside the hidden helper', async () => {
+    const buf = await buildMetaLeadsWorkbook({
+      columns: [{ key: 'type', header: 'Type', kind: 'text', group: 'management' }],
+      rows: [{ type: 'Fresh' }],
+      dropdowns: [{ columnKey: 'type', options: ['Fresh', 'Hot'] }],
+      extraSheets: [
+        {
+          name: 'Form Questions',
+          headers: ['Form Name', 'Question No.', 'Question'],
+          rows: [['Kerala Table', 1, 'Budget?']],
+          widths: [24, 14, 44],
+        },
+      ],
+    });
+    const wb = await load(buf);
+    expect(wb.worksheets.map((w) => w.name)).toEqual([
+      'Leads',
+      'Form Questions',
+      '_Lists',
+    ]);
+    expect(wb.getWorksheet('Form Questions')!.state).toBe('visible');
+  });
 });
