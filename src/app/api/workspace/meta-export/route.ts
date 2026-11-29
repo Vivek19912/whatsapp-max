@@ -58,7 +58,10 @@ import {
   questionVarKeys,
   META_SOURCE_COLUMN_KEY,
 } from '@/lib/meta-lead-ads/virtual-flow';
-import { buildAllMetaFormAnswers } from '@/lib/workspace/all-meta-leads';
+import {
+  buildAllMetaFormAnswers,
+  buildAllMetaFormQuestionRows,
+} from '@/lib/workspace/all-meta-leads';
 import {
   buildAllMetaExportColumns,
   buildSingleTableExportColumns,
@@ -82,6 +85,7 @@ import {
   fetchAssigneeDisplayNames,
   resolveExportAssigneeName,
 } from '@/lib/meta-leads-export/assignees';
+import { fetchAllWorkspaceValues } from '@/lib/flows/workspace-values';
 import type { FlowNodeLite } from '@/lib/flows/sheet-columns';
 
 export const runtime = 'nodejs';
@@ -1198,25 +1202,16 @@ export async function GET(request: Request) {
       });
     }
 
-    // Workspace business values (batched in chunks to bound IN lists).
+    // Workspace business values (paginated past PostgREST's
+    // per-response row cap — an unbounded read silently drops rows
+    // and the export would mistake them for missing values).
     const runIds = filtered.map((r) => r.run_id);
     const valueByRunAndField = new Map<string, Map<string, string | null>>();
-    const CHUNK = 500;
-    for (let i = 0; i < runIds.length; i += CHUNK) {
-      const slice = runIds.slice(i, i + CHUNK);
-      const { data: valueRows } = await supabase
-        .from('workspace_values')
-        .select('flow_run_id, field_id, value_text')
-        .in('flow_run_id', slice);
-      for (const v of (valueRows ?? []) as Array<{
-        flow_run_id: string;
-        field_id: string;
-        value_text: string | null;
-      }>) {
-        if (!valueByRunAndField.has(v.flow_run_id))
-          valueByRunAndField.set(v.flow_run_id, new Map());
-        valueByRunAndField.get(v.flow_run_id)!.set(v.field_id, v.value_text);
-      }
+    const valueRows = await fetchAllWorkspaceValues(supabase, runIds);
+    for (const v of valueRows) {
+      if (!valueByRunAndField.has(v.flow_run_id))
+        valueByRunAndField.set(v.flow_run_id, new Map());
+      valueByRunAndField.get(v.flow_run_id)!.set(v.field_id, v.value_text);
     }
     const { data: fieldsData } = await supabase
       .from('workspace_fields')
@@ -1478,10 +1473,15 @@ export async function GET(request: Request) {
           questions,
           questionKeys,
           displayFor,
+          // Answers only (no question labels): one line per defined
+          // question in form order, blank lines for unanswered ones,
+          // so answer line N always belongs to Form Questions row N.
+          includeEmpty: true,
         });
-        const combined =
-          formAnswers.map((a) => `${a.question}: ${a.answer}`).join('\n') ||
-          null;
+        const answerLines = formAnswers.map((a) => a.answer);
+        const combined = answerLines.some((a) => a !== '')
+          ? answerLines.join('\n')
+          : null;
         const fallback = standardContactFromAnswers(
           vars as Record<string, string | null | undefined>
         );
@@ -1542,6 +1542,26 @@ export async function GET(request: Request) {
       const buffer = await buildMetaLeadsWorkbook({
         columns: exportColumns,
         rows,
+        // Form Questions reference: one row per question of every
+        // form represented in this export (first-appearance order),
+        // numbered to match the Leads sheet's answer lines.
+        extraSheets: [
+          {
+            name: 'Form Questions',
+            headers: ['Form Name', 'Question No.', 'Question'],
+            rows: buildAllMetaFormQuestionRows(
+              [...new Set(filtered.map((r) => r.flow_id))].map((flowId) => ({
+                flowId,
+                tableName: stripPrefix(flowNameById.get(flowId) ?? 'Untitled'),
+                questions: formDefByFlow.get(flowId)?.questions ?? [],
+                questionKeys: formDefByFlow.get(flowId)?.questionKeys ?? [],
+              }))
+            ).map((q) => [q.tableName, q.number, q.question] as Array<
+              string | number
+            >),
+            widths: [24, 14, 44],
+          },
+        ],
       });
       const filename = buildExportFilename(
         isAllView && pFlowId

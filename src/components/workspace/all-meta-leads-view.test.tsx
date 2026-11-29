@@ -27,4 +27,26 @@ describe('all-meta-leads table filter dropdown — full table names', () => {
     expect(src).toContain('onTableFilter(v === SELECT_ALL_TABLES ? null : v)');
     expect(src).toContain('value={tableFilter ?? SELECT_ALL_TABLES}');
   });
+
+  it('shows meaningful default labels instead of the raw all value', () => {
+    // Closed triggers previously rendered the raw select value
+    // (`all`); each trigger now renders an explicit label.
+    expect(src).not.toContain('<SelectValue placeholder="All tables" />');
+    expect(src).not.toContain('<SelectValue placeholder="All stages" />');
+    expect(src).not.toContain('<SelectValue placeholder="All types" />');
+    expect(src).toContain('{stageFilter[0] ?? \'All Stages\'}');
+    expect(src).toContain('{typeFilter[0] ?? \'All Types\'}');
+    // Table trigger shows the count when unfiltered, the table name
+    // when a table is selected.
+    expect(src).toContain('`All tables${tables.length > 0');
+    expect(src).toContain('tables.find((t) => t.flowId === tableFilter)');
+  });
+
+  it('uses All Stages and All Types in the dropdown menus', () => {
+    expect(src).toContain('<SelectItem value={SELECT_ALL_STAGES}>All Stages</SelectItem>');
+    expect(src).toContain('<SelectItem value={SELECT_ALL_TYPES}>All Types</SelectItem>');
+    // Internal values stay `all` (filtering + API params unchanged).
+    expect(src).toContain("const SELECT_ALL_STAGES = 'all'");
+    expect(src).toContain("const SELECT_ALL_TYPES = 'all'");
+  });
 });

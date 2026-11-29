@@ -7,15 +7,12 @@ import {
   ChevronUp,
   Download,
   Loader2,
-  Search,
 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Input } from '@/components/ui/input';
 import {
   EXPORT_COLUMN_GROUPS,
-  filterColumnsByQuery,
   groupSelectionCount,
   groupSelectionState,
   type ExportColumnGroup,
@@ -27,8 +24,6 @@ export interface MetaExportColumnsStepProps {
   columns: readonly SelectableExportColumn[];
   /** Selected column keys (stable ids, never display labels). */
   selected: ReadonlySet<string>;
-  search: string;
-  onSearchChange: (value: string) => void;
   expanded: Record<ExportColumnGroup, boolean>;
   onToggleExpanded: (group: ExportColumnGroup) => void;
   onToggleColumn: (key: string) => void;
@@ -45,7 +40,6 @@ function GroupSection({
   group,
   columns,
   selected,
-  search,
   expanded,
   onToggleExpanded,
   onToggleColumn,
@@ -54,14 +48,12 @@ function GroupSection({
   group: (typeof EXPORT_COLUMN_GROUPS)[number];
   columns: readonly SelectableExportColumn[];
   selected: ReadonlySet<string>;
-  search: string;
   expanded: boolean;
   onToggleExpanded: () => void;
   onToggleColumn: (key: string) => void;
   onToggleGroup: () => void;
 }) {
   const groupColumns = columns.filter((c) => c.group === group.id);
-  const visible = filterColumnsByQuery(groupColumns, search);
   const counts = groupSelectionCount(
     groupColumns.map((c) => c.key),
     selected
@@ -114,27 +106,21 @@ function GroupSection({
       </div>
       {expanded ? (
         <div className="bg-card px-4 py-3">
-          {visible.length === 0 ? (
-            <p className="text-muted-foreground text-sm">
-              No columns match your search.
-            </p>
-          ) : (
-            <ul className="grid grid-cols-1 gap-x-6 gap-y-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {visible.map((c) => (
-                <li key={c.key}>
-                  <label className="text-foreground flex cursor-pointer items-start gap-2 text-sm">
-                    <Checkbox
-                      checked={selected.has(c.key)}
-                      onCheckedChange={() => onToggleColumn(c.key)}
-                      aria-label={c.header}
-                      className="mt-0.5 shrink-0"
-                    />
-                    <span className="leading-snug break-words">{c.header}</span>
-                  </label>
-                </li>
-              ))}
-            </ul>
-          )}
+          <ul className="grid grid-cols-1 gap-x-6 gap-y-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {groupColumns.map((c) => (
+              <li key={c.key}>
+                <label className="text-foreground flex cursor-pointer items-start gap-2 text-sm">
+                  <Checkbox
+                    checked={selected.has(c.key)}
+                    onCheckedChange={() => onToggleColumn(c.key)}
+                    aria-label={c.header}
+                    className="mt-0.5 shrink-0"
+                  />
+                  <span className="leading-snug break-words">{c.header}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
         </div>
       ) : null}
     </section>
@@ -192,8 +178,6 @@ export function MetaExportColumnsStep(props: MetaExportColumnsStepProps) {
   const {
     columns,
     selected,
-    search,
-    onSearchChange,
     expanded,
     onToggleExpanded,
     onToggleColumn,
@@ -214,38 +198,23 @@ export function MetaExportColumnsStep(props: MetaExportColumnsStepProps) {
         Select the columns you want to include in the Excel file.
       </p>
 
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-        <div className="relative min-w-0 flex-1">
-          <Search
-            aria-hidden
-            className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
-          />
-          <Input
-            value={search}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search columns..."
-            aria-label="Search columns"
-            className="pl-9"
-          />
-        </div>
-        <div className="flex shrink-0 gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onSelectAll}
-          >
-            Select All
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onDeselectAll}
-          >
-            Deselect All
-          </Button>
-        </div>
+      <div className="flex gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onSelectAll}
+        >
+          Select All
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onDeselectAll}
+        >
+          Deselect All
+        </Button>
       </div>
 
       <div className="max-h-[55vh] space-y-4 overflow-y-auto pr-1">
@@ -255,7 +224,6 @@ export function MetaExportColumnsStep(props: MetaExportColumnsStepProps) {
             group={group}
             columns={columns}
             selected={selected}
-            search={search}
             expanded={expanded[group.id]}
             onToggleExpanded={() => onToggleExpanded(group.id)}
             onToggleColumn={onToggleColumn}

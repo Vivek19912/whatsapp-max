@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import {
   applyGroupMaster,
   deselectAllColumns,
-  filterColumnsByQuery,
   groupExportColumnKey,
   groupSelectionState,
   orderedSelectedKeys,
@@ -93,34 +92,9 @@ describe('column selection state (key-based, order-independent)', () => {
     expect(applyGroupMaster(new Set(['a']), [])).toEqual(new Set(['a']));
   });
 
-  it('select all / deselect all cover every column regardless of search', () => {
+  it('select all / deselect all cover every column', () => {
     expect(selectAllColumns(COLUMNS).size).toBe(COLUMNS.length);
     expect(deselectAllColumns().size).toBe(0);
-    const filtered = filterColumnsByQuery(COLUMNS, 'stage');
-    expect(filtered.length).toBeGreaterThan(0);
-    expect(filtered.length).toBeLessThan(COLUMNS.length);
-  });
-});
-
-describe('column search', () => {
-  it('matches headers case-insensitively, including dynamic questions', () => {
-    expect(filterColumnsByQuery(COLUMNS, 'STAGE').map((c) => c.key)).toEqual([
-      'stage',
-    ]);
-    expect(
-      filterColumnsByQuery(COLUMNS, 'trip date').map((c) => c.key)
-    ).toEqual(['answer:trip_date']);
-    // Empty query returns everything (new array, same order).
-    const all = filterColumnsByQuery(COLUMNS, '   ');
-    expect(all.map((c) => c.key)).toEqual(COLUMNS.map((c) => c.key));
-    expect(all).not.toBe(COLUMNS);
-    expect(filterColumnsByQuery(COLUMNS, 'zzz-no-match')).toEqual([]);
-  });
-
-  it('preserves group membership of matches', () => {
-    const hits = filterColumnsByQuery(COLUMNS, 'phone');
-    expect(hits.map((c) => c.key)).toEqual(['phone']);
-    expect(hits[0].group).toBe('basic');
   });
 });
 

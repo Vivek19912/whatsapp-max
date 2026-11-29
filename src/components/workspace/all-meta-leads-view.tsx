@@ -946,7 +946,22 @@ export function AllMetaLeadsView(props: {
               className="h-9 w-[200px] text-sm"
               aria-label="Filter by Meta Lead Ads Table"
             >
-              <SelectValue placeholder="All tables" />
+              <SelectValue placeholder="All tables">
+                {tableFilter == null ? (
+                  `All tables${tables.length > 0 ? ` (${tables.length})` : ''}`
+                ) : (
+                  <span
+                    className="block min-w-0 truncate"
+                    title={
+                      tables.find((t) => t.flowId === tableFilter)?.tableName ??
+                      'All tables'
+                    }
+                  >
+                    {tables.find((t) => t.flowId === tableFilter)?.tableName ??
+                      'All tables'}
+                  </span>
+                )}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent
               className="max-w-[calc(100vw-2rem)]"
@@ -988,10 +1003,12 @@ export function AllMetaLeadsView(props: {
               className="h-9 w-[160px] text-sm"
               aria-label="Filter by Stage"
             >
-              <SelectValue placeholder="All stages" />
+              <SelectValue placeholder="All stages">
+                {stageFilter[0] ?? 'All Stages'}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={SELECT_ALL_STAGES}>All stages</SelectItem>
+              <SelectItem value={SELECT_ALL_STAGES}>All Stages</SelectItem>
               {stageOptions.map((s) => (
                 <SelectItem key={s} value={s}>
                   {s}
@@ -1011,10 +1028,12 @@ export function AllMetaLeadsView(props: {
               className="h-9 w-[150px] text-sm"
               aria-label="Filter by Type"
             >
-              <SelectValue placeholder="All types" />
+              <SelectValue placeholder="All types">
+                {typeFilter[0] ?? 'All Types'}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={SELECT_ALL_TYPES}>All types</SelectItem>
+              <SelectItem value={SELECT_ALL_TYPES}>All Types</SelectItem>
               {typeOptions.map((s) => (
                 <SelectItem key={s} value={s}>
                   {s}

@@ -1,7 +1,9 @@
 // ============================================================
 // Meta Leads Export — .xlsx workbook builder (exceljs).
 //
-// One worksheet per file. Headers match Workspace display names.
+// The Leads worksheet carries the export columns (headers match
+// Workspace display names). An All Meta Leads workbook may also
+// carry extra reference worksheets (e.g. Form Questions).
 // Values pass through sanitizeExcelValue (formula-injection guard).
 // Date columns render as real Excel dates (per-column numFmt;
 // default yyyy-mm-dd hh:mm). Freeze header row + autofilter.
@@ -40,6 +42,69 @@ export interface ExportColumn {
 
 export interface ExportRow {
   [key: string]: string | number | Date | boolean | null | undefined;
+}
+
+/**
+ * An extra reference worksheet appended after Leads (All Meta
+ * Leads only). Plain text rows; the same header styling, frozen
+ * header row and autofilter as the Leads sheet.
+ */
+export interface ExtraWorksheet {
+  name: string;
+  headers: string[];
+  rows: Array<Array<string | number | Date | null | undefined>>;
+  /** Preferred widths (chars) per column; header-fit applies on top. */
+  widths?: number[];
+}
+
+function sheetNameOf(rawName: string | undefined): string {
+  const raw = (rawName ?? '').replace(/[\[\]\:*?\/\\]/g, ' ').trim();
+  return (raw || EXPORT_SHEET_NAME).slice(0, 31);
+}
+
+/** Header row styling shared by every worksheet (bold, dark, wrapped). */
+function styleHeaderRow(
+  ws: ExcelJS.Worksheet,
+  headers: string[],
+  widths: number[]
+): void {
+  const headerRow = ws.getRow(1);
+  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  headerRow.fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FF1F2937' },
+  };
+  // Header cells wrap, are vertically centered + left aligned, and
+  // the row is tall enough for the longest wrapped header (2–3 line
+  // form-question headers stay fully visible). Autofilter arrows
+  // overlay the reserved trailing space, never the text.
+  headerRow.eachCell((cell) => {
+    cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+  });
+  const headerLines = Math.max(
+    1,
+    ...headers.map((h, idx) => headerWrappedLineCount(h, widths[idx]))
+  );
+  headerRow.height = headerLines * HEADER_LINE_HEIGHT_PT;
+}
+
+/** Frozen header row + autofilter over the used columns. */
+function freezeAndFilter(ws: ExcelJS.Worksheet, columnCount: number): void {
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  if (columnCount > 0) {
+    ws.autoFilter = {
+      from: 'A1',
+      to: `${columnLetter(columnCount)}1`,
+    };
+  }
+}
+
+function fitWidths(headers: string[], baseWidths: number[]): number[] {
+  return headers.map((h, idx) => {
+    const baseWidth = Math.min(Math.max(baseWidths[idx] ?? 14, 10), 50);
+    return fitColumnWidthToHeader(baseWidth, h);
+  });
 }
 
 function columnLetter(n: number): string {
@@ -127,6 +192,12 @@ export async function buildMetaLeadsWorkbook(args: {
   columns: ExportColumn[];
   rows: ExportRow[];
   sheetName?: string;
+  /**
+   * Extra reference worksheets appended after Leads (All Meta
+   * Leads only, e.g. Form Questions). Single-table exports omit
+   * this and keep their exact single-worksheet structure.
+   */
+  extraSheets?: ExtraWorksheet[];
 }): Promise<Buffer> {
   const { columns, rows } = args;
   if (rows.length + 1 > 1_048_576) {
@@ -134,49 +205,33 @@ export async function buildMetaLeadsWorkbook(args: {
       `Export has ${rows.length.toLocaleString()} rows, exceeding Excel's 1,048,575-row limit. Narrow the filters and try again.`
     );
   }
+  for (const extra of args.extraSheets ?? []) {
+    if (extra.rows.length + 1 > 1_048_576) {
+      throw new Error(
+        `Export reference sheet "${extra.name}" exceeds Excel's 1,048,575-row limit.`
+      );
+    }
+  }
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'WACRM';
   workbook.created = new Date();
-  const rawName = (args.sheetName ?? EXPORT_SHEET_NAME)
-    .replace(/[\[\]\:*?\/\\]/g, ' ')
-    .trim();
-  const sheetName = (rawName || EXPORT_SHEET_NAME).slice(0, 31);
-  const ws = workbook.addWorksheet(sheetName);
+  const ws = workbook.addWorksheet(sheetNameOf(args.sheetName));
 
-  const finalWidths = columns.map((c) => {
-    const baseWidth = Math.min(
-      Math.max(c.width ?? defaultWidth(c.kind, c.header), 10),
-      50
-    );
-    return fitColumnWidthToHeader(baseWidth, c.header);
-  });
+  const finalWidths = fitWidths(
+    columns.map((c) => c.header),
+    columns.map((c) => c.width ?? defaultWidth(c.kind, c.header))
+  );
   ws.columns = columns.map((c, idx) => ({
     header: c.header,
     key: c.key,
     width: finalWidths[idx],
   }));
 
-  const headerRow = ws.getRow(1);
-  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  headerRow.fill = {
-    type: 'pattern',
-    pattern: 'solid',
-    fgColor: { argb: 'FF1F2937' },
-  };
-  // Header cells wrap, are vertically centered + left aligned, and
-  // the row is tall enough for the longest wrapped header (2–3 line
-  // form-question headers stay fully visible). Autofilter arrows
-  // overlay the reserved trailing space, never the text.
-  headerRow.eachCell((cell) => {
-    cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
-  });
-  const headerLines = Math.max(
-    1,
-    ...columns.map((c, idx) =>
-      headerWrappedLineCount(c.header, finalWidths[idx])
-    )
+  styleHeaderRow(
+    ws,
+    columns.map((c) => c.header),
+    finalWidths
   );
-  headerRow.height = headerLines * HEADER_LINE_HEIGHT_PT;
 
   for (const row of rows) {
     const values: Record<string, unknown> = {};
@@ -216,12 +271,33 @@ export async function buildMetaLeadsWorkbook(args: {
     });
   });
 
-  ws.views = [{ state: 'frozen', ySplit: 1 }];
-  if (columns.length > 0) {
-    ws.autoFilter = {
-      from: 'A1',
-      to: `${columnLetter(columns.length)}1`,
-    };
+  freezeAndFilter(ws, columns.length);
+
+  for (const extra of args.extraSheets ?? []) {
+    const extraWs = workbook.addWorksheet(sheetNameOf(extra.name));
+    const extraWidths = fitWidths(extra.headers, extra.widths ?? []);
+    extraWs.columns = extra.headers.map((header, idx) => ({
+      header,
+      key: `col${idx}`,
+      width: extraWidths[idx],
+    }));
+    styleHeaderRow(extraWs, extra.headers, extraWidths);
+    for (const row of extra.rows) {
+      const r = extraWs.addRow(
+        row.map((v) => {
+          if (v === null || v === undefined || v === '') return null;
+          if (v instanceof Date)
+            return Number.isNaN(v.getTime()) ? String(v) : v;
+          if (typeof v === 'number') return v;
+          return sanitizeExcelValue(v);
+        })
+      );
+      r.alignment = { vertical: 'top', wrapText: true };
+      r.eachCell((cell) => {
+        if (cell.value instanceof Date) cell.numFmt = 'yyyy-mm-dd hh:mm';
+      });
+    }
+    freezeAndFilter(extraWs, extra.headers.length);
   }
 
   const buf = await workbook.xlsx.writeBuffer();

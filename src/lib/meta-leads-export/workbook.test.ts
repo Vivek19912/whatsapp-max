@@ -241,4 +241,97 @@ describe('buildMetaLeadsWorkbook', () => {
     expect(fitColumnWidthToHeader(32, 'Q'.repeat(100))).toBe(37);
     expect(fitColumnWidthToHeader(10, 'Q'.repeat(500))).toBe(50);
   });
+
+  it('appends extra reference worksheets with the same styling', async () => {
+    const buf = await buildMetaLeadsWorkbook({
+      columns: [
+        { key: 'name', header: 'Name', kind: 'text', group: 'basic' },
+      ],
+      rows: [{ name: 'Aarav' }],
+      extraSheets: [
+        {
+          name: 'Form Questions',
+          headers: ['Form Name', 'Question No.', 'Question'],
+          rows: [
+            ['Kerala Table', 1, 'What is your budget?'],
+            ['Kerala Table', 2, 'Which month?'],
+            ['Spiti Table', 1, 'What is your budget?'],
+          ],
+          widths: [24, 14, 44],
+        },
+      ],
+    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Uint8Array.from(buf).buffer);
+    expect(wb.worksheets.map((ws) => ws.name)).toEqual([
+      'Leads',
+      'Form Questions',
+    ]);
+    const ws = wb.getWorksheet('Form Questions')!;
+    // Headers, frozen row, autofilter, styled header row.
+    const header = ws.getRow(1).values as unknown[];
+    expect((header as unknown[]).slice(1)).toEqual([
+      'Form Name',
+      'Question No.',
+      'Question',
+    ]);
+    expect(ws.views).toContainEqual(
+      expect.objectContaining({ state: 'frozen', ySplit: 1 })
+    );
+    expect(ws.autoFilter).toBe('A1:C1');
+    expect(ws.getRow(1).font).toMatchObject({ bold: true });
+    ws.getRow(1).eachCell((cell) => {
+      expect(cell.alignment).toMatchObject({
+        vertical: 'middle',
+        horizontal: 'left',
+        wrapText: true,
+      });
+    });
+    // Question numbers stay numeric; text wraps; identical questions
+    // in different forms are separate rows.
+    const q2 = ws.getRow(2).values as unknown[];
+    expect(q2[1]).toBe('Kerala Table');
+    expect(q2[2]).toBe(1);
+    expect(q2[3]).toBe('What is your budget?');
+    expect((ws.getRow(3).values as unknown[])[2]).toBe(2);
+    expect((ws.getRow(4).values as unknown[])[1]).toBe('Spiti Table');
+    ws.getRow(2).eachCell((cell, col) => {
+      if (col > 0) {
+        expect(cell.alignment).toMatchObject({
+          vertical: 'top',
+          wrapText: true,
+        });
+      }
+    });
+  });
+
+  it('keeps single-worksheet structure when no extra sheets are given', async () => {
+    const buf = await buildMetaLeadsWorkbook({
+      columns: [
+        { key: 'name', header: 'Name', kind: 'text', group: 'basic' },
+      ],
+      rows: [{ name: 'Aarav' }],
+    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Uint8Array.from(buf).buffer);
+    expect(wb.worksheets.map((ws) => ws.name)).toEqual(['Leads']);
+  });
+
+  it('rejects oversized reference sheets instead of truncating', async () => {
+    await expect(
+      buildMetaLeadsWorkbook({
+        columns: [
+          { key: 'name', header: 'Name', kind: 'text', group: 'basic' },
+        ],
+        rows: [{ name: 'Aarav' }],
+        extraSheets: [
+          {
+            name: 'Huge',
+            headers: ['A'],
+            rows: Array.from({ length: 1_048_576 }, () => ['x']),
+          },
+        ],
+      })
+    ).rejects.toThrow(/reference sheet/);
+  });
 });

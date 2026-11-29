@@ -88,7 +88,6 @@ export function MetaExportDialog(
     readonly SelectableExportColumn[] | null
   >(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const [colSearch, setColSearch] = useState('');
   const [expandedGroups, setExpandedGroups] = useState<
     Record<ExportColumnGroup, boolean>
   >({ basic: true, management: true });
@@ -122,7 +121,6 @@ export function MetaExportDialog(
     setStep(1);
     setColumns(null);
     setSelected(new Set());
-    setColSearch('');
     setExpandedGroups({ basic: true, management: true });
     setLoadedScope(null);
     setLoadingColumns(false);
@@ -331,7 +329,6 @@ export function MetaExportDialog(
         : [];
       setColumns(list);
       setSelected(selectAllColumns(list));
-      setColSearch('');
       setLoadedScope(columnScopeKey);
       setStep(2);
     } catch (err) {
@@ -642,8 +639,6 @@ export function MetaExportDialog(
           <MetaExportColumnsStep
             columns={columns}
             selected={selected}
-            search={colSearch}
-            onSearchChange={setColSearch}
             expanded={expandedGroups}
             onToggleExpanded={handleToggleExpanded}
             onToggleColumn={handleToggleColumn}

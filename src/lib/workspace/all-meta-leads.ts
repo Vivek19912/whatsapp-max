@@ -85,6 +85,25 @@ export interface AllMetaQuestionInput {
 }
 
 /**
+ * Resolve one question's display text with the same fallback the
+ * Form Answers tooltips use (label → key → storage key). Shared by
+ * answer building and the export's question reference so the two
+ * can never disagree.
+ */
+export function resolveAllMetaQuestionLabel(
+  question: AllMetaQuestionInput | null | undefined,
+  key: string
+): string {
+  return (
+    (typeof question?.label === "string" && question.label.trim() !== ""
+      ? question.label.trim()
+      : typeof question?.key === "string" && question.key.trim() !== ""
+        ? question.key.trim()
+        : key) ?? key
+  );
+}
+
+/**
  * Build the ordered Form Answers list for one lead.
  *
  * Inputs:
@@ -96,9 +115,15 @@ export interface AllMetaQuestionInput {
  *                   (option-label mapping + choice fallback). Callers pass
  *                   a per-form resolver so different forms never share
  *                   definitions. When omitted, raw values render verbatim.
+ *   includeEmpty  — when true, defined questions without a stored
+ *                   answer emit an empty-string answer instead of being
+ *                   skipped, so answer line N always belongs to
+ *                   question N (used by the Excel export's
+ *                   answers-only column). Defaults to false, which
+ *                   preserves the Workspace UI behavior exactly.
  *
  * Rules (display-only, never mutates inputs):
- *   - form order preserved; empties skipped (no answer to display)
+ *   - form order preserved; empties skipped unless includeEmpty
  *   - identity + source keys excluded (dedicated columns)
  *   - legacy vars keys (not in the current form) appended with a
  *     humanized-key fallback question rather than dropped
@@ -108,6 +133,7 @@ export function buildAllMetaFormAnswers(args: {
   questions: ReadonlyArray<AllMetaQuestionInput> | null | undefined;
   questionKeys: readonly string[];
   displayFor?: (key: string, raw: string) => string;
+  includeEmpty?: boolean;
 }): AllMetaFormAnswer[] {
   const vars = args.vars ?? {};
   const questions = args.questions ?? [];
@@ -136,13 +162,16 @@ export function buildAllMetaFormAnswers(args: {
     if (ALL_META_ANSWERS_EXCLUDED_KEYS.has(key)) return;
     // Email keys are NOT excluded (no dedicated column) — they render here.
     const raw = textOf((vars as Record<string, unknown>)[key]);
-    if (raw === null) return;
-    const label =
-      (typeof q?.label === "string" && q.label.trim() !== ""
-        ? q.label.trim()
-        : typeof q?.key === "string" && q.key.trim() !== ""
-          ? q.key.trim()
-          : key) ?? key;
+    const label = resolveAllMetaQuestionLabel(q, key);
+    if (raw === null) {
+      // Blank line keeps every later answer on its own question's
+      // line (Excel answers-only column). The UI passes no flag
+      // and keeps skipping empties exactly as before.
+      if (args.includeEmpty === true) {
+        out.push({ key, question: label, answer: "", legacy: false });
+      }
+      return;
+    }
     // Preserve raw spacing in the displayed answer; only the emptiness
     // check trims. Option mapping works on the trimmed form but must
     // not rewrite spacing for free text — callers' displayFor handles it.
@@ -174,6 +203,68 @@ export function buildAllMetaFormAnswers(args: {
     });
   }
 
+  return out;
+}
+
+/** One numbered question row for the export's Form Questions sheet. */
+export interface AllMetaFormQuestionRow {
+  /** Originating flow id (per-form resolution, never global). */
+  flowId: string;
+  /** Display table name (same value as the Leads sheet's table column). */
+  tableName: string;
+  /**
+   * 1-based position among this form's answer-producing questions.
+   * Matches the answer line number in the Leads sheet's Form
+   * Answers cell exactly (empty answers keep their blank line).
+   */
+  number: number;
+  /** Display question text (same label rule as answer tooltips). */
+  question: string;
+}
+
+/**
+ * Ordered, deduplicated question definitions for the given forms —
+ * the reference behind the Leads sheet's answers-only column.
+ *
+ * Rules (pure, per-form, never global):
+ * - tables stay in the caller's order (first appearance in the
+ *   exported row set); each form's questions keep stored order.
+ * - same dedupe + exclusion rules as the answers builder: repeated
+ *   storage keys keep the first occurrence; identity/source keys
+ *   are skipped (dedicated columns), so row N always describes
+ *   answer line N.
+ * - identical question text in different forms is listed under each
+ *   form (keyed by flow, not by text).
+ * - forms with no definitions contribute zero rows (graceful).
+ */
+export function buildAllMetaFormQuestionRows(
+  tables: ReadonlyArray<{
+    flowId: string;
+    tableName: string;
+    questions: ReadonlyArray<AllMetaQuestionInput> | null | undefined;
+    questionKeys: readonly string[];
+  }>
+): AllMetaFormQuestionRow[] {
+  const out: AllMetaFormQuestionRow[] = [];
+  for (const t of tables) {
+    const questions = t.questions ?? [];
+    const keys = t.questionKeys ?? [];
+    const seen = new Set<string>();
+    let number = 0;
+    questions.forEach((q, index) => {
+      const key = keys[index];
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      if (ALL_META_ANSWERS_EXCLUDED_KEYS.has(key)) return;
+      number += 1;
+      out.push({
+        flowId: t.flowId,
+        tableName: t.tableName,
+        number,
+        question: resolveAllMetaQuestionLabel(q, key),
+      });
+    });
+  }
   return out;
 }
 

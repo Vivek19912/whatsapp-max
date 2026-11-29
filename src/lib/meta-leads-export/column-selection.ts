@@ -112,26 +112,16 @@ export function applyGroupMaster(
   return next;
 }
 
-/** Select / clear every available column (ignores any search query). */
+/** Select every available column. */
 export function selectAllColumns(
   columns: readonly SelectableExportColumn[]
 ): Set<string> {
   return new Set(columns.map((c) => c.key));
 }
 
-/** Clear every available column (ignores any search query). */
+/** Clear every available column. */
 export function deselectAllColumns(): Set<string> {
   return new Set<string>();
-}
-
-/** Case-insensitive substring match on the display header. Never mutates. */
-export function filterColumnsByQuery(
-  columns: readonly SelectableExportColumn[],
-  query: string
-): SelectableExportColumn[] {
-  const q = query.trim().toLowerCase();
-  if (q === '') return [...columns];
-  return columns.filter((c) => c.header.toLowerCase().includes(q));
 }
 
 /**

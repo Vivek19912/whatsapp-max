@@ -31,6 +31,7 @@ import {
   buildAllMetaFormAnswers,
   type AllMetaFormAnswer,
 } from "@/lib/workspace/all-meta-leads";
+import { fetchAllWorkspaceValues } from "@/lib/flows/workspace-values";
 import { latestByContact } from "@/lib/recordings/recordings";
 import { uploaderNamesByUserId } from "@/lib/recordings/uploaders";
 import type {
@@ -451,15 +452,11 @@ export async function GET(request: Request) {
     const customValues: Record<string, Record<string, string | null>> = {};
     const valueByRunAndField = new Map<string, Map<string, string | null>>();
     if (runIds.length > 0) {
-      const { data: valueRows } = await supabase
-        .from("workspace_values")
-        .select("flow_run_id, field_id, value_text")
-        .in("flow_run_id", runIds);
-      for (const v of ((valueRows ?? []) as Array<{
-        flow_run_id: string;
-        field_id: string;
-        value_text: string | null;
-      }>)) {
+      // Paginated past PostgREST's per-response row cap — an
+      // unbounded read silently drops rows and the UI would mistake
+      // them for missing values.
+      const valueRows = await fetchAllWorkspaceValues(supabase, runIds);
+      for (const v of valueRows) {
         (customValues[v.flow_run_id] ??= {})[v.field_id] = v.value_text;
         if (!valueByRunAndField.has(v.flow_run_id)) {
           valueByRunAndField.set(v.flow_run_id, new Map());

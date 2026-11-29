@@ -70,9 +70,25 @@ describe("all-meta-leads — backend canonical source + dedup", () => {
   it("avoids N+1 with batched queries for fields, values, media, recordings", () => {
     const s = routeSrc();
     expect(s).toContain(".in(\"flow_id\", flowIds)");
-    expect(s).toContain(".in(\"flow_run_id\", runIds)");
+    // Values go through the shared paginated helper (batched run
+    // chunks + ranged pages), never one query per run.
+    expect(s).toContain("fetchAllWorkspaceValues(supabase, runIds)");
     expect(s).toContain("mediaByConversation");
     expect(s).toContain("latestRecordingByContact");
+  });
+
+  it("pages workspace_values past the PostgREST row cap (no silent truncation)", () => {
+    const s = routeSrc();
+    // The unbounded values read silently dropped rows past 1,000
+    // (production: 54 defaulted cells), so the shared paginated
+    // helper owns this fetch now.
+    expect(s).toContain("fetchAllWorkspaceValues(supabase, runIds)");
+    expect(s).toContain("from \"@/lib/flows/workspace-values\"");
+    // The old inline unbounded read is gone from the values path
+    // (other .in("flow_run_id", runIds) uses are small bounded reads).
+    expect(s).not.toMatch(
+      /from\("workspace_values"\)[\s\S]{0,200}\.in\("flow_run_id", runIds\)/
+    );
   });
 });
 

@@ -4,9 +4,11 @@ import {
   ALL_META_LEADS_ID,
   ALL_META_ANSWERS_EXCLUDED_KEYS,
   buildAllMetaFormAnswers,
+  buildAllMetaFormQuestionRows,
   buildAllMetaUnionColumns,
   findUnionFieldDef,
   humanizeAnswerKey,
+  resolveAllMetaQuestionLabel,
   defaultAllMetaColumnOrder,
   buildAllMetaLeadsQuery,
   isAllMetaLeadsId,
@@ -94,6 +96,193 @@ describe("all-meta-leads — Form Answers mapping", () => {
   it("humanizes fallback keys", () => {
     expect(humanizeAnswerKey("old_question")).toBe("old question");
     expect(humanizeAnswerKey("  ")).toBe("  ");
+  });
+
+  it("keeps answer positions stable with includeEmpty (blank lines, no shifting)", () => {
+    const answers = buildAllMetaFormAnswers({
+      vars: {
+        full_name: "Dheeraj Yadav",
+        budget: "₹60,000–₹80,000",
+        // travelling_with unanswered on purpose
+        hotel: "3 Star",
+        month: "",
+      },
+      questions: [
+        { key: "full_name", label: "Full name", type: "FULL_NAME" },
+        { key: "budget", label: "What is your budget?", type: "CUSTOM" },
+        {
+          key: "travelling_with",
+          label: "Who will be travelling with you?",
+          type: "CUSTOM",
+        },
+        { key: "hotel", label: "Which hotel category?", type: "CUSTOM" },
+        { key: "month", label: "Which month?", type: "CUSTOM" },
+      ],
+      questionKeys: [
+        "full_name",
+        "budget",
+        "travelling_with",
+        "hotel",
+        "month",
+      ],
+      displayFor: (_key, raw) => `«${raw}»`,
+      includeEmpty: true,
+    });
+    // Identity key excluded; every other defined question keeps its
+    // line, answered or not — so line N always belongs to question N.
+    expect(answers.map((a) => a.key)).toEqual([
+      "budget",
+      "travelling_with",
+      "hotel",
+      "month",
+    ]);
+    expect(answers.map((a) => a.answer)).toEqual([
+      "«₹60,000–₹80,000»",
+      "",
+      "«3 Star»",
+      "",
+    ]);
+  });
+
+  it("passes multi-select answers through as one joined line", () => {
+    const answers = buildAllMetaFormAnswers({
+      vars: { hotel: "3 Star, 4 Star", month: "December" },
+      questions: [
+        { key: "hotel", label: "Which hotel category?", type: "CUSTOM" },
+        { key: "month", label: "Which month?", type: "CUSTOM" },
+      ],
+      questionKeys: ["hotel", "month"],
+      displayFor: (_key, raw) => raw,
+      includeEmpty: true,
+    });
+    // Comma-joined multi-select stays a single answer line.
+    expect(answers.map((a) => a.answer)).toEqual([
+      "3 Star, 4 Star",
+      "December",
+    ]);
+  });
+
+  it("omits empty answers by default (Workspace UI behavior unchanged)", () => {    const answers = buildAllMetaFormAnswers({
+      vars: { budget: "₹60,000–₹80,000", hotel: "" },
+      questions: [
+        { key: "budget", label: "Budget?", type: "CUSTOM" },
+        { key: "hotel", label: "Hotel?", type: "CUSTOM" },
+      ],
+      questionKeys: ["budget", "hotel"],
+      includeEmpty: false,
+    });
+    expect(answers.map((a) => a.answer)).toEqual(["₹60,000–₹80,000"]);
+  });
+
+  it("resolves question labels with label → key → storage-key fallback", () => {
+    expect(
+      resolveAllMetaQuestionLabel({ key: "city", label: "City?" }, "city")
+    ).toBe("City?");
+    expect(resolveAllMetaQuestionLabel({ key: "city" }, "city")).toBe(
+      "city"
+    );
+    expect(resolveAllMetaQuestionLabel(null, "mystery")).toBe("mystery");
+  });
+});
+
+describe("all-meta-leads — Form Questions reference sheet", () => {
+  const spiti = {
+    flowId: "flow-spiti",
+    tableName: "Final Spiti Valley Instant Form 17 NOV",
+    questions: [
+      { key: "full_name", label: "Full name?", type: "FULL_NAME" },
+      { key: "budget", label: "What is your budget?", type: "CUSTOM" },
+      { key: "hotel", label: "Which hotel category?", type: "CUSTOM" },
+    ],
+    questionKeys: ["full_name", "budget", "hotel"],
+  };
+  const kerala = {
+    flowId: "flow-kerala",
+    tableName: "Kerala Instant Form | 19 NOV",
+    questions: [
+      { key: "full_name", label: "Full name?", type: "FULL_NAME" },
+      // Identical text to Spiti's budget question, different form.
+      { key: "budget", label: "What is your budget?", type: "CUSTOM" },
+    ],
+    questionKeys: ["full_name", "budget"],
+  };
+
+  it("lists each form's questions once, numbered in form order", () => {
+    const rows = buildAllMetaFormQuestionRows([spiti, kerala]);
+    expect(rows).toEqual([
+      {
+        flowId: "flow-spiti",
+        tableName: "Final Spiti Valley Instant Form 17 NOV",
+        number: 1,
+        question: "What is your budget?",
+      },
+      {
+        flowId: "flow-spiti",
+        tableName: "Final Spiti Valley Instant Form 17 NOV",
+        number: 2,
+        question: "Which hotel category?",
+      },
+      {
+        flowId: "flow-kerala",
+        tableName: "Kerala Instant Form | 19 NOV",
+        number: 1,
+        question: "What is your budget?",
+      },
+    ]);
+  });
+
+  it("keeps identical text in different forms associated per form", () => {
+    const rows = buildAllMetaFormQuestionRows([spiti, kerala]);
+    const budgets = rows.filter((r) => r.question === "What is your budget?");
+    expect(budgets.map((r) => r.flowId).sort()).toEqual([
+      "flow-kerala",
+      "flow-spiti",
+    ]);
+  });
+
+  it("dedupes repeated storage keys within a form without renumbering gaps", () => {
+    const rows = buildAllMetaFormQuestionRows([
+      {
+        flowId: "f",
+        tableName: "T",
+        questions: [
+          { key: "a", label: "A?" },
+          { key: "a", label: "A duplicate?" },
+          { key: "b", label: "B?" },
+        ],
+        questionKeys: ["a", "a", "b"],
+      },
+    ]);
+    expect(rows.map((r) => [r.number, r.question])).toEqual([
+      [1, "A?"],
+      [2, "B?"],
+    ]);
+  });
+
+  it("skips excluded identity/source keys and tolerates empty definitions", () => {
+    expect(
+      buildAllMetaFormQuestionRows([
+        {
+          flowId: "f",
+          tableName: "T",
+          questions: [
+            { key: "full_name", label: "Name?" },
+            { key: "meta_lead_source", label: "Source?" },
+          ],
+          questionKeys: ["full_name", "meta_lead_source"],
+        },
+      ])
+    ).toEqual([]);
+    expect(
+      buildAllMetaFormQuestionRows([
+        { flowId: "f", tableName: "T", questions: [], questionKeys: [] },
+      ])
+    ).toEqual([]);
+    expect(
+      buildAllMetaFormQuestionRows([
+        { flowId: "f", tableName: "T", questions: null, questionKeys: [] },
+      ])
+    ).toEqual([]);
   });
 });
 

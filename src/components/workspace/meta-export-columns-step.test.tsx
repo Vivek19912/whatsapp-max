@@ -50,8 +50,6 @@ function render(
     <MetaExportColumnsStep
       columns={COLUMNS}
       selected={ALL}
-      search=""
-      onSearchChange={noop}
       expanded={{ basic: true, management: true }}
       onToggleExpanded={noop}
       onToggleColumn={noop}
@@ -76,10 +74,10 @@ describe('meta-export Step 2 column selection UI', () => {
     expect(html).toContain('aria-current="step"');
   });
 
-  it('shows search, Select All and Deselect All controls', () => {
+  it('shows Select All and Deselect All controls with no search input', () => {
     const html = render();
-    expect(html).toContain('placeholder="Search columns..."');
-    expect(html).toContain('aria-label="Search columns"');
+    expect(html).not.toContain('Search columns');
+    expect(html).not.toContain('placeholder="Search columns..."');
     expect(html).toContain('Select All');
     expect(html).toContain('Deselect All');
   });
@@ -126,13 +124,11 @@ describe('meta-export Step 2 column selection UI', () => {
     }
   });
 
-  it('search filters the visible columns without changing groups', () => {
-    const html = render({ search: 'hotel' });
+  it('always lists full group contents (no search filtering)', () => {
+    const html = render();
     expect(html).toContain('Which hotel category would you prefer?');
-    expect(html).not.toContain('Which month would you like to travel?');
-    // Group headers stay put even when their list is filtered.
-    expect(html).toContain('Basic Details &amp; Form Answers');
-    expect(html).toContain('Lead Management &amp; Follow-up');
+    expect(html).toContain('Which month would you like to travel?');
+    expect(html).not.toContain('No columns match');
   });
 
   it('collapsed groups hide their columns but keep the header and count', () => {

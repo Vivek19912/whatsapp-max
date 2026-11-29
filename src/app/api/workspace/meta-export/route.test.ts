@@ -177,6 +177,7 @@ function fakeSupabase() {
     table: string,
     filters: Array<{ col: string; val: unknown }>
   ) => {
+    let range: [number, number] | null = null;
     const api: Record<string, unknown> = {
       select: () => api,
       eq: (col: string, val: unknown) => {
@@ -189,6 +190,10 @@ function fakeSupabase() {
       },
       order: () => api,
       limit: () => api,
+      range: (from: number, to: number) => {
+        range = [from, to];
+        return api;
+      },
       maybeSingle: async () => {
         const pool =
           table === 'flows'
@@ -219,6 +224,17 @@ function fakeSupabase() {
                           ? h.profiles
                           : [];
         const matched = pool.filter((r) => matchesFilters(r, filters));
+        // Mirror PostgREST's silent per-response row cap: responses
+        // without an explicit range are truncated at 1,000 rows,
+        // while ranged requests are honored (verified against prod).
+        // This is what makes the >1,000-row export test meaningful:
+        // only genuinely paginated retrieval sees every row.
+        if (table === 'workspace_values') {
+          const page = range
+            ? matched.slice(range[0], range[1] + 1)
+            : matched.slice(0, 1000);
+          return resolve({ data: page, error: null });
+        }
         return resolve({ data: matched, error: null });
       },
     };
@@ -1401,6 +1417,151 @@ describe('meta-export — Step 2 column filtering on export', () => {
   });
 });
 
+describe('meta-export — paginated values retrieval (PostgREST 1,000-row cap)', () => {
+  it('pages workspace_values through the shared helper (no unbounded read)', () => {
+    const s = src('src/app/api/workspace/meta-export/route.ts');
+    expect(s).toContain('fetchAllWorkspaceValues(supabase, runIds)');
+  });
+
+  it('exports all 278-scale rows with correct names, Warm, Contacted intact', async () => {
+    // 120 runs x 9 fields = 1,068 stored values (> 1,000 server
+    // cap). The mock truncates uncapped responses exactly like
+    // production, so only genuinely paginated retrieval sees all
+    // 1,068 rows. Mirrors the production incident (54 cells).
+    const N = 120;
+    const fieldNames = [
+      'Assigned To',
+      'Lead Type',
+      'Stage',
+      'Call Status',
+      'No. of Calls Tried',
+      'Follow-Up Status',
+      'Customer Response',
+      'Lead Quality',
+      'Next Action',
+      'Reason for Lost Lead',
+      'Final Remark',
+    ];
+    h.fields = [];
+    for (const fid of ['flow-meta-1', 'flow-meta-2']) {
+      fieldNames.forEach((name, i) =>
+        h.fields.push({
+          id: `f-${fid}-${i}`,
+          account_id: 'acct-1',
+          flow_id: fid,
+          name,
+          field_type: 'text',
+          options: null,
+          default_value: null,
+          position: i,
+        })
+      );
+    }
+    h.profiles = [
+      { user_id: 'u-a', full_name: 'Agent A', account_id: 'acct-1' },
+      { user_id: 'u-b', full_name: 'Agent B', account_id: 'acct-1' },
+    ];
+    h.values = [];
+    h.rpcRows = [];
+    const put = (
+      run: string,
+      flow: string,
+      name: string,
+      val: string | null
+    ) => {
+      if (val === null) return;
+      h.values.push({
+        account_id: 'acct-1',
+        field_id: `f-${flow}-${fieldNames.indexOf(name)}`,
+        flow_run_id: run,
+        value_text: val,
+      });
+    };
+    for (let i = 0; i < N; i++) {
+      const flow = i % 2 === 0 ? 'flow-meta-1' : 'flow-meta-2';
+      const run = `run-big-${i}`;
+      const when = new Date(Date.UTC(2026, 10, 1, 0, i, 0)).toISOString();
+      h.rpcRows.push(
+        rpcRow({
+          run_id: run,
+          meta_lead_id: `lead-big-${i}`,
+          flow_id: flow,
+          flow_name: `Meta Lead Ads · ${flow === 'flow-meta-1' ? 'Himachal Trip Instant Form' : 'Rajasthan Instant Form'}`,
+          contact_name: `Lead ${i}`,
+          vars: { full_name: `Lead ${i}` },
+          started_at: when,
+          ended_at: when,
+        })
+      );
+      // Every 10th lead left unassigned (defaults must survive).
+      put(run, flow, 'Assigned To', i % 10 === 9 ? null : i % 2 === 0 ? 'u-a' : 'u-b');
+      put(run, flow, 'Lead Type', i % 3 === 0 ? 'Warm' : null);
+      put(
+        run,
+        flow,
+        'Stage',
+        i % 4 === 0 ? 'Contacted' : i % 7 === 0 ? 'Booking Confirmed' : null
+      );
+      put(run, flow, 'Call Status', 'Connected');
+      put(run, flow, 'No. of Calls Tried', '2');
+      put(run, flow, 'Follow-Up Status', 'Negotiation Going On');
+      put(run, flow, 'Customer Response', 'ok');
+      put(run, flow, 'Lead Quality', 'Lead');
+      put(run, flow, 'Next Action', 'call');
+      put(run, flow, 'Reason for Lost Lead', 'none');
+      put(run, flow, 'Final Remark', 'done');
+    }
+    expect(h.values.length).toBeGreaterThan(1000);
+
+    const res = await GET(req('?tableId=all-meta-leads'));
+    expect(res.status).toBe(200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await res.arrayBuffer());
+    const ws = wb.getWorksheet('Leads')!;
+    const header = ws.getRow(1).values as unknown[];
+    const col = (name: string) => (header as unknown[]).indexOf(name);
+    const rows: Record<string, string>[] = [];
+    for (let r = 2; r <= ws.rowCount; r++) {
+      const o: Record<string, string> = {};
+      (header as unknown[]).slice(1).forEach((hh, i) => {
+        o[String(hh)] = String(ws.getRow(r).getCell(i + 1).value ?? '');
+      });
+      rows.push(o);
+    }
+    expect(rows).toHaveLength(N);
+    const byName = new Map(rows.map((x) => [x['Name'], x]));
+    const assigned = (i: number) =>
+      i % 10 === 9
+        ? 'Unassigned'
+        : i % 2 === 0
+          ? 'Agent A'
+          : 'Agent B';
+    const typeOf = (i: number) => (i % 3 === 0 ? 'Warm' : 'Fresh');
+    const stageOf = (i: number) =>
+      i % 4 === 0 ? 'Contacted' : i % 7 === 0 ? 'Booking Confirmed' : 'New Lead';
+    // Spot-check early, middle, and late runs — late runs sit past
+    // the first 1,000 value rows and only survive via pagination.
+    for (const i of [0, 1, 59, 60, 111, 112, 119]) {
+      const row = byName.get(`Lead ${i}`);
+      expect(row).toBeDefined();
+      expect(row!['Assigned To']).toBe(assigned(i));
+      expect(row!['Type']).toBe(typeOf(i));
+      expect(row!['Stage']).toBe(stageOf(i));
+    }
+    // Late-run non-defaults (the production failure shape).
+    // (Lead 119 is one of the every-10th unassigned leads by design.)
+    expect(byName.get('Lead 119')!['Assigned To']).toBe('Unassigned');
+    expect(byName.get('Lead 119')!['Stage']).toBe('Booking Confirmed');
+    expect(byName.get('Lead 118')!['Assigned To']).toBe('Agent A');
+    // No unresolved-UUID leakage anywhere in the column.
+    for (const x of rows) {
+      expect(x['Assigned To']).not.toBe('Unknown');
+      expect(x['Assigned To']).not.toMatch(/^[0-9a-f]{8}-/i);
+    }
+    expect(col('Assigned To')).toBeGreaterThan(0);
+  });
+});
+
 describe('meta-export — Step-1 form counts (counts=1)', () => {
   interface CountsBody {
     all: { total: number; matching: number };
@@ -1756,5 +1917,149 @@ describe('meta-export — Step-1 form counts (counts=1)', () => {
     expect((await getCounts('?tableId=all-meta-leads&counts=1')).status).toBe(
       200
     );
+  });
+});
+
+describe('meta-export — Form Answers without labels + Form Questions sheet', () => {
+  async function workbook(query: string) {
+    const res = await GET(req(query));
+    expect(res.status).toBe(200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await res.arrayBuffer());
+    return wb;
+  }
+
+  function cellText(
+    wb: ExcelJS.Workbook,
+    sheet: string,
+    row: number,
+    col: number
+  ) {
+    return String(wb.getWorksheet(sheet)!.getRow(row).getCell(col).value ?? '');
+  }
+
+  function seedTwoForms() {
+    h.forms = [
+      {
+        id: 'mdb-1',
+        account_id: 'acct-1',
+        form_id: 'form-1',
+        form_name: 'Himachal',
+        questions: [
+          { key: 'city', label: 'City', type: 'CUSTOM' },
+          { key: 'hotel', label: 'Which hotel category?', type: 'CUSTOM' },
+        ],
+        enabled: true,
+      },
+      {
+        id: 'mdb-2',
+        account_id: 'acct-1',
+        form_id: 'form-2',
+        form_name: 'Rajasthan',
+        questions: [{ key: 'budget', label: 'What is your budget?', type: 'CUSTOM' }],
+        enabled: true,
+      },
+    ];
+    h.rpcRows = [
+      rpcRow({
+        run_id: 'run-1',
+        flow_id: 'flow-meta-1',
+        meta_lead_id: 'lead-1',
+        started_at: '2026-11-25T10:00:00.000Z',
+        vars: {
+          full_name: 'Aarav',
+          phone_number: '+919999999999',
+          city: 'Manali',
+        },
+      }),
+      rpcRow({
+        run_id: 'run-2',
+        flow_id: 'flow-meta-2',
+        flow_name: 'Meta Lead Ads · Rajasthan Instant Form',
+        meta_form_db_id: 'mdb-2',
+        meta_lead_id: 'lead-2',
+        started_at: '2026-11-20T10:00:00.000Z',
+        vars: { full_name: 'Priya', budget: '₹50,000', city: 'Jaipur' },
+      }),
+    ];
+  }
+
+  it('All Meta Leads workbook has exactly Leads + Form Questions sheets', async () => {
+    seedTwoForms();
+    const wb = await workbook('?tableId=all-meta-leads');
+    expect(wb.worksheets.map((ws) => ws.name)).toEqual([
+      'Leads',
+      'Form Questions',
+    ]);
+  });
+
+  it('Form Answers holds answers only, in order, with blanks keeping positions', async () => {
+    seedTwoForms();
+    const wb = await workbook('?tableId=all-meta-leads');
+    const ws = wb.getWorksheet('Leads')!;
+    const header = ws.getRow(1).values as unknown[];
+    const idx = (header as unknown[]).findIndex((v) => v === 'Form Answers');
+    // run-1: city answered, hotel unanswered → blank second line keeps
+    // the hotel answer slot instead of shifting later answers up.
+    expect(cellText(wb, 'Leads', 2, idx)).toBe('Manali\n');
+    expect(cellText(wb, 'Leads', 2, idx)).not.toContain('City');
+    // run-2: defined answer first, unmapped legacy answer appended.
+    expect(cellText(wb, 'Leads', 3, idx)).toBe('₹50,000\nJaipur');
+    expect(cellText(wb, 'Leads', 3, idx)).not.toContain('budget');
+  });
+
+  it('Form Questions lists each represented form once, in order, numbered', async () => {
+    seedTwoForms();
+    const wb = await workbook('?tableId=all-meta-leads');
+    const ws = wb.getWorksheet('Form Questions')!;
+    const header = ws.getRow(1).values as unknown[];
+    expect((header as unknown[]).slice(1).map(String)).toEqual([
+      'Form Name',
+      'Question No.',
+      'Question',
+    ]);
+    const rows: Array<[string, number, string]> = [];
+    for (let r = 2; r <= ws.rowCount; r++) {
+      const v = ws.getRow(r).values as unknown[];
+      rows.push([String(v[1] ?? ''), Number(v[2]), String(v[3] ?? '')]);
+    }
+    // First-appearance order (run-1 is newer), one entry per question,
+    // identity/source questions excluded, numbering matches the
+    // Leads sheet's answer lines.
+    expect(rows).toEqual([
+      ['Himachal Trip Instant Form', 1, 'City'],
+      ['Himachal Trip Instant Form', 2, 'Which hotel category?'],
+      ['Rajasthan Instant Form', 1, 'What is your budget?'],
+    ]);
+  });
+
+  it('column selection keeps both sheets; single tables stay single-sheet', async () => {
+    seedTwoForms();
+    const sub = await workbook('?tableId=all-meta-leads&col=name&col=form_answers');
+    expect(sub.worksheets.map((ws) => ws.name)).toEqual([
+      'Leads',
+      'Form Questions',
+    ]);
+    const header = sub.getWorksheet('Leads')!.getRow(1).values as unknown[];
+    expect((header as unknown[]).slice(1).map(String)).toEqual([
+      'Name',
+      'Form Answers',
+    ]);
+    // Questions reference is independent of column selection.
+    expect(sub.getWorksheet('Form Questions')!.rowCount).toBe(4);
+
+    const single = await workbook('?tableId=flow-meta-1');
+    expect(single.worksheets.map((ws) => ws.name)).toEqual(['Leads']);
+  });
+
+  it('questions sheet follows the form filter scope', async () => {
+    seedTwoForms();
+    const wb = await workbook('?tableId=all-meta-leads&formId=flow-meta-2');
+    const ws = wb.getWorksheet('Form Questions')!;
+    const rows: string[] = [];
+    for (let r = 2; r <= ws.rowCount; r++) {
+      rows.push(String((ws.getRow(r).values as unknown[])[1] ?? ''));
+    }
+    expect(rows).toEqual(['Rajasthan Instant Form']);
   });
 });
