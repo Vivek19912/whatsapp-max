@@ -79,6 +79,42 @@ export async function GET(request: Request) {
       }
       throw error;
     }
+    type MiniRow = { event_name: unknown; status: unknown; sent_at: unknown; updated_at: unknown; created_at: unknown };
+    const ledgerRows = ((data ?? []) as Array<MiniRow>).filter(
+      (r) => typeof r.event_name === "string" && r.event_name !== "",
+    );
+
+    // Dataset replays to the current dataset count as delivery proof
+    // for it: a historical X-sent event replayed to Y must read as
+    // Sent under Y. Missing table (pre-188) → ledger only.
+    let replayRows: MiniRow[] = [];
+    try {
+      let replayQuery = ctx.supabase
+        .from("meta_crm_replays")
+        .select("event_name, status, sent_at, updated_at, created_at, meta_lead_id, destination_dataset_id, flow_run_id, account_id")
+        .eq("account_id", ctx.accountId);
+      if (typeof metaLeadId === "string" && metaLeadId !== "") {
+        replayQuery = replayQuery.eq("meta_lead_id", metaLeadId);
+        if (datasetId !== null) replayQuery = replayQuery.eq("destination_dataset_id", datasetId);
+        else replayQuery = replayQuery.eq("flow_run_id", runId);
+      } else {
+        replayQuery = replayQuery.eq("flow_run_id", runId);
+      }
+      const { data: replayData } = await replayQuery.order("created_at", { ascending: false });
+      replayRows = ((replayData ?? []) as Array<MiniRow>).filter(
+        (r) => typeof r.event_name === "string" && r.event_name !== "",
+      );
+    } catch {
+      replayRows = [];
+    }
+
+    const rankStatus = (s: unknown): number =>
+      s === "sent" ? 0 : s === "pending" ? 1 : s === "failed" ? 2 : 3;
+    const combined = [...ledgerRows, ...replayRows].sort((a, b) => {
+      const byStatus = rankStatus(a.status) - rankStatus(b.status);
+      if (byStatus !== 0) return byStatus;
+      return String(b.created_at ?? "") < String(a.created_at ?? "") ? -1 : 1;
+    });
     const seen = new Set<string>();
     const events: Array<{
       eventName: string;
@@ -86,12 +122,12 @@ export async function GET(request: Request) {
       sentAt: string | null;
       updatedAt: string;
     }> = [];
-    for (const r of ((data ?? []) as Array<Record<string, unknown>>)) {
-      if (typeof r.event_name !== "string" || r.event_name === "") continue;
-      if (seen.has(r.event_name)) continue;
-      seen.add(r.event_name);
+    for (const r of combined) {
+      const name = r.event_name as string;
+      if (seen.has(name)) continue;
+      seen.add(name);
       events.push({
-        eventName: r.event_name,
+        eventName: name,
         status: typeof r.status === "string" ? r.status : "pending",
         sentAt: typeof r.sent_at === "string" ? r.sent_at : null,
         updatedAt: typeof r.updated_at === "string" ? r.updated_at : "",

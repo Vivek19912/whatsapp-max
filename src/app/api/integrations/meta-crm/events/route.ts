@@ -12,6 +12,7 @@
 import { NextResponse } from "next/server";
 
 import { getCurrentAccount, toErrorResponse } from "@/lib/auth/account";
+import { getCrmFeedbackConfig } from "@/lib/meta-crm/feedback";
 import { CRM_EVENT_NAMES, isCrmEventName } from "@/lib/meta-crm/lead-quality";
 
 const MAX_LIMIT = 100;
@@ -55,6 +56,8 @@ export async function GET(request: Request) {
         return NextResponse.json({
           ok: true,
           events: [],
+          replays: [],
+          currentDatasetId: null,
           counts: { pending: 0, sent: 0, failed: 0, skipped: 0 },
           migrationMissing: true,
         });
@@ -136,9 +139,48 @@ export async function GET(request: Request) {
       if (c.status in counts) counts[c.status as keyof typeof counts] += 1;
     }
 
+    // Dataset replays: audited per-event submissions to a dataset
+    // other than the original (e.g. after a dataset switch).
+    // Missing table (migration 188 not applied) → empty list.
+    let replays: Array<Record<string, unknown>> = [];
+    let currentDatasetId: string | null = null;
+    try {
+      const config = await getCrmFeedbackConfig(ctx.supabase, ctx.accountId);
+      currentDatasetId = config?.dataset_id ?? null;
+      const { data: replayRows } = await ctx.supabase
+        .from("meta_crm_replays")
+        .select(
+          "id, original_event_id, event_name, from_quality, to_quality, event_time, original_dataset_id, destination_dataset_id, status, attempts, max_attempts, last_error, next_retry_at, sent_at, created_at",
+        )
+        .eq("account_id", ctx.accountId)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      replays = ((replayRows ?? []) as Array<Record<string, unknown>>).map((r) => ({
+        id: r.id,
+        originalEventId: r.original_event_id,
+        eventName: r.event_name,
+        fromQuality: r.from_quality,
+        toQuality: r.to_quality,
+        eventTime: r.event_time,
+        originalDatasetId: r.original_dataset_id,
+        destinationDatasetId: r.destination_dataset_id,
+        status: r.status,
+        attempts: r.attempts,
+        maxAttempts: r.max_attempts,
+        lastError: r.last_error ?? null,
+        nextRetryAt: r.next_retry_at,
+        sentAt: r.sent_at ?? null,
+        createdAt: r.created_at,
+      }));
+    } catch {
+      replays = [];
+    }
+
     return NextResponse.json({
       ok: true,
       events,
+      replays,
+      currentDatasetId,
       counts,
       eventNames: [...CRM_EVENT_NAMES],
     });

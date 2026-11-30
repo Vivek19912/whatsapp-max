@@ -29,6 +29,33 @@ import { after } from "next/server";
 import { supabaseAdmin } from "@/lib/flows/admin-client";
 
 import { CRM_DRAIN_LIMIT, drainCrmEventsQueue } from "./feedback";
+import { drainReplayQueue } from "./replays";
+
+/**
+ * Schedule a bounded prompt drain for replays after the response.
+ * Same guarantees as the event drain: Meta stays outside the
+ * request path, the cron remains the fallback, and overlapping
+ * runs collapse safely. Targeted to the just-created replay row(s)
+ * so one confirmation can never sweep unrelated replays early.
+ */
+export function scheduleReplayDrainSoon(opts: { accountId?: string; replayIds?: string[] } = {}): void {
+  try {
+    after(() => {
+      drainReplayQueue(supabaseAdmin(), {
+        limit: CRM_DRAIN_LIMIT,
+        ...(opts.accountId ? { onlyAccountId: opts.accountId } : {}),
+        ...(opts.replayIds && opts.replayIds.length > 0 ? { replayIds: opts.replayIds } : {}),
+      }).catch((err) => {
+        console.error(
+          "[meta-crm] prompt replay drain failed (cron fallback covers):",
+          err instanceof Error ? err.message : err,
+        );
+      });
+    });
+  } catch {
+    // Not in a request scope — the five-minute cron drain covers it.
+  }
+}
 
 /**
  * Schedule a bounded prompt drain after the response. Call from a

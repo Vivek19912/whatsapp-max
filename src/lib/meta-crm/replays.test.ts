@@ -1,0 +1,467 @@
+// Meta CRM dataset replays — per-destination delivery contracts.
+//
+// Uses an in-memory Supabase double; Meta is mocked via fetchImpl.
+// No network, no tokens persisted. Covers: Y-specific delivery
+// state, separate replay records, original-history preservation,
+// pinned destinations, dedup, tenant isolation, strict
+// events_received acceptance, and legacy-constraint preservation.
+
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+import {
+  drainReplayQueue,
+  enqueueReplay,
+  getReplayEligibility,
+} from "./replays";
+import { encrypt } from "@/lib/whatsapp/encryption";
+
+const CRM_TOKEN = "CRM_TOKEN_dedicated_replay";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+type Row = Record<string, unknown>;
+type Filter = [string, unknown];
+
+function makeDb(seed: Record<string, Row[]> = {}) {
+  const tables: Record<string, Row[]> = {};
+  for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
+  let seq = 1000;
+  const ops: Array<{ table: string; op: string }> = [];
+
+  function matches(rows: Row[], filters: Filter[]): Row[] {
+    return rows.filter((r) =>
+      filters.every(([c, v]) => {
+        if (c === "__lte_next_retry") return true;
+        if (c === "__in") {
+          const [col, vals] = v as [string, unknown[]];
+          return (vals as unknown[]).includes(r[col]);
+        }
+        return r[c] === v;
+      }),
+    );
+  }
+
+  function chain(table: string, filters: Filter[] = [], limit: number | null = null): unknown {
+    const api: Record<string, (...a: never[]) => unknown> = {
+      select: (...a: unknown[]) => {
+        ops.push({ table, op: "select" });
+        void a;
+        return chain(table, filters, limit);
+      },
+      eq: (c: string, v: unknown) => chain(table, [...filters, [c, v]], limit),
+      in: (c: string, vals: unknown) => chain(table, [...filters, ["__in", [c, vals]]], limit),
+      order: () => chain(table, filters, limit),
+      lte: () => chain(table, [...filters, ["__lte_next_retry", 1]], limit),
+      limit: (n: number) => chain(table, filters, n),
+      maybeSingle: async () => {
+        const rows = matches(tables[table] ?? [], filters);
+        return { data: rows[0] ?? null, error: null };
+      },
+      single: async () => {
+        const rows = matches(tables[table] ?? [], filters);
+        if (rows.length === 0) return { data: null, error: { message: "none" } };
+        return { data: rows[0], error: null };
+      },
+      then: (resolve: (v: { data: Row[]; error: null }) => void) => {
+        let rows = matches(tables[table] ?? [], filters);
+        if (limit !== null) rows = rows.slice(0, limit);
+        return Promise.resolve({ data: rows, error: null }).then(resolve);
+      },
+    };
+    return api;
+  }
+
+  const db = {
+    ops,
+    tables,
+    from(table: string) {
+      return {
+        select: (...a: unknown[]) => {
+          ops.push({ table, op: "select" });
+          void a;
+          return chain(table);
+        },
+        insert: (payload: Row) => {
+          ops.push({ table, op: "insert" });
+          return {
+            select: () => ({
+              single: async () => {
+                if (table === "meta_crm_replays") {
+                  const dup = (tables[table] ?? []).some(
+                    (r) =>
+                      r.original_event_id === payload.original_event_id &&
+                      r.destination_dataset_id === payload.destination_dataset_id,
+                  );
+                  if (dup) return { data: null, error: { code: "23505", message: "duplicate" } };
+                }
+                const row: Row = {
+                  id: `replay-${seq++}`,
+                  status: "pending",
+                  attempts: 0,
+                  max_attempts: 8,
+                  next_retry_at: new Date(0).toISOString(),
+                  created_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString(),
+                  ...payload,
+                };
+                (tables[table] ??= []).push(row);
+                return { data: row, error: null };
+              },
+            }),
+          };
+        },
+        update: (patch: Row) => {
+          ops.push({ table, op: "update" });
+          const apply = (filters: Filter[]) => {
+            for (const r of tables[table] ?? []) {
+              if (filters.every(([c, v]) => r[c] === v)) Object.assign(r, patch);
+            }
+          };
+          const eq2 = (filters: Filter[]) => ({
+            eq: (c2: string, v2: unknown) => {
+              const all = [...filters, [c2, v2] as Filter];
+              return {
+                eq: (c3: string, v3: unknown) => {
+                  const all3 = [...all, [c3, v3] as Filter];
+                  return { then: (res: (v: unknown) => void) => { apply(all3); return Promise.resolve({ data: null, error: null }).then(res); } };
+                },
+                then: (res: (v: unknown) => void) => { apply(all); return Promise.resolve({ data: null, error: null }).then(res); },
+              };
+            },
+            then: (res: (v: unknown) => void) => { apply(filters); return Promise.resolve({ data: null, error: null }).then(res); },
+          });
+          return { eq: (c: string, v: unknown) => eq2([[c, v]]) };
+        },
+      };
+    },
+  };
+  return db as unknown as import("@supabase/supabase-js").SupabaseClient & {
+    ops: typeof ops;
+    tables: typeof tables;
+  };
+}
+
+const X = "1111111111111111";
+const Y = "2222222222222222";
+
+function sentRow(over: Partial<Row> = {}): Row {
+  return {
+    id: "evt-x1",
+    account_id: "acct-1",
+    flow_id: "flow-1",
+    flow_run_id: "run-1",
+    submission_id: "sub-1",
+    meta_lead_id: "123456789012345",
+    event_name: "QualifiedLead",
+    from_quality: "Interested Lead",
+    to_quality: "Qualified Lead",
+    event_time: "2026-11-22T10:00:00.000Z",
+    dataset_id: X,
+    status: "sent",
+    sent_at: "2026-11-22T10:05:00.000Z",
+    created_at: "2026-11-22T10:00:00.000Z",
+    updated_at: "2026-11-22T10:05:00.000Z",
+    ...over,
+  };
+}
+
+function configRow(over: Partial<Row> = {}): Row {
+  return {
+    account_id: "acct-1",
+    enabled: true,
+    dataset_id: Y,
+    verified_at: "2026-11-30T19:20:47.000Z",
+    access_token: encrypt(CRM_TOKEN),
+    allowed_flow_ids: null,
+    ...over,
+  };
+}
+
+describe("replay eligibility (Y-specific delivery state)", () => {
+  it("an X-sent event is eligible for Y (Not Sent there) with full provenance info", async () => {
+    const db = makeDb({ meta_crm_events: [sentRow()], meta_crm_config: [configRow()] });
+    const out = await getReplayEligibility(db, { accountId: "acct-1", originalEventId: "evt-x1" });
+    expect(out.eligible).toBe(true);
+    expect(out.info).toMatchObject({
+      originalEventId: "evt-x1",
+      eventName: "QualifiedLead",
+      fromQuality: "Interested Lead",
+      toQuality: "Qualified Lead",
+      eventTime: "2026-11-22T10:00:00.000Z",
+      originalDatasetId: X,
+      destinationDatasetId: Y,
+      originalStatus: "sent",
+    });
+    expect(out.info?.status).toBeNull();
+  });
+
+  it("blocks when the event was never sent, when the dataset matches, and when the config is off", async () => {
+    const pending = makeDb({
+      meta_crm_events: [sentRow({ id: "e1", status: "pending", sent_at: null })],
+      meta_crm_config: [configRow()],
+    });
+    expect((await getReplayEligibility(pending, { accountId: "acct-1", originalEventId: "e1" })).reason).toBe("not_sent");
+
+    const sameDs = makeDb({
+      meta_crm_events: [sentRow()],
+      meta_crm_config: [configRow({ dataset_id: X })],
+    });
+    expect((await getReplayEligibility(sameDs, { accountId: "acct-1", originalEventId: "evt-x1" })).reason).toBe("same_dataset");
+
+    const disabled = makeDb({
+      meta_crm_events: [sentRow()],
+      meta_crm_config: [configRow({ enabled: false })],
+    });
+    expect((await getReplayEligibility(disabled, { accountId: "acct-1", originalEventId: "evt-x1" })).reason).toBe("disabled");
+  });
+
+  it("reports already-sent when a Y replay exists and blocks other tenants", async () => {
+    const db = makeDb({
+      meta_crm_events: [sentRow()],
+      meta_crm_config: [configRow()],
+      meta_crm_replays: [
+        {
+          id: "replay-1",
+          original_event_id: "evt-x1",
+          destination_dataset_id: Y,
+          account_id: "acct-1",
+          status: "sent",
+          sent_at: "2026-12-01T10:00:00.000Z",
+        },
+      ],
+    });
+    const out = await getReplayEligibility(db, { accountId: "acct-1", originalEventId: "evt-x1" });
+    expect(out.eligible).toBe(false);
+    expect(out.reason).toBe("already_sent");
+
+    // Tenant isolation: another account cannot see or replay this event.
+    const foreign = await getReplayEligibility(db, { accountId: "acct-2", originalEventId: "evt-x1" });
+    expect(foreign.eligible).toBe(false);
+    expect(foreign.reason).toBe("missing_original");
+  });
+});
+
+describe("enqueueReplay", () => {
+  it("creates one pinned replay row and preserves the original transition", async () => {
+    const db = makeDb({ meta_crm_events: [sentRow()], meta_crm_config: [configRow()] });
+    const before = JSON.stringify(db.tables.meta_crm_events);
+    const out = await enqueueReplay(db, { accountId: "acct-1", originalEventId: "evt-x1", actorUserId: "admin-1" });
+    expect(out.enqueued).toBe(true);
+    if (!out.enqueued) throw new Error("expected enqueue");
+    expect(out.deduplicated).toBe(false);
+    const rows = db.tables.meta_crm_replays ?? [];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      original_event_id: "evt-x1",
+      account_id: "acct-1",
+      meta_lead_id: "123456789012345",
+      event_name: "QualifiedLead",
+      from_quality: "Interested Lead",
+      to_quality: "Qualified Lead",
+      event_time: "2026-11-22T10:00:00.000Z",
+      original_dataset_id: X,
+      destination_dataset_id: Y,
+      status: "pending",
+      requested_by: "admin-1",
+    });
+    // Original ledger history byte-identical.
+    expect(JSON.stringify(db.tables.meta_crm_events)).toBe(before);
+  });
+
+  it("repeated submission to Y collapses to the recorded replay (no duplicate row)", async () => {
+    const db = makeDb({ meta_crm_events: [sentRow()], meta_crm_config: [configRow()] });
+    const first = await enqueueReplay(db, { accountId: "acct-1", originalEventId: "evt-x1", actorUserId: "admin-1" });
+    const second = await enqueueReplay(db, { accountId: "acct-1", originalEventId: "evt-x1", actorUserId: "admin-1" });
+    expect(first.enqueued && second.enqueued).toBe(true);
+    if (!first.enqueued || !second.enqueued) throw new Error("expected enqueue");
+    expect(second.deduplicated).toBe(true);
+    expect(second.replayId).toBe(first.replayId);
+    expect(db.tables.meta_crm_replays).toHaveLength(1);
+  });
+
+  it("different leads and different events have independent replay identities", async () => {
+    const db = makeDb({
+      meta_crm_events: [
+        sentRow({ id: "e1", meta_lead_id: "111" }),
+        sentRow({ id: "e2", meta_lead_id: "222" }),
+        sentRow({ id: "e3", meta_lead_id: "111", event_name: "Lead", from_quality: "", to_quality: "Lead" }),
+      ],
+      meta_crm_config: [configRow()],
+    });
+    // Make the mock distinguish by original_event_id for lookup.
+    const r1 = await enqueueReplay(db, { accountId: "acct-1", originalEventId: "e1", actorUserId: "admin-1" });
+    const r2 = await enqueueReplay(db, { accountId: "acct-1", originalEventId: "e2", actorUserId: "admin-1" });
+    const r3 = await enqueueReplay(db, { accountId: "acct-1", originalEventId: "e3", actorUserId: "admin-1" });
+    expect(r1.enqueued && r2.enqueued && r3.enqueued).toBe(true);
+    expect(db.tables.meta_crm_replays).toHaveLength(3);
+  });
+});
+
+describe("drainReplayQueue", () => {
+  function seedReplay(over: Partial<Row> = {}): Row {
+    return {
+      id: "replay-1",
+      original_event_id: "evt-x1",
+      account_id: "acct-1",
+      flow_id: "flow-1",
+      flow_run_id: "run-1",
+      submission_id: "sub-1",
+      meta_lead_id: "123456789012345",
+      event_name: "QualifiedLead",
+      from_quality: "Interested Lead",
+      to_quality: "Qualified Lead",
+      event_time: "2026-11-22T10:00:00.000Z",
+      original_dataset_id: X,
+      destination_dataset_id: Y,
+      status: "pending",
+      attempts: 0,
+      max_attempts: 8,
+      last_error: null,
+      meta_response: null,
+      next_retry_at: new Date(0).toISOString(),
+      sent_at: null,
+      requested_by: "admin-1",
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      ...over,
+    };
+  }
+
+  it("sends to the pinned destination with Leadfix branding and marks Sent only on events_received >= 1", async () => {
+    const db = makeDb({
+      meta_crm_events: [sentRow()],
+      meta_crm_config: [configRow()],
+      meta_crm_replays: [seedReplay()],
+    });
+    let url = "";
+    let body: unknown = null;
+    const out = await drainReplayQueue(db, {
+      fetchImpl: (async (u: unknown, init: unknown) => {
+        url = String(u);
+        body = JSON.parse(String((init as { body: string }).body));
+        return jsonResponse({ events_received: 1, fbtrace_id: "abc" });
+      }) as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ attempted: 1, sent: 1, failed: 0, skipped: 0 });
+    expect(url).toBe(`https://graph.facebook.com/v27.0/${Y}/events`);
+    expect(body).toEqual({
+      data: [
+        expect.objectContaining({
+          event_name: "QualifiedLead",
+          event_time: Math.floor(Date.parse("2026-11-22T10:00:00.000Z") / 1000),
+          action_source: "system_generated",
+          user_data: expect.objectContaining({ lead_id: expect.anything() }),
+          custom_data: { lead_event_source: "Leadfix", event_source: "crm" },
+        }),
+      ],
+    });
+    expect((body as { data: Array<{ event_id?: unknown }> }).data[0]).not.toHaveProperty("event_id");
+    const row = db.tables.meta_crm_replays[0];
+    expect(row.status).toBe("sent");
+    expect(row.sent_at).toBeTruthy();
+    expect(row.meta_response).toEqual({ events_received: 1, fbtrace_id: "abc" });
+    // Original event untouched (still X, still sent, no new fields).
+    expect(db.tables.meta_crm_events[0].dataset_id).toBe(X);
+    expect(db.tables.meta_crm_events[0].status).toBe("sent");
+  });
+
+  it("uses the pinned Y destination even after the account config moves to Z", async () => {
+    const Z = "3333333333333333";
+    const db = makeDb({
+      meta_crm_events: [sentRow()],
+      meta_crm_config: [configRow({ dataset_id: Z })],
+      meta_crm_replays: [seedReplay()],
+    });
+    let url = "";
+    const out = await drainReplayQueue(db, {
+      fetchImpl: (async (u: unknown) => {
+        url = String(u);
+        return jsonResponse({ events_received: 1 });
+      }) as unknown as typeof fetch,
+    });
+    expect(out.sent).toBe(1);
+    expect(url).toBe(`https://graph.facebook.com/v27.0/${Y}/events`);
+    expect(url).not.toContain(Z);
+  });
+
+  it("treats events_received: 0 as failure, never Sent", async () => {
+    const db = makeDb({
+      meta_crm_events: [sentRow()],
+      meta_crm_config: [configRow()],
+      meta_crm_replays: [seedReplay()],
+    });
+    const out = await drainReplayQueue(db, {
+      fetchImpl: (async () => jsonResponse({ events_received: 0, messages: [] })) as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ attempted: 1, sent: 0, failed: 1, skipped: 0 });
+    expect(db.tables.meta_crm_replays[0].status).toBe("pending");
+    expect(db.tables.meta_crm_replays[0].attempts).toBe(1);
+  });
+
+  it("treats Meta rejection as failure with the recorded diagnostic", async () => {
+    const db = makeDb({
+      meta_crm_events: [sentRow()],
+      meta_crm_config: [configRow()],
+      meta_crm_replays: [seedReplay()],
+    });
+    const out = await drainReplayQueue(db, {
+      fetchImpl: (async () =>
+        jsonResponse({ error: { message: "Invalid dataset", code: 100 } }, 400)) as unknown as typeof fetch,
+    });
+    expect(out.failed).toBe(1);
+    expect(db.tables.meta_crm_replays[0].status).toBe("pending");
+    expect(String(db.tables.meta_crm_replays[0].last_error ?? "")).toContain("Invalid dataset");
+  });
+
+  it("skips (never sends) when feedback is disabled and never touches the original", async () => {
+    const db = makeDb({
+      meta_crm_events: [sentRow()],
+      meta_crm_config: [configRow({ enabled: false })],
+      meta_crm_replays: [seedReplay()],
+    });
+    let called = false;
+    const out = await drainReplayQueue(db, {
+      fetchImpl: (async () => {
+        called = true;
+        return jsonResponse({ events_received: 1 });
+      }) as unknown as typeof fetch,
+    });
+    expect(called).toBe(false);
+    expect(out.skipped).toBe(1);
+    expect(db.tables.meta_crm_replays[0].status).toBe("skipped");
+  });
+});
+
+describe("migration 188 guardrails", () => {
+  const root = process.cwd();
+  const read = (rel: string) => readFileSync(`${root}/${rel}`, "utf8");
+  const replay = read("supabase/migrations/188_meta_crm_replays.sql");
+  const legacy = read("supabase/migrations/175_meta_crm_feedback.sql");
+
+  it("defines the per-destination unique identity", () => {
+    expect(replay).toContain("CONSTRAINT meta_crm_replays_original_destination_key");
+    expect(replay).toContain("UNIQUE (original_event_id, destination_dataset_id)");
+  });
+
+  it("never modifies existing ledger tables, claims, or statuses", () => {
+    for (const target of ["meta_crm_events", "meta_crm_event_claims"]) {
+      expect(replay).not.toMatch(new RegExp(`ALTER TABLE public\\.${target}[\\s\\S]{0,200}?DROP`, "i"));
+      expect(replay).not.toContain(`UPDATE public.${target}`);
+      expect(replay).not.toContain(`DELETE FROM public.${target}`);
+      expect(replay).not.toContain(`TRUNCATE`);
+    }
+    expect(replay).not.toContain("DROP INDEX");
+    expect(replay).not.toContain("DROP TABLE");
+  });
+
+  it("leaves migration 175 uniqueness intact", () => {
+    expect(legacy).toContain("meta_crm_events_transition_key");
+    expect(legacy).toContain("UNIQUE (account_id, flow_run_id, event_name, from_quality, to_quality)");
+  });
+});

@@ -20,6 +20,7 @@ import { purgeExpiredSheetsOAuthStates } from '@/lib/meta-lead-sheets/oauth';
 import { drainSheetsQueue } from '@/lib/meta-lead-sheets/queue';
 import { drainWhatsappQueue } from '@/lib/meta-lead-whatsapp/queue';
 import { drainCrmEventsQueue } from '@/lib/meta-crm/feedback';
+import { drainReplayQueue } from '@/lib/meta-crm/replays';
 
 export const dynamic = 'force-dynamic';
 
@@ -185,6 +186,24 @@ export async function GET(request: Request) {
       );
     }
 
+    // ADDITIVE Meta CRM replay drain. Same sweep: per-row
+    // isolated, original history untouched, destination pinned
+    // per replay row.
+    let crmReplays = {
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      skipped: 0,
+    };
+    try {
+      crmReplays = await drainReplayQueue(db, { limit: 20 });
+    } catch (error) {
+      console.error(
+        '[meta-lead-ads-cron] crm-replay drain failed:',
+        error instanceof Error ? error.message : error
+      );
+    }
+
     // ADDITIVE OAuth-state retention. Same sweep: consumed/expired
     // one-time states are purged (safe retention — active states
     // are untouched). Failures are isolated and never affect
@@ -206,6 +225,7 @@ export async function GET(request: Request) {
       sheets,
       whatsapp,
       crmFeedback,
+      crmReplays,
       imports,
       tableAssignmentNotifications,
       oauthStatesPurged,

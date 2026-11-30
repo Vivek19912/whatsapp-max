@@ -28,6 +28,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
 } from "lucide-react";
 
 import { useAuth } from "@/hooks/use-auth";
@@ -104,6 +105,24 @@ interface CrmEvent {
   tableName: string | null;
 }
 
+interface CrmReplay {
+  id: string;
+  originalEventId: string;
+  eventName: string;
+  fromQuality: string;
+  toQuality: string;
+  eventTime: string;
+  originalDatasetId: string;
+  destinationDatasetId: string;
+  status: "pending" | "sent" | "failed" | "skipped";
+  attempts: number;
+  maxAttempts: number;
+  lastError: string | null;
+  nextRetryAt: string;
+  sentAt: string | null;
+  createdAt: string;
+}
+
 function friendlyError(payload: { error?: string; metaCode?: number; metaSubcode?: number }, status: number): string {
   if (typeof payload.error === "string" && payload.error.trim() !== "") {
     const suffix =
@@ -174,6 +193,18 @@ export function MetaCrmFeedbackSettings() {
   const [removingToken, setRemovingToken] = useState(false);
 
   const [events, setEvents] = useState<CrmEvent[] | null>(null);
+  const [replays, setReplays] = useState<CrmReplay[] | null>(null);
+  const [currentDatasetId, setCurrentDatasetId] = useState<string | null>(null);
+  const [replayingId, setReplayingId] = useState<string | null>(null);
+  const [confirmReplay, setConfirmReplay] = useState<{
+    originalEventId: string;
+    eventName: string;
+    fromQuality: string;
+    toQuality: string;
+    eventTime: string;
+    originalDatasetId: string;
+    destinationDatasetId: string;
+  } | null>(null);
   const [counts, setCounts] = useState({ pending: 0, sent: 0, failed: 0, skipped: 0 });
   const [eventsLoading, setEventsLoading] = useState(true);
   const [eventsError, setEventsError] = useState<string | null>(null);
@@ -359,6 +390,8 @@ export function MetaCrmFeedbackSettings() {
       const json = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         events?: CrmEvent[];
+        replays?: CrmReplay[];
+        currentDatasetId?: string | null;
         counts?: { pending: number; sent: number; failed: number; skipped: number };
         migrationMissing?: boolean;
         error?: string;
@@ -367,6 +400,8 @@ export function MetaCrmFeedbackSettings() {
         throw new Error(typeof json.error === "string" && json.error ? json.error : `Could not load events (${res.status}).`);
       }
       setEvents(Array.isArray(json.events) ? json.events : []);
+      setReplays(Array.isArray(json.replays) ? json.replays : []);
+      setCurrentDatasetId(typeof json.currentDatasetId === "string" ? json.currentDatasetId : null);
       if (json.counts) setCounts(json.counts);
       setMigrationMissing(json.migrationMissing === true);
     } catch (err) {
@@ -482,8 +517,7 @@ export function MetaCrmFeedbackSettings() {
     }
   }
 
-  async function handleRetry(eventId: string) {
-    setRetryingId(eventId);
+  async function handleRetry(eventId: string) {    setRetryingId(eventId);
     try {
       const res = await fetch("/api/integrations/meta-crm/events/retry", {
         method: "POST",
@@ -500,6 +534,81 @@ export function MetaCrmFeedbackSettings() {
       toast.error(err instanceof Error ? err.message : "Retry failed.");
     } finally {
       setRetryingId(null);
+    }
+  }
+
+  function replayForEvent(eventId: string): CrmReplay | undefined {
+    return (replays ?? []).find((r) => r.originalEventId === eventId);
+  }
+
+  async function handleReplay(eventId: string) {
+    if (replayingId) return;
+    setReplayingId(eventId);
+    try {
+      const res = await fetch(
+        `/api/integrations/meta-crm/replays?original_event_id=${encodeURIComponent(eventId)}`,
+        { cache: "no-store" },
+      );
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        eligible?: boolean;
+        reason?: string;
+        message?: string;
+        info?: {
+          eventName: string;
+          fromQuality: string;
+          toQuality: string;
+          eventTime: string;
+          originalDatasetId: string;
+          destinationDatasetId: string;
+        } | null;
+        error?: string;
+      };
+      if (!res.ok || !json.ok) {
+        throw new Error(typeof json.error === "string" && json.error ? json.error : `Could not check replay eligibility (${res.status}).`);
+      }
+      if (!json.eligible || !json.info) {
+        toast.error(typeof json.message === "string" && json.message ? json.message : "This event cannot be replayed to the current dataset.");
+        return;
+      }
+      setConfirmReplay({
+        originalEventId: eventId,
+        eventName: json.info.eventName,
+        fromQuality: json.info.fromQuality,
+        toQuality: json.info.toQuality,
+        eventTime: json.info.eventTime,
+        originalDatasetId: json.info.originalDatasetId,
+        destinationDatasetId: json.info.destinationDatasetId,
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not check replay eligibility.");
+    } finally {
+      setReplayingId(null);
+    }
+  }
+
+  async function handleConfirmReplay() {
+    if (!confirmReplay || replayingId) return;
+    setReplayingId(confirmReplay.originalEventId);
+    try {
+      const res = await fetch("/api/integrations/meta-crm/replays", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ original_event_id: confirmReplay.originalEventId }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; queued?: boolean; deduplicated?: boolean; reason?: string; error?: string };
+      if (!res.ok || !json.ok) {
+        throw new Error(typeof json.error === "string" && json.error ? json.error : `Replay failed (${res.status}).`);
+      }
+      toast.success(
+        json.deduplicated ? "Replay already queued for the current dataset." : "Replay queued for the current dataset.",
+      );
+      setConfirmReplay(null);
+      void loadEvents();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Replay failed.");
+    } finally {
+      setReplayingId(null);
     }
   }
 
@@ -977,10 +1086,106 @@ export function MetaCrmFeedbackSettings() {
                       <RotateCcw className="size-3" /> Retry delivery
                     </Button>
                   ) : null}
+                  {e.status === "sent" &&
+                  canEditSettings &&
+                  currentDatasetId &&
+                  e.datasetId !== currentDatasetId &&
+                  replayForEvent(e.id)?.status !== "sent" ? (
+                    <div className="mt-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={replayingId === e.id}
+                        onClick={() => void handleReplay(e.id)}
+                      >
+                        <Send className="size-3" /> Send to Current Dataset
+                      </Button>
+                      {confirmReplay?.originalEventId === e.id ? (
+                        <div className="mt-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs">
+                          <p className="font-medium text-foreground">
+                            Submit “{EVENT_LABEL[confirmReplay.eventName] ?? confirmReplay.eventName}” to the current
+                            dataset?
+                          </p>
+                          <p className="mt-1 text-muted-foreground">
+                            Original dataset: <span className="font-mono">{confirmReplay.originalDatasetId}</span>
+                            {" → "}Destination: <span className="font-mono">{confirmReplay.destinationDatasetId}</span>
+                          </p>
+                          <p className="mt-1 text-muted-foreground">
+                            {confirmReplay.fromQuality || "—"} → {confirmReplay.toQuality || "—"} · Event time{" "}
+                            {formatDateTime(confirmReplay.eventTime)}
+                          </p>
+                          <p className="mt-1 text-muted-foreground">
+                            Separate submission — the original record stays untouched.
+                          </p>
+                          <div className="mt-2 flex gap-2">
+                            <Button
+                              size="sm"
+                              disabled={replayingId === e.id}
+                              onClick={() => void handleConfirmReplay()}
+                            >
+                              Confirm submit
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={replayingId === e.id}
+                              onClick={() => setConfirmReplay(null)}
+                            >
+                              Cancel
+                            </Button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </div>
           )}
+
+          {(replays ?? []).length > 0 ? (
+            <div className="mt-4 space-y-2">
+              <p className="text-sm font-medium text-foreground">Dataset replays</p>
+              <p className="text-xs text-muted-foreground">
+                Individual historical events resubmitted to another dataset. Each replay is a separate Meta
+                submission; the original records above are never modified.
+              </p>
+              {replays!.map((r) => (
+                <div key={r.id} className="rounded-lg border border-border px-3 py-2 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-medium text-foreground">
+                      {EVENT_LABEL[r.eventName] ?? r.eventName}
+                      <span className="ml-2 font-normal text-muted-foreground">
+                        replay · {r.fromQuality || "—"} → {r.toQuality || "—"}
+                      </span>
+                    </p>
+                    <Badge
+                      variant="outline"
+                      className={
+                        r.status === "sent"
+                          ? "border-emerald-500/40 text-emerald-600"
+                          : r.status === "failed"
+                            ? "border-destructive/40 text-destructive"
+                            : ""
+                      }
+                    >
+                      {r.status === "pending" && r.attempts > 0 ? "processing" : r.status}
+                      {r.status === "pending" ? ` · try ${r.attempts + 1}/${r.maxAttempts}` : ""}
+                    </Badge>
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Event time {formatDateTime(r.eventTime)} · {r.originalDatasetId} →{" "}
+                    {r.destinationDatasetId}
+                    {r.sentAt ? ` · Sent ${formatDateTime(r.sentAt)}` : ""}
+                    {r.status === "pending" ? ` · Next try ${formatDateTime(r.nextRetryAt)}` : ""}
+                  </p>
+                  {r.lastError ? (
+                    <p className="mt-1 text-xs text-destructive">{r.lastError}</p>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
 
           <div className="mt-4 space-y-1 rounded-lg bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
             <p className="font-medium text-foreground">Integration status</p>

@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   role: "agent" as string,
   run: null as null | Record<string, unknown>,
   events: [] as Array<Record<string, unknown>>,
+  replays: [] as Array<Record<string, unknown>>,
   submissions: [] as Array<Record<string, unknown>>,
   config: null as null | Record<string, unknown>
 }));
@@ -23,6 +24,7 @@ function storeFor(table: string): Row[] {
   if (table === "flow_runs") return h.run ? [h.run] : [];
   if (table === "meta_crm_config") return h.config ? [h.config] : [];
   if (table === "meta_lead_submissions") return h.submissions;
+  if (table === "meta_crm_replays") return h.replays;
   return h.events;
 }
 function matches(rows: Row[], filters: Filter[]) {
@@ -134,5 +136,36 @@ describe("GET /api/integrations/meta-crm/lead-events", () => {
     const res = await GET(url("flow_id=flow-1&run_id=run-1"));
     const json = (await res.json()) as { events: Array<{ eventName: string; status: string }> };
     expect(json.events.map((e) => e.eventName).sort()).toEqual(["InterestedLead", "Lead", "QualifiedLead"]);
+  });
+
+  it("shows a replay sent to the current dataset as Sent for that event", async () => {
+    // Lead was sent to DS2 only; under DS1 the badge is Not sent.
+    // A sent replay of the DS2 row to DS1 flips the DS1 badge to Sent.
+    h.replays = [
+      {
+        account_id: "acct-1",
+        meta_lead_id: "M1",
+        destination_dataset_id: "DS1",
+        flow_run_id: "run-1",
+        event_name: "QualifiedLead",
+        status: "sent",
+        sent_at: "2026-12-01T10:00:00.000Z",
+        updated_at: "2026-12-01T10:00:00.000Z",
+        created_at: "2026-12-01T10:00:00.000Z",
+      },
+    ];
+    const res = await GET(url("flow_id=flow-1&run_id=run-1"));
+    const json = (await res.json()) as { events: Array<{ eventName: string; status: string }> };
+    const qualified = json.events.find((e) => e.eventName === "QualifiedLead");
+    expect(qualified?.status).toBe("sent");
+  });
+
+  it("shows Not sent for the current dataset when only the old dataset has the event", async () => {
+    // e6 is QualifiedLead sent to DS2; with no replay it must not
+    // leak into the DS1 badge set.
+    h.replays = [];
+    const res = await GET(url("flow_id=flow-1&run_id=run-1"));
+    const json = (await res.json()) as { events: Array<{ eventName: string; status: string }> };
+    expect(json.events.find((e) => e.eventName === "QualifiedLead")).toBeUndefined();
   });
 });
