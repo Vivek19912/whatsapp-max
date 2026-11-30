@@ -382,7 +382,7 @@ describe("GET preview", () => {
       event_name: "QualifiedLead",
       action_source: "system_generated",
       user_data: { lead_id: "1176464514919762" },
-      custom_data: { lead_event_source: "WhatsApp Max", event_source: "crm" },
+      custom_data: { lead_event_source: "Leadfix", event_source: "crm" },
     });
     // No event_id in the preview — the staleness fingerprint stays server-side.
     expect(p.payload).not.toHaveProperty("event_id");

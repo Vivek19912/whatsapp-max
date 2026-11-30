@@ -9,6 +9,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   CRM_EVENT_NAMES,
+  CRM_EVENT_SOURCE,
+  CRM_LEAD_EVENT_SOURCE,
   LEAD_QUALITY_OPTIONS,
   LEAD_QUALITY_TOOLTIP,
   buildCrmEventPayload,
@@ -87,9 +89,26 @@ describe("buildCrmEventPayload", () => {
       event_time: Math.floor(Date.parse("2026-11-22T10:00:00.000Z") / 1000),
       action_source: "system_generated",
       user_data: { lead_id: "123456789012345" },
-      custom_data: { lead_event_source: "WhatsApp Max", event_source: "crm" },
+      custom_data: { lead_event_source: "Leadfix", event_source: "crm" },
     });
     expect(payload).not.toHaveProperty("event_id");
+  });
+
+  it("identifies the CRM to Meta as Leadfix with event_source crm", () => {
+    expect(CRM_LEAD_EVENT_SOURCE).toBe("Leadfix");
+    expect(CRM_EVENT_SOURCE).toBe("crm");
+    const payload = buildCrmEventPayload({
+      eventName: "Lead",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+      metaLeadId: "123456789012345",
+    });
+    expect(payload.custom_data).toEqual({
+      lead_event_source: "Leadfix",
+      event_source: "crm",
+    });
+    const wire = serializeCrmRequestBody(buildCrmRequestBody(payload));
+    expect(wire).toContain('"lead_event_source":"Leadfix"');
+    expect(wire).not.toContain("WhatsApp Max");
   });
 
   it("omits event_id for all CRM event types (current + historical)", () => {
@@ -199,7 +218,7 @@ describe("CRM request body (documented `data` wrapper)", () => {
           event_time: Math.floor(Date.parse("2026-11-22T10:00:00.000Z") / 1000),
           action_source: "system_generated",
           user_data: { lead_id: "1176464514919762" },
-          custom_data: { lead_event_source: "WhatsApp Max", event_source: "crm" },
+          custom_data: { lead_event_source: "Leadfix", event_source: "crm" },
         },
       ],
     });

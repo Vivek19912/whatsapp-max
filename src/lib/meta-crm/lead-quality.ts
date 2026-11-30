@@ -107,7 +107,7 @@ export const CRM_ACTION_SOURCE = "system_generated";
  * by the Conversion Leads payload spec: "the name of the tool where
  * the leads are coming from").
  */
-export const CRM_LEAD_EVENT_SOURCE = "WhatsApp Max";
+export const CRM_LEAD_EVENT_SOURCE = "Leadfix";
 
 /** custom_data.event_source value REQUIRED for Conversion Leads events. */
 export const CRM_EVENT_SOURCE = "crm";
