@@ -9,6 +9,7 @@
 // ============================================================
 
 import type { Conversation, Message } from '@/types';
+import { normalizeSupabaseStorageUrl } from '@/lib/supabase/storage-host';
 
 export interface ApiConversation {
   id: string;
@@ -91,7 +92,8 @@ export function serializeMessage(m: Message): ApiMessage {
     sender_type: m.sender_type,
     content_type: m.content_type,
     content_text: m.content_text ?? null,
-    media_url: m.media_url ?? null,
+    // Phase 6A: stored old-host attachments are consumed on the new host.
+    media_url: m.media_url ? normalizeSupabaseStorageUrl(m.media_url) : null,
     media_file_name: m.media_file_name ?? null,
     media_mime_type: m.media_mime_type ?? null,
     template_name: m.template_name ?? null,

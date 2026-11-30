@@ -7,8 +7,10 @@
  * node test environment.
  */
 
-export type TextSegment = { type: "text"; value: string };
-export type LinkSegment = { type: "link"; value: string; href: string };
+import { normalizeSupabaseStorageUrl } from '@/lib/supabase/storage-host';
+
+export type TextSegment = { type: 'text'; value: string };
+export type LinkSegment = { type: 'link'; value: string; href: string };
 export type LinkifySegment = TextSegment | LinkSegment;
 
 // Matches http(s):// URLs and bare www. domains. We keep the pattern
@@ -27,7 +29,7 @@ const TRAILING_PUNCTUATION = /[.,!?;:'"]+$/;
  * parens but drops the wrapping one.
  */
 function trimTrailing(url: string): { url: string; trailing: string } {
-  let trailing = "";
+  let trailing = '';
 
   // Peel generic trailing punctuation first.
   let match = url.match(TRAILING_PUNCTUATION);
@@ -37,11 +39,11 @@ function trimTrailing(url: string): { url: string; trailing: string } {
   }
 
   // Then an unbalanced closing paren.
-  while (url.endsWith(")")) {
+  while (url.endsWith(')')) {
     const opens = (url.match(/\(/g) ?? []).length;
     const closes = (url.match(/\)/g) ?? []).length;
     if (closes <= opens) break;
-    trailing = ")" + trailing;
+    trailing = ')' + trailing;
     url = url.slice(0, -1);
   }
 
@@ -58,7 +60,17 @@ function trimTrailing(url: string): { url: string; trailing: string } {
 
 /** Prefixes a scheme onto bare "www." links so the href is absolute. */
 function toHref(url: string): string {
-  return /^https?:\/\//i.test(url) ? url : `https://${url}`;
+  const absolute = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+  // Phase 6A: stored old-host Supabase URLs inside message/quick-reply text
+  // open on the new host. Only the hostname changes.
+  return normalizeSupabaseStorageUrl(absolute);
+}
+
+function displayUrl(url: string): string {
+  // Phase 6A: the clickable text shows the same normalized host as the href
+  // so users see where the link actually opens; other hosts stay untouched.
+  const normalized = normalizeSupabaseStorageUrl(url);
+  return typeof normalized === 'string' ? normalized : url;
 }
 
 export function linkify(text: string): LinkifySegment[] {
@@ -77,20 +89,20 @@ export function linkify(text: string): LinkifySegment[] {
     if (!url) continue;
 
     if (start > lastIndex) {
-      segments.push({ type: "text", value: text.slice(lastIndex, start) });
+      segments.push({ type: 'text', value: text.slice(lastIndex, start) });
     }
 
-    segments.push({ type: "link", value: url, href: toHref(url) });
+    segments.push({ type: 'link', value: displayUrl(url), href: toHref(url) });
 
     if (trailing) {
-      segments.push({ type: "text", value: trailing });
+      segments.push({ type: 'text', value: trailing });
     }
 
     lastIndex = start + raw.length;
   }
 
   if (lastIndex < text.length) {
-    segments.push({ type: "text", value: text.slice(lastIndex) });
+    segments.push({ type: 'text', value: text.slice(lastIndex) });
   }
 
   return segments;

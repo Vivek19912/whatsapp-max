@@ -1,4 +1,4 @@
-"use client";
+'use client';
 
 import {
   useState,
@@ -8,9 +8,9 @@ import {
   useRef,
   forwardRef,
   useImperativeHandle,
-} from "react";
-import { createClient } from "@/lib/supabase/client";
-import { useAuth } from "@/hooks/use-auth";
+} from 'react';
+import { createClient } from '@/lib/supabase/client';
+import { useAuth } from '@/hooks/use-auth';
 import {
   Star,
   Clock,
@@ -22,10 +22,11 @@ import {
   Music,
   FileText,
   Sticker,
-} from "lucide-react";
-import { cn } from "@/lib/utils";
-import type { Contact } from "@/types";
-import type { QuickReplyMessageType } from "@/lib/quick-replies/media-validation";
+} from 'lucide-react';
+import { cn } from '@/lib/utils';
+import type { Contact } from '@/types';
+import type { QuickReplyMessageType } from '@/lib/quick-replies/media-validation';
+import { normalizeSupabaseStorageUrl } from '@/lib/supabase/storage-host';
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -46,7 +47,7 @@ export interface QuickReply {
   shortcut: string;
   message: string;
   category: string;
-  visibility: "personal" | "shared";
+  visibility: 'personal' | 'shared';
   is_favorite: boolean;
   use_count: number;
   last_used_at: string | null;
@@ -81,7 +82,7 @@ interface QuickReplyPickerProps {
   /** Legacy text-only callers: still supported */
   onSelectText?: (text: string) => void;
   /** Inline slash-command mode: position above the input. */
-  mode: "modal" | "inline";
+  mode: 'modal' | 'inline';
   /** For inline mode: the current slash query (e.g. "greet" from "/greet"). */
   slashQuery?: string;
   onClose: () => void;
@@ -93,15 +94,15 @@ interface QuickReplyPickerProps {
 function substituteVariables(
   message: string,
   contact: Contact | null,
-  agentName: string | null,
+  agentName: string | null
 ): string {
   const vars: Record<string, string> = {
-    name: contact?.name || "",
-    phone: contact?.phone || "",
-    email: contact?.email || "",
-    company: contact?.company || "",
-    city: "",
-    agent_name: agentName || "",
+    name: contact?.name || '',
+    phone: contact?.phone || '',
+    email: contact?.email || '',
+    company: contact?.company || '',
+    city: '',
+    agent_name: agentName || '',
   };
   return message.replace(/\{\{(\w+)\}\}/g, (match, key: string) => {
     const val = vars[key.toLowerCase()];
@@ -109,57 +110,78 @@ function substituteVariables(
   });
 }
 
-export function quickReplyCaption(reply: QuickReply, contact: Contact | null, agentName: string | null): string {
-  const raw = reply.media_caption ?? reply.message ?? "";
+export function quickReplyCaption(
+  reply: QuickReply,
+  contact: Contact | null,
+  agentName: string | null
+): string {
+  const raw = reply.media_caption ?? reply.message ?? '';
   return substituteVariables(raw, contact, agentName);
 }
 
 // ── Icons ──────────────────────────────────────────────────────────────
 
-export function QuickReplyTypeIcon({ type, className }: { type: string; className?: string }) {
+export function QuickReplyTypeIcon({
+  type,
+  className,
+}: {
+  type: string;
+  className?: string;
+}) {
   switch (type) {
-    case "image":
-      return <ImageIcon className={cn("h-3.5 w-3.5", className)} />;
-    case "video":
-      return <Video className={cn("h-3.5 w-3.5", className)} />;
-    case "audio":
-      return <Music className={cn("h-3.5 w-3.5", className)} />;
-    case "document":
-      return <FileText className={cn("h-3.5 w-3.5", className)} />;
-    case "sticker":
-      return <Sticker className={cn("h-3.5 w-3.5", className)} />;
+    case 'image':
+      return <ImageIcon className={cn('h-3.5 w-3.5', className)} />;
+    case 'video':
+      return <Video className={cn('h-3.5 w-3.5', className)} />;
+    case 'audio':
+      return <Music className={cn('h-3.5 w-3.5', className)} />;
+    case 'document':
+      return <FileText className={cn('h-3.5 w-3.5', className)} />;
+    case 'sticker':
+      return <Sticker className={cn('h-3.5 w-3.5', className)} />;
     default:
-      return <MessageSquareText className={cn("h-3.5 w-3.5", className)} />;
+      return <MessageSquareText className={cn('h-3.5 w-3.5', className)} />;
   }
 }
 
 function typeLabel(reply: QuickReply): string {
-  const t = (reply.message_type || "text") as QuickReplyMessageType;
-  if (t === "text") return "Text";
-  if (t === "image") return "Image";
-  if (t === "video") return "Video";
-  if (t === "audio") return "Audio";
-  if (t === "document") return reply.media_file_name?.split(".").pop()?.toUpperCase() || "Document";
-  if (t === "sticker") return "Sticker";
+  const t = (reply.message_type || 'text') as QuickReplyMessageType;
+  if (t === 'text') return 'Text';
+  if (t === 'image') return 'Image';
+  if (t === 'video') return 'Video';
+  if (t === 'audio') return 'Audio';
+  if (t === 'document')
+    return reply.media_file_name?.split('.').pop()?.toUpperCase() || 'Document';
+  if (t === 'sticker') return 'Sticker';
   return t;
 }
 
-function previewSnippet(reply: QuickReply, contact: Contact | null, agentName: string | null): string {
-  const mt = (reply.message_type || "text") as QuickReplyMessageType;
-  if (mt === "text") return substituteVariables(reply.message || "", contact, agentName).slice(0, 80);
-  if (mt === "image" || mt === "video" || mt === "document") {
+function previewSnippet(
+  reply: QuickReply,
+  contact: Contact | null,
+  agentName: string | null
+): string {
+  const mt = (reply.message_type || 'text') as QuickReplyMessageType;
+  if (mt === 'text')
+    return substituteVariables(reply.message || '', contact, agentName).slice(
+      0,
+      80
+    );
+  if (mt === 'image' || mt === 'video' || mt === 'document') {
     const cap = quickReplyCaption(reply, contact, agentName);
     if (cap) return cap.slice(0, 80);
-    return reply.media_file_name || reply.media_url || "";
+    return normalizeSupabaseStorageUrl(
+      reply.media_file_name || reply.media_url || ''
+    );
   }
-  if (mt === "audio") return reply.media_file_name || "Audio";
-  if (mt === "sticker") return reply.media_file_name || "Sticker";
-  return "";
+  if (mt === 'audio') return reply.media_file_name || 'Audio';
+  if (mt === 'sticker') return reply.media_file_name || 'Sticker';
+  return '';
 }
 
 // ── Recently-used storage ──────────────────────────────────────────────
 
-const RECENT_KEY = "interscale:quick-reply:recent";
+const RECENT_KEY = 'interscale:quick-reply:recent';
 const MAX_RECENT = 15;
 
 function getRecentIds(): string[] {
@@ -183,13 +205,22 @@ export const QuickReplyPicker = forwardRef<
   QuickReplyPickerHandle,
   QuickReplyPickerProps
 >(function QuickReplyPicker(
-  { contact, agentName, onSelect, onSelectText, mode, slashQuery, onClose, open },
-  ref,
+  {
+    contact,
+    agentName,
+    onSelect,
+    onSelectText,
+    mode,
+    slashQuery,
+    onClose,
+    open,
+  },
+  ref
 ) {
   const { accountId } = useAuth();
   const [replies, setReplies] = useState<QuickReply[]>([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -201,14 +232,14 @@ export const QuickReplyPicker = forwardRef<
     setLoading(true);
     const supabase = createClient();
     const { data } = await supabase
-      .from("quick_replies")
-      .select("*")
-      .eq("account_id", accountId)
-      .order("title");
+      .from('quick_replies')
+      .select('*')
+      .eq('account_id', accountId)
+      .order('title');
     // Backward compat: ensure message_type defaults to text
     const normalized = ((data as QuickReply[]) || []).map((r) => ({
       ...r,
-      message_type: (r.message_type as QuickReplyMessageType) || "text",
+      message_type: (r.message_type as QuickReplyMessageType) || 'text',
     }));
     setReplies(normalized);
     setLoading(false);
@@ -221,7 +252,7 @@ export const QuickReplyPicker = forwardRef<
   useEffect(() => {
     if (open) {
       fetchReplies();
-      setSearch("");
+      setSearch('');
       setActiveCategory(null);
       setActiveIdx(0);
     }
@@ -230,7 +261,7 @@ export const QuickReplyPicker = forwardRef<
 
   // Focus search input when modal opens
   useEffect(() => {
-    if (open && mode === "modal") {
+    if (open && mode === 'modal') {
       requestAnimationFrame(() => searchRef.current?.focus());
     }
   }, [open, mode]);
@@ -249,7 +280,8 @@ export const QuickReplyPicker = forwardRef<
 
   // Filter and sort
   const filtered = useMemo(() => {
-    const q = (mode === "inline" ? slashQuery : search)?.toLowerCase().trim() || "";
+    const q =
+      (mode === 'inline' ? slashQuery : search)?.toLowerCase().trim() || '';
 
     let list = replies;
 
@@ -267,7 +299,7 @@ export const QuickReplyPicker = forwardRef<
           r.message.toLowerCase().includes(q) ||
           (r.media_caption && r.media_caption.toLowerCase().includes(q)) ||
           (r.media_file_name && r.media_file_name.toLowerCase().includes(q)) ||
-          r.category.toLowerCase().includes(q),
+          r.category.toLowerCase().includes(q)
       );
     }
 
@@ -288,7 +320,7 @@ export const QuickReplyPicker = forwardRef<
 
   // Recent items (only shown when no search query)
   const recentItems = useMemo(() => {
-    const q = (mode === "inline" ? slashQuery : search)?.trim() || "";
+    const q = (mode === 'inline' ? slashQuery : search)?.trim() || '';
     if (q || activeCategory) return [];
     return recentIds
       .map((id) => replies.find((r) => r.id === id))
@@ -300,16 +332,15 @@ export const QuickReplyPicker = forwardRef<
     const items: { reply: QuickReply; section?: string }[] = [];
     if (recentItems.length > 0) {
       recentItems.forEach((r, i) =>
-        items.push({ reply: r, section: i === 0 ? "Recently Used" : undefined }),
+        items.push({ reply: r, section: i === 0 ? 'Recently Used' : undefined })
       );
     }
     const recentSet = new Set(recentItems.map((r) => r.id));
     const main = filtered.filter((r) => !recentSet.has(r.id));
     if (main.length > 0) {
-      const label =
-        recentItems.length > 0 ? "All Quick Replies" : undefined;
+      const label = recentItems.length > 0 ? 'All Quick Replies' : undefined;
       main.forEach((r, i) =>
-        items.push({ reply: r, section: i === 0 ? label : undefined }),
+        items.push({ reply: r, section: i === 0 ? label : undefined })
       );
     }
     return items;
@@ -325,39 +356,41 @@ export const QuickReplyPicker = forwardRef<
   // Handle selection — supports both media and text
   const handleSelect = useCallback(
     (reply: QuickReply) => {
-      const mt = (reply.message_type || "text") as QuickReplyMessageType;
-      const text = mt === "text"
-        ? substituteVariables(reply.message || "", contact, agentName)
-        : quickReplyCaption(reply, contact, agentName);
+      const mt = (reply.message_type || 'text') as QuickReplyMessageType;
+      const text =
+        mt === 'text'
+          ? substituteVariables(reply.message || '', contact, agentName)
+          : quickReplyCaption(reply, contact, agentName);
       const selection: QuickReplySelection = {
         kind: mt,
         text,
-        mediaUrl: reply.media_url,
+        // Phase 6A: stored old-host quick-reply media opens/sends on the new host.
+        mediaUrl: normalizeSupabaseStorageUrl(reply.media_url),
         filename: reply.media_file_name,
         reply,
       };
       // Preserve legacy contract: if caller still expects string, also call onSelectText
-      if (onSelectText && mt === "text") onSelectText(text);
+      if (onSelectText && mt === 'text') onSelectText(text);
       // New contract: always call onSelect with structured selection
       (onSelect as unknown as (s: QuickReplySelection | string) => void)(
-        selection as unknown as QuickReplySelection,
+        selection as unknown as QuickReplySelection
       );
       pushRecentId(reply.id);
 
       // Bump use_count and last_used_at in the background
       const supabase = createClient();
       void supabase
-        .from("quick_replies")
+        .from('quick_replies')
         .update({
           use_count: reply.use_count + 1,
           last_used_at: new Date().toISOString(),
         })
-        .eq("id", reply.id)
+        .eq('id', reply.id)
         .then();
 
       onClose();
     },
-    [contact, agentName, onSelect, onSelectText, onClose],
+    [contact, agentName, onSelect, onSelectText, onClose]
   );
 
   // Expose imperative handle for parent to forward keyboard events
@@ -365,72 +398,72 @@ export const QuickReplyPicker = forwardRef<
     ref,
     () => ({
       handleKey: (key: string) => {
-        if (key === "ArrowDown") {
+        if (key === 'ArrowDown') {
           setActiveIdx((i) => Math.min(i + 1, displayItems.length - 1));
-        } else if (key === "ArrowUp") {
+        } else if (key === 'ArrowUp') {
           setActiveIdx((i) => Math.max(i - 1, 0));
-        } else if (key === "Enter") {
+        } else if (key === 'Enter') {
           const item = displayItems[activeIdx];
           if (item) handleSelect(item.reply);
-        } else if (key === "Escape") {
+        } else if (key === 'Escape') {
           onClose();
         }
       },
     }),
-    [displayItems, activeIdx, handleSelect, onClose],
+    [displayItems, activeIdx, handleSelect, onClose]
   );
 
   // Keyboard navigation
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.key === "ArrowDown") {
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
         setActiveIdx((i) => Math.min(i + 1, displayItems.length - 1));
-      } else if (e.key === "ArrowUp") {
+      } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setActiveIdx((i) => Math.max(i - 1, 0));
-      } else if (e.key === "Enter") {
+      } else if (e.key === 'Enter') {
         e.preventDefault();
         const item = displayItems[activeIdx];
         if (item) handleSelect(item.reply);
-      } else if (e.key === "Escape") {
+      } else if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
       }
     },
-    [displayItems, activeIdx, handleSelect, onClose],
+    [displayItems, activeIdx, handleSelect, onClose]
   );
 
   // Scroll active item into view
   useEffect(() => {
     if (!listRef.current) return;
     const el = listRef.current.querySelector(`[data-idx="${activeIdx}"]`);
-    el?.scrollIntoView({ block: "nearest" });
+    el?.scrollIntoView({ block: 'nearest' });
   }, [activeIdx]);
 
   if (!open) return null;
 
   // ── Inline mode (slash command dropdown) ─────────────────────────────
-  if (mode === "inline") {
+  if (mode === 'inline') {
     return (
       <div
-        className="absolute bottom-full left-0 right-0 z-50 mb-1 max-h-72 overflow-hidden rounded-xl border border-border bg-popover shadow-lg"
+        className="border-border bg-popover absolute right-0 bottom-full left-0 z-50 mb-1 max-h-72 overflow-hidden rounded-xl border shadow-lg"
         onKeyDown={handleKeyDown}
       >
         {loading ? (
-          <div className="px-4 py-6 text-center text-sm text-muted-foreground">
+          <div className="text-muted-foreground px-4 py-6 text-center text-sm">
             Loading…
           </div>
         ) : displayItems.length === 0 ? (
-          <div className="px-4 py-6 text-center text-sm text-muted-foreground">
+          <div className="text-muted-foreground px-4 py-6 text-center text-sm">
             No quick replies found
           </div>
         ) : (
           <div ref={listRef} className="max-h-72 overflow-y-auto py-1">
             {displayItems.map(({ reply, section }, idx) => (
-              <div key={reply.id + (section || "")}>
+              <div key={reply.id + (section || '')}>
                 {section && (
-                  <div className="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <div className="text-muted-foreground px-3 pt-2 pb-1 text-[10px] font-semibold tracking-wider uppercase">
                     {section}
                   </div>
                 )}
@@ -440,14 +473,17 @@ export const QuickReplyPicker = forwardRef<
                   onClick={() => handleSelect(reply)}
                   onMouseEnter={() => setActiveIdx(idx)}
                   className={cn(
-                    "flex w-full items-center gap-3 px-3 py-2 text-left text-sm transition-colors",
+                    'flex w-full items-center gap-3 px-3 py-2 text-left text-sm transition-colors',
                     idx === activeIdx
-                      ? "bg-primary/10 text-foreground"
-                      : "text-foreground hover:bg-muted",
+                      ? 'bg-primary/10 text-foreground'
+                      : 'text-foreground hover:bg-muted'
                   )}
                 >
-                  <span className="shrink-0 text-muted-foreground">
-                    <QuickReplyTypeIcon type={reply.message_type || "text"} className="h-3.5 w-3.5" />
+                  <span className="text-muted-foreground shrink-0">
+                    <QuickReplyTypeIcon
+                      type={reply.message_type || 'text'}
+                      className="h-3.5 w-3.5"
+                    />
                   </span>
                   {reply.is_favorite && (
                     <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
@@ -455,17 +491,19 @@ export const QuickReplyPicker = forwardRef<
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="font-medium">{reply.title}</span>
-                      <span className="text-xs text-muted-foreground">
+                      <span className="text-muted-foreground text-xs">
                         /{reply.shortcut}
                       </span>
-                      <span className="rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">{typeLabel(reply)}</span>
+                      <span className="bg-muted text-muted-foreground rounded px-1 py-0.5 text-[10px]">
+                        {typeLabel(reply)}
+                      </span>
                     </div>
-                    <p className="truncate text-xs text-muted-foreground">
+                    <p className="text-muted-foreground truncate text-xs">
                       {previewSnippet(reply, contact, agentName)}
                     </p>
                   </div>
                   {reply.category && (
-                    <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+                    <span className="bg-muted text-muted-foreground shrink-0 rounded-full px-2 py-0.5 text-[10px]">
                       {reply.category}
                     </span>
                   )}
@@ -483,46 +521,46 @@ export const QuickReplyPicker = forwardRef<
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       {/* Backdrop */}
       <div
-        className="absolute inset-0 bg-background/10 backdrop-blur-xs"
+        className="bg-background/10 absolute inset-0 backdrop-blur-xs"
         onClick={onClose}
       />
 
       {/* Panel */}
       <div
-        className="relative z-10 flex w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-xl"
-        style={{ maxHeight: "min(70vh, 560px)" }}
+        className="border-border bg-popover relative z-10 flex w-full max-w-lg flex-col overflow-hidden rounded-xl border shadow-xl"
+        style={{ maxHeight: 'min(70vh, 560px)' }}
         onKeyDown={handleKeyDown}
       >
         {/* Header */}
-        <div className="flex items-center gap-3 border-b border-border px-4 py-3">
-          <MessageSquareText className="h-5 w-5 text-primary" />
-          <h2 className="flex-1 text-sm font-semibold text-foreground">
+        <div className="border-border flex items-center gap-3 border-b px-4 py-3">
+          <MessageSquareText className="text-primary h-5 w-5" />
+          <h2 className="text-foreground flex-1 text-sm font-semibold">
             Quick Replies
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="text-muted-foreground hover:bg-muted hover:text-foreground rounded p-1"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Search */}
-        <div className="border-b border-border px-4 py-2">
-          <div className="flex items-center gap-2 rounded-lg border border-border bg-muted px-3 py-1.5">
-            <Search className="h-4 w-4 text-muted-foreground" />
+        <div className="border-border border-b px-4 py-2">
+          <div className="border-border bg-muted flex items-center gap-2 rounded-lg border px-3 py-1.5">
+            <Search className="text-muted-foreground h-4 w-4" />
             <input
               ref={searchRef}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search by title, shortcut, or message…"
-              className="flex-1 bg-transparent text-sm text-foreground placeholder-muted-foreground outline-none"
+              className="text-foreground placeholder-muted-foreground flex-1 bg-transparent text-sm outline-none"
             />
             {search && (
               <button
                 type="button"
-                onClick={() => setSearch("")}
+                onClick={() => setSearch('')}
                 className="text-muted-foreground hover:text-foreground"
               >
                 <X className="h-3 w-3" />
@@ -533,15 +571,15 @@ export const QuickReplyPicker = forwardRef<
 
         {/* Category filters */}
         {categories.length > 0 && (
-          <div className="flex gap-1.5 overflow-x-auto border-b border-border px-4 py-2">
+          <div className="border-border flex gap-1.5 overflow-x-auto border-b px-4 py-2">
             <button
               type="button"
               onClick={() => setActiveCategory(null)}
               className={cn(
-                "shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors",
+                'shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors',
                 activeCategory === null
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-muted text-muted-foreground hover:bg-muted/80",
+                  ? 'bg-primary text-primary-foreground'
+                  : 'bg-muted text-muted-foreground hover:bg-muted/80'
               )}
             >
               All
@@ -554,10 +592,10 @@ export const QuickReplyPicker = forwardRef<
                   setActiveCategory(activeCategory === cat ? null : cat)
                 }
                 className={cn(
-                  "shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors",
+                  'shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors',
                   activeCategory === cat
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-muted text-muted-foreground hover:bg-muted/80",
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-muted text-muted-foreground hover:bg-muted/80'
                 )}
               >
                 {cat}
@@ -569,24 +607,22 @@ export const QuickReplyPicker = forwardRef<
         {/* List */}
         <div ref={listRef} className="flex-1 overflow-y-auto">
           {loading ? (
-            <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
+            <div className="text-muted-foreground flex items-center justify-center py-12 text-sm">
               Loading…
             </div>
           ) : displayItems.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
+            <div className="text-muted-foreground flex flex-col items-center justify-center gap-2 py-12 text-sm">
               <MessageSquareText className="h-8 w-8 opacity-40" />
               <p>No quick replies found</p>
-              {search && (
-                <p className="text-xs">Try a different search term</p>
-              )}
+              {search && <p className="text-xs">Try a different search term</p>}
             </div>
           ) : (
             <div className="py-1">
               {displayItems.map(({ reply, section }, idx) => (
-                <div key={reply.id + (section || "")}>
+                <div key={reply.id + (section || '')}>
                   {section && (
-                    <div className="flex items-center gap-2 px-4 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      {section === "Recently Used" && (
+                    <div className="text-muted-foreground flex items-center gap-2 px-4 pt-3 pb-1 text-[10px] font-semibold tracking-wider uppercase">
+                      {section === 'Recently Used' && (
                         <Clock className="h-3 w-3" />
                       )}
                       {section}
@@ -598,41 +634,39 @@ export const QuickReplyPicker = forwardRef<
                     onClick={() => handleSelect(reply)}
                     onMouseEnter={() => setActiveIdx(idx)}
                     className={cn(
-                      "flex w-full items-start gap-3 px-4 py-2.5 text-left transition-colors",
-                      idx === activeIdx
-                        ? "bg-primary/10"
-                        : "hover:bg-muted/50",
+                      'flex w-full items-start gap-3 px-4 py-2.5 text-left transition-colors',
+                      idx === activeIdx ? 'bg-primary/10' : 'hover:bg-muted/50'
                     )}
                   >
-                    <span className="mt-1 shrink-0 text-muted-foreground">
-                      <QuickReplyTypeIcon type={reply.message_type || "text"} />
+                    <span className="text-muted-foreground mt-1 shrink-0">
+                      <QuickReplyTypeIcon type={reply.message_type || 'text'} />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         {reply.is_favorite && (
                           <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
                         )}
-                        <span className="text-sm font-medium text-foreground">
+                        <span className="text-foreground text-sm font-medium">
                           {reply.title}
                         </span>
-                        <span className="text-xs text-muted-foreground">
+                        <span className="text-muted-foreground text-xs">
                           /{reply.shortcut}
                         </span>
-                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[10px]">
                           {typeLabel(reply)}
                         </span>
-                        {reply.visibility === "personal" && (
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {reply.visibility === 'personal' && (
+                          <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-[10px]">
                             Personal
                           </span>
                         )}
                       </div>
-                      <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                      <p className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">
                         {previewSnippet(reply, contact, agentName)}
                       </p>
                       {reply.category && (
                         <div className="mt-1">
-                          <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+                          <span className="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-[10px]">
                             {reply.category}
                           </span>
                         </div>
@@ -646,13 +680,13 @@ export const QuickReplyPicker = forwardRef<
         </div>
 
         {/* Footer hint */}
-        <div className="border-t border-border px-4 py-2">
-          <p className="text-center text-[10px] text-muted-foreground">
-            <kbd className="rounded bg-muted px-1 py-0.5 text-[10px]">↑↓</kbd>{" "}
-            Navigate{" "}
-            <kbd className="rounded bg-muted px-1 py-0.5 text-[10px]">↵</kbd>{" "}
-            Insert{" "}
-            <kbd className="rounded bg-muted px-1 py-0.5 text-[10px]">Esc</kbd>{" "}
+        <div className="border-border border-t px-4 py-2">
+          <p className="text-muted-foreground text-center text-[10px]">
+            <kbd className="bg-muted rounded px-1 py-0.5 text-[10px]">↑↓</kbd>{' '}
+            Navigate{' '}
+            <kbd className="bg-muted rounded px-1 py-0.5 text-[10px]">↵</kbd>{' '}
+            Insert{' '}
+            <kbd className="bg-muted rounded px-1 py-0.5 text-[10px]">Esc</kbd>{' '}
             Close
           </p>
         </div>

@@ -1,7 +1,7 @@
-import { NextResponse } from 'next/server'
-import { requireAuthenticatedUser } from '@/lib/auth/account'
-import { supabaseAdmin } from '@/lib/flows/admin-client'
-import { ensureWorkspaceDefaultFields } from '@/lib/flows/workspace-defaults'
+import { NextResponse } from 'next/server';
+import { requireAuthenticatedUser } from '@/lib/auth/account';
+import { supabaseAdmin } from '@/lib/flows/admin-client';
+import { ensureWorkspaceDefaultFields } from '@/lib/flows/workspace-defaults';
 import {
   parseAssigneeParam,
   serializeAssigneeSelection,
@@ -14,7 +14,7 @@ import {
   COLUMN_FILTER_VALUE_MAX,
   type WorkspaceAssigneeSelection,
   type WorkspaceDateRange,
-} from '@/lib/flows/workspace-filters'
+} from '@/lib/flows/workspace-filters';
 import {
   buildFlowTableColumns,
   toFlowTableRow,
@@ -23,25 +23,26 @@ import {
   type FlowTableRpcRow,
   type FlowTableView,
   type LatestRecordingEntry,
-} from '@/lib/flows/flow-tables'
-import { latestByContact } from '@/lib/recordings/recordings'
-import { uploaderNamesByUserId } from '@/lib/recordings/uploaders'
-import { standardContactFromAnswers } from '@/lib/meta-lead-ads/normalize'
+} from '@/lib/flows/flow-tables';
+import { latestByContact } from '@/lib/recordings/recordings';
+import { uploaderNamesByUserId } from '@/lib/recordings/uploaders';
+import { normalizeSupabaseStorageUrl } from '@/lib/supabase/storage-host';
+import { standardContactFromAnswers } from '@/lib/meta-lead-ads/normalize';
 import {
   excludeMetaFullNameColumns,
   metaFullNameAnswerKeys,
   metaWorkspaceDisplayName,
-} from '@/lib/meta-lead-ads/workspace-name'
+} from '@/lib/meta-lead-ads/workspace-name';
 import {
   applyOptionLabelsToAnswers,
   buildOptionLabelMap,
   choiceQuestionKeys,
   type StoredFormQuestion,
-} from '@/lib/meta-lead-ads/option-labels'
+} from '@/lib/meta-lead-ads/option-labels';
 import {
   META_SOURCE_COLUMN_KEY,
   questionVarKeys,
-} from '@/lib/meta-lead-ads/virtual-flow'
+} from '@/lib/meta-lead-ads/virtual-flow';
 
 /**
  * GET /api/flows/[id]/table?view=all|completed|incomplete&search=&page=&pageSize=&dateFrom=&dateTo=&assignee=
@@ -87,56 +88,66 @@ import {
  */
 export async function GET(
   request: Request,
-  context: { params: Promise<{ id: string }> },
+  context: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await context.params
-  const url = new URL(request.url)
-  const rawView = url.searchParams.get('view') ?? 'all'
-  if (rawView !== 'all' && rawView !== 'completed' && rawView !== 'incomplete') {
+  const { id } = await context.params;
+  const url = new URL(request.url);
+  const rawView = url.searchParams.get('view') ?? 'all';
+  if (
+    rawView !== 'all' &&
+    rawView !== 'completed' &&
+    rawView !== 'incomplete'
+  ) {
     return NextResponse.json(
       { error: 'view must be all, completed, or incomplete' },
-      { status: 400 },
-    )
+      { status: 400 }
+    );
   }
-  const view = rawView as FlowTableView
-  const search = url.searchParams.get('search')?.slice(0, 120) ?? ''
-  const page = Math.max(Number(url.searchParams.get('page') ?? 0) || 0, 0)
+  const view = rawView as FlowTableView;
+  const search = url.searchParams.get('search')?.slice(0, 120) ?? '';
+  const page = Math.max(Number(url.searchParams.get('page') ?? 0) || 0, 0);
   const pageSize = Math.min(
-    Math.max(Number(url.searchParams.get('pageSize') ?? FLOW_TABLE_PAGE_SIZE) || FLOW_TABLE_PAGE_SIZE, 1),
-    100,
-  )
+    Math.max(
+      Number(url.searchParams.get('pageSize') ?? FLOW_TABLE_PAGE_SIZE) ||
+        FLOW_TABLE_PAGE_SIZE,
+      1
+    ),
+    100
+  );
 
   // Workspace filters — additive query keys; absent = inactive.
   // Date bounds are validated ISO instants (400 on garbage or an
   // inverted range); the assignee keyword/id is parsed leniently
   // (unknown ids match zero rows rather than 400ing the table).
-  let dateRange: WorkspaceDateRange | null = null
-  const rawFrom = url.searchParams.get('dateFrom')
-  const rawTo = url.searchParams.get('dateTo')
+  let dateRange: WorkspaceDateRange | null = null;
+  const rawFrom = url.searchParams.get('dateFrom');
+  const rawTo = url.searchParams.get('dateTo');
   if (rawFrom !== null || rawTo !== null) {
     if (!rawFrom || !rawTo) {
       return NextResponse.json(
         { error: 'dateFrom and dateTo are required together.' },
-        { status: 400 },
-      )
+        { status: 400 }
+      );
     }
     try {
-      dateRange = validateWorkspaceDateRange({ from: rawFrom, to: rawTo })
+      dateRange = validateWorkspaceDateRange({ from: rawFrom, to: rawTo });
     } catch {
       return NextResponse.json(
-        { error: 'dateFrom/dateTo must be valid ISO datetimes with from <= to.' },
-        { status: 400 },
-      )
+        {
+          error: 'dateFrom/dateTo must be valid ISO datetimes with from <= to.',
+        },
+        { status: 400 }
+      );
     }
   }
-  let assignee: WorkspaceAssigneeSelection
+  let assignee: WorkspaceAssigneeSelection;
   try {
-    assignee = parseAssigneeParam(url.searchParams.get('assignee'))
+    assignee = parseAssigneeParam(url.searchParams.get('assignee'));
   } catch {
     return NextResponse.json(
       { error: 'Invalid assignee filter.' },
       { status: 400 }
-    )
+    );
   }
 
   // Column filters — additive query keys; absent = inactive. Every
@@ -145,29 +156,27 @@ export async function GET(
   // values by exact equality server-side, so unknown values simply
   // match zero rows rather than 400ing the table.
   const badColumnFilter = (message: string) =>
-    NextResponse.json({ error: message }, { status: 400 })
+    NextResponse.json({ error: message }, { status: 400 });
 
   function parseMultiValues(key: string): string[] | null {
-    const raw = url.searchParams.getAll(key)
-    const seen = new Set<string>()
-    const out: string[] = []
+    const raw = url.searchParams.getAll(key);
+    const seen = new Set<string>();
+    const out: string[] = [];
     for (const entry of raw) {
-      const v = entry.trim()
-      if (v === '' || seen.has(v)) continue
+      const v = entry.trim();
+      if (v === '' || seen.has(v)) continue;
       if (v.length > COLUMN_FILTER_VALUE_MAX) {
         throw new Error(
           `Filter values must be ${COLUMN_FILTER_VALUE_MAX} characters or fewer.`
-        )
+        );
       }
-      seen.add(v)
-      out.push(v)
+      seen.add(v);
+      out.push(v);
     }
     if (out.length > COLUMN_FILTER_VALUES_MAX) {
-      throw new Error(
-        `At most ${COLUMN_FILTER_VALUES_MAX} values per filter.`
-      )
+      throw new Error(`At most ${COLUMN_FILTER_VALUES_MAX} values per filter.`);
     }
-    return out.length > 0 ? out : null
+    return out.length > 0 ? out : null;
   }
 
   function parseCallsTriedInt(raw: string | null, what: string): number {
@@ -175,119 +184,134 @@ export async function GET(
     if (raw === null || raw.trim() === '') {
       throw new Error(
         `${what} must be a whole number between ${CALLS_TRIED_MIN} and ${CALLS_TRIED_MAX}.`
-      )
+      );
     }
-    const num = Number(raw.trim())
-    if (!Number.isInteger(num) || num < CALLS_TRIED_MIN || num > CALLS_TRIED_MAX) {
+    const num = Number(raw.trim());
+    if (
+      !Number.isInteger(num) ||
+      num < CALLS_TRIED_MIN ||
+      num > CALLS_TRIED_MAX
+    ) {
       throw new Error(
         `${what} must be a whole number between ${CALLS_TRIED_MIN} and ${CALLS_TRIED_MAX}.`
-      )
+      );
     }
-    return num
+    return num;
   }
 
   function parseInstant(raw: string | null, what: string): string | null {
-    if (raw === null || raw.trim() === '') return null
-    const ms = Date.parse(raw.trim())
+    if (raw === null || raw.trim() === '') return null;
+    const ms = Date.parse(raw.trim());
     if (Number.isNaN(ms)) {
-      throw new Error(`${what} must be a valid datetime.`)
+      throw new Error(`${what} must be a valid datetime.`);
     }
     // Canonical UTC ISO (toISOString shape) — the same
     // normalization stored values carry, so text comparison in the
     // RPC is chronological with no tz skew.
-    return new Date(ms).toISOString()
+    return new Date(ms).toISOString();
   }
 
-  let callStatus: string[] | null = null
-  let followUpStatus: string[] | null = null
-  let callsTriedOp: string | null = null
-  let callsTriedValue: number | null = null
-  let callsTriedMin: number | null = null
-  let callsTriedMax: number | null = null
-  let lastContactFrom: string | null = null
-  let lastContactTo: string | null = null
-  let nextFollowUpFrom: string | null = null
-  let nextFollowUpTo: string | null = null
+  let callStatus: string[] | null = null;
+  let followUpStatus: string[] | null = null;
+  let callsTriedOp: string | null = null;
+  let callsTriedValue: number | null = null;
+  let callsTriedMin: number | null = null;
+  let callsTriedMax: number | null = null;
+  let lastContactFrom: string | null = null;
+  let lastContactTo: string | null = null;
+  let nextFollowUpFrom: string | null = null;
+  let nextFollowUpTo: string | null = null;
   try {
-    callStatus = parseMultiValues('callStatus')
-    followUpStatus = parseMultiValues('followUpStatus')
+    callStatus = parseMultiValues('callStatus');
+    followUpStatus = parseMultiValues('followUpStatus');
 
-    const rawOp = url.searchParams.get('callsTriedOp')
+    const rawOp = url.searchParams.get('callsTriedOp');
     if (rawOp !== null && rawOp.trim() !== '') {
       if (!isCallsTriedOp(rawOp.trim())) {
-        throw new Error('callsTriedOp must be eq, gt, lt, or between.')
+        throw new Error('callsTriedOp must be eq, gt, lt, or between.');
       }
-      callsTriedOp = rawOp.trim()
+      callsTriedOp = rawOp.trim();
       if (callsTriedOp === 'between') {
         callsTriedMin = parseCallsTriedInt(
-          url.searchParams.get('callsTriedMin'), 'Min calls'
-        )
+          url.searchParams.get('callsTriedMin'),
+          'Min calls'
+        );
         callsTriedMax = parseCallsTriedInt(
-          url.searchParams.get('callsTriedMax'), 'Max calls'
-        )
+          url.searchParams.get('callsTriedMax'),
+          'Max calls'
+        );
         if (callsTriedMin > callsTriedMax) {
-          throw new Error('Min calls must be on or below max calls.')
+          throw new Error('Min calls must be on or below max calls.');
         }
       } else {
         callsTriedValue = parseCallsTriedInt(
-          url.searchParams.get('callsTriedValue'), 'Call count'
-        )
+          url.searchParams.get('callsTriedValue'),
+          'Call count'
+        );
       }
     }
 
-    const rawLcFrom = url.searchParams.get('lastContactFrom')
-    const rawLcTo = url.searchParams.get('lastContactTo')
+    const rawLcFrom = url.searchParams.get('lastContactFrom');
+    const rawLcTo = url.searchParams.get('lastContactTo');
     if (rawLcFrom !== null || rawLcTo !== null) {
       if (
         (rawLcFrom !== null && !isCalendarDateString(rawLcFrom)) ||
         (rawLcTo !== null && !isCalendarDateString(rawLcTo))
       ) {
-        throw new Error('lastContactFrom/To must be valid dates (YYYY-MM-DD).')
+        throw new Error('lastContactFrom/To must be valid dates (YYYY-MM-DD).');
       }
       if (
         rawLcFrom !== null &&
         rawLcTo !== null &&
         rawLcFrom.trim() > rawLcTo.trim()
       ) {
-        throw new Error('lastContactFrom must be on or before lastContactTo.')
+        throw new Error('lastContactFrom must be on or before lastContactTo.');
       }
-      lastContactFrom = rawLcFrom?.trim() ?? null
-      lastContactTo = rawLcTo?.trim() ?? null
+      lastContactFrom = rawLcFrom?.trim() ?? null;
+      lastContactTo = rawLcTo?.trim() ?? null;
     }
 
-    nextFollowUpFrom = parseInstant(url.searchParams.get('nextFollowUpFrom'), 'nextFollowUpFrom')
-    nextFollowUpTo = parseInstant(url.searchParams.get('nextFollowUpTo'), 'nextFollowUpTo')
+    nextFollowUpFrom = parseInstant(
+      url.searchParams.get('nextFollowUpFrom'),
+      'nextFollowUpFrom'
+    );
+    nextFollowUpTo = parseInstant(
+      url.searchParams.get('nextFollowUpTo'),
+      'nextFollowUpTo'
+    );
     if (
       nextFollowUpFrom !== null &&
       nextFollowUpTo !== null &&
       nextFollowUpFrom > nextFollowUpTo
     ) {
-      throw new Error('nextFollowUpFrom must be on or before nextFollowUpTo.')
+      throw new Error('nextFollowUpFrom must be on or before nextFollowUpTo.');
     }
   } catch (err) {
     return badColumnFilter(
       err instanceof Error ? err.message : 'Invalid column filter.'
-    )
+    );
   }
 
-  const guard = await requireAuthenticatedUser()
+  const guard = await requireAuthenticatedUser();
   if (!guard.ok) {
-    return NextResponse.json(guard.body, { status: guard.status })
+    return NextResponse.json(guard.body, { status: guard.status });
   }
-  const { supabase, userId: callerUserId } = guard
+  const { supabase, userId: callerUserId } = guard;
 
   const { data: flow, error: flowErr } = await supabase
     .from('flows')
-    .select('id, name, account_id, completion_node_id, entry_node_id, kind, meta_form_id')
+    .select(
+      'id, name, account_id, completion_node_id, entry_node_id, kind, meta_form_id'
+    )
     .eq('id', id)
-    .maybeSingle()
+    .maybeSingle();
   if (flowErr) {
-    return NextResponse.json({ error: flowErr.message }, { status: 500 })
+    return NextResponse.json({ error: flowErr.message }, { status: 500 });
   }
   if (!flow) {
-    return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
-  const flowKind = (flow as { kind?: string | null }).kind ?? null
+  const flowKind = (flow as { kind?: string | null }).kind ?? null;
 
   // Workspace visibility follows the View All Conversations permission:
   // agents WITHOUT it see only their own assigned Meta leads (the
@@ -301,12 +325,12 @@ export async function GET(
       .from('profiles')
       .select('account_id, account_role')
       .eq('user_id', callerUserId)
-      .maybeSingle()
+      .maybeSingle();
     const prow = profile as {
-      account_id?: string | null
-      account_role?: string | null
-    } | null
-    const flowAccountId = (flow as { account_id?: string | null }).account_id
+      account_id?: string | null;
+      account_role?: string | null;
+    } | null;
+    const flowAccountId = (flow as { account_id?: string | null }).account_id;
     // Use the row only when it belongs to this flow's account (older
     // rows may lack account_id — those still apply, matching the
     // previous single-eq lookup).
@@ -314,17 +338,16 @@ export async function GET(
       prow?.account_role === 'agent' &&
       (!prow.account_id || !flowAccountId || prow.account_id === flowAccountId)
     ) {
-      const { resolveWorkspaceVisibility } = await import(
-        '@/lib/inbox/assignment-access'
-      )
+      const { resolveWorkspaceVisibility } =
+        await import('@/lib/inbox/assignment-access');
       const { restricted } = await resolveWorkspaceVisibility(
         supabase,
         (flow as { account_id: string }).account_id,
         callerUserId,
-        'agent',
-      )
+        'agent'
+      );
       if (restricted) {
-        assignee = { type: 'member', userId: callerUserId }
+        assignee = { type: 'member', userId: callerUserId };
       }
     }
   }
@@ -333,9 +356,9 @@ export async function GET(
     .from('flow_nodes')
     .select('node_key, node_type, config, created_at')
     .eq('flow_id', id)
-    .order('created_at', { ascending: true })
+    .order('created_at', { ascending: true });
   if (nodesErr) {
-    return NextResponse.json({ error: nodesErr.message }, { status: 500 })
+    return NextResponse.json({ error: nodesErr.message }, { status: 500 });
   }
 
   const { data: payload, error: rpcErr } = await supabase.rpc(
@@ -366,25 +389,29 @@ export async function GET(
       p_last_contact_to: lastContactTo,
       p_next_followup_from: nextFollowUpFrom,
       p_next_followup_to: nextFollowUpTo,
-    },
-  )
+    }
+  );
   if (rpcErr) {
-    return NextResponse.json({ error: rpcErr.message }, { status: 500 })
+    return NextResponse.json({ error: rpcErr.message }, { status: 500 });
   }
 
   const completionNodeId =
-    (flow as { completion_node_id?: string | null }).completion_node_id ?? null
+    (flow as { completion_node_id?: string | null }).completion_node_id ?? null;
   const { columns, nameKey, answerKeys } = buildFlowTableColumns(
     (nodes ?? []).map((n) => ({
       node_key: (n as { node_key: string }).node_key,
       node_type: (n as { node_type: string }).node_type,
-      config: ((n as { config?: unknown }).config ?? {}) as Record<string, unknown>,
+      config: ((n as { config?: unknown }).config ?? {}) as Record<
+        string,
+        unknown
+      >,
       created_at: (n as { created_at?: string | null }).created_at ?? null,
     })),
-    (flow as { entry_node_id?: string | null }).entry_node_id ?? null,
-  )
-  const rpcRows = ((payload as { rows?: unknown }).rows ?? []) as FlowTableRpcRow[]
-  const total = Number((payload as { total?: unknown }).total ?? 0) || 0
+    (flow as { entry_node_id?: string | null }).entry_node_id ?? null
+  );
+  const rpcRows = ((payload as { rows?: unknown }).rows ??
+    []) as FlowTableRpcRow[];
+  const total = Number((payload as { total?: unknown }).total ?? 0) || 0;
   // Meta Instant Form leads without a contact row (no usable phone)
   // still carry the name/phone Meta supplied. The phone fallback
   // below surfaces those in the system Phone column as a read-only
@@ -394,12 +421,12 @@ export async function GET(
   // below): the current submission's own Full Name answer wins over
   // the shared contact's WhatsApp profile name. Other flow kinds
   // are untouched.
-  const isMetaLeadFlow = flowKind === 'meta_lead_ads'
+  const isMetaLeadFlow = flowKind === 'meta_lead_ads';
   // Full Name twin keys for this form (Meta-only). Defaults to the
   // canonical `full_name` key so forms whose question metadata was
   // never synced still suppress the twin; refined from the stored
   // FULL_NAME question metadata when available.
-  let metaFullNameKeys = metaFullNameAnswerKeys(null, [])
+  let metaFullNameKeys = metaFullNameAnswerKeys(null, []);
 
   // Meta-only column order: the Source answer column moves to the
   // end of the dynamic Instant Form question columns (just before
@@ -409,11 +436,17 @@ export async function GET(
   // builder order. Applies uniformly regardless of how many
   // questions the form has; a missing Source column is a no-op.
   if (isMetaLeadFlow) {
-    const sourceIdx = columns.findIndex((c) => c.key === META_SOURCE_COLUMN_KEY)
+    const sourceIdx = columns.findIndex(
+      (c) => c.key === META_SOURCE_COLUMN_KEY
+    );
     if (sourceIdx > -1) {
-      const [sourceCol] = columns.splice(sourceIdx, 1)
-      const recordIdx = columns.findIndex((c) => c.key === 'latest_recording')
-      columns.splice(recordIdx === -1 ? columns.length : recordIdx, 0, sourceCol)
+      const [sourceCol] = columns.splice(sourceIdx, 1);
+      const recordIdx = columns.findIndex((c) => c.key === 'latest_recording');
+      columns.splice(
+        recordIdx === -1 ? columns.length : recordIdx,
+        0,
+        sourceCol
+      );
     }
   }
 
@@ -424,49 +457,51 @@ export async function GET(
   // only: stored answers, keys, filtering, Sheets exports, and
   // Travel CRM reads are untouched — only the rendered cell text
   // changes, preferring exact option-key matches first.
-  let metaOptionLabels: Map<string, Map<string, string>> | null = null
-  let metaChoiceKeys: Set<string> | null = null
+  let metaOptionLabels: Map<string, Map<string, string>> | null = null;
+  let metaChoiceKeys: Set<string> | null = null;
   if (isMetaLeadFlow) {
-    const formId = (flow as { meta_form_id?: string | null }).meta_form_id ?? null
+    const formId =
+      (flow as { meta_form_id?: string | null }).meta_form_id ?? null;
     if (formId) {
       const { data: formRow } = await supabase
         .from('meta_lead_forms')
         .select('questions')
         .eq('id', formId)
         .eq('account_id', (flow as { account_id: string }).account_id)
-        .maybeSingle()
+        .maybeSingle();
       // Options live in the raw stored JSON (parseFormQuestions
       // drops them). Keys must match node var_keys exactly: reuse
       // the same deterministic derivation the virtual flow was
       // built with.
-      const rawQuestions = (formRow as { questions?: unknown } | null)?.questions
-      const rawList = Array.isArray(rawQuestions) ? rawQuestions : []
+      const rawQuestions = (formRow as { questions?: unknown } | null)
+        ?.questions;
+      const rawList = Array.isArray(rawQuestions) ? rawQuestions : [];
       const stored: StoredFormQuestion[] = rawList.map((entry) => {
         const e =
-          entry && typeof entry === "object"
+          entry && typeof entry === 'object'
             ? (entry as Record<string, unknown>)
             : {};
-        const rawOptions = Array.isArray(e.options) ? e.options : []
+        const rawOptions = Array.isArray(e.options) ? e.options : [];
         return {
-          key: typeof e.key === "string" ? e.key : null,
-          label: typeof e.label === "string" ? e.label : null,
-          type: typeof e.type === "string" ? e.type : null,
+          key: typeof e.key === 'string' ? e.key : null,
+          label: typeof e.label === 'string' ? e.label : null,
+          type: typeof e.type === 'string' ? e.type : null,
           options: rawOptions.map((o) => {
             const oo =
-              o && typeof o === "object" ? (o as Record<string, unknown>) : {}
+              o && typeof o === 'object' ? (o as Record<string, unknown>) : {};
             return {
-              key: typeof oo.key === "string" ? oo.key : null,
-              value: typeof oo.value === "string" ? oo.value : null,
-            }
+              key: typeof oo.key === 'string' ? oo.key : null,
+              value: typeof oo.value === 'string' ? oo.value : null,
+            };
           }),
-        }
-      })
-      const keys = questionVarKeys(stored)
-      metaOptionLabels = buildOptionLabelMap(stored, keys)
-      metaChoiceKeys = choiceQuestionKeys(stored, keys)
+        };
+      });
+      const keys = questionVarKeys(stored);
+      metaOptionLabels = buildOptionLabelMap(stored, keys);
+      metaChoiceKeys = choiceQuestionKeys(stored, keys);
       // Meta-only: resolve which answer keys are the Full Name
       // twin (stored FULL_NAME question type, aligned by index).
-      metaFullNameKeys = metaFullNameAnswerKeys(stored, keys)
+      metaFullNameKeys = metaFullNameAnswerKeys(stored, keys);
     }
   }
 
@@ -479,21 +514,21 @@ export async function GET(
   // Flow Tables keep every column exactly as derived.
   const responseColumns = isMetaLeadFlow
     ? excludeMetaFullNameColumns(columns, metaFullNameKeys)
-    : columns
+    : columns;
 
   const rows = rpcRows.map((r) => {
     const identityFallback = isMetaLeadFlow
       ? standardContactFromAnswers(
-          (r.vars ?? {}) as Record<string, string | null | undefined>,
+          (r.vars ?? {}) as Record<string, string | null | undefined>
         )
-      : null
+      : null;
     const row = toFlowTableRow(
       r,
       completionNodeId,
       nameKey,
       answerKeys,
-      identityFallback,
-    )
+      identityFallback
+    );
     // Meta-only display-name projection: the system Name cell shows
     // the CURRENT submission's own Full Name answer first
     // (flow_runs.vars["full_name"]), then the normalized
@@ -505,15 +540,15 @@ export async function GET(
     if (isMetaLeadFlow) {
       row.name = metaWorkspaceDisplayName(
         (r.vars ?? {}) as Record<string, unknown>,
-        row.name,
-      )
+        row.name
+      );
     }
     // Meta-only, dynamic answers only: system Name/Phone columns
     // keep their contact/fallback values untouched. `rawAnswers`
     // preserves the exact ingested values (needed for Restore
     // Original Answer); `answers` carries the display mapping.
     if (isMetaLeadFlow) {
-      row.rawAnswers = { ...row.answers }
+      row.rawAnswers = { ...row.answers };
       if (
         (metaOptionLabels && metaOptionLabels.size > 0) ||
         (metaChoiceKeys && metaChoiceKeys.size > 0)
@@ -521,11 +556,11 @@ export async function GET(
         row.answers = applyOptionLabelsToAnswers(
           row.answers,
           metaOptionLabels ?? new Map(),
-          metaChoiceKeys ?? new Set(),
-        )
+          metaChoiceKeys ?? new Set()
+        );
       }
     }
-    return row
+    return row;
   });
 
   // Meta-only drawer provenance: one batched meta_lead_submissions
@@ -543,7 +578,10 @@ export async function GET(
       const runIds = rows.map((r) => r.runId);
       const flowAccountId = (flow as { account_id: string }).account_id;
       const varsByRun = new Map(
-        (rpcRows ?? []).map((r) => [r.run_id, (r.vars ?? {}) as Record<string, unknown>]),
+        (rpcRows ?? []).map((r) => [
+          r.run_id,
+          (r.vars ?? {}) as Record<string, unknown>,
+        ])
       );
       type SubmissionRow = {
         flow_run_id: string | null;
@@ -557,21 +595,21 @@ export async function GET(
         answers: Record<string, unknown> | null;
       };
       const fullSelect =
-        "flow_run_id, meta_lead_id, form_id, ad_id, ad_name, campaign_name, is_organic, meta_created_time, answers";
+        'flow_run_id, meta_lead_id, form_id, ad_id, ad_name, campaign_name, is_organic, meta_created_time, answers';
       let subRows: SubmissionRow[] | null = null;
       const full = await supabase
-        .from("meta_lead_submissions")
+        .from('meta_lead_submissions')
         .select(fullSelect)
-        .eq("account_id", flowAccountId)
-        .in("flow_run_id", runIds);
+        .eq('account_id', flowAccountId)
+        .in('flow_run_id', runIds);
       if (full.error) {
         const legacy = await supabase
-          .from("meta_lead_submissions")
+          .from('meta_lead_submissions')
           .select(
-            "flow_run_id, meta_lead_id, form_id, ad_name, campaign_name, meta_created_time, answers",
+            'flow_run_id, meta_lead_id, form_id, ad_name, campaign_name, meta_created_time, answers'
           )
-          .eq("account_id", flowAccountId)
-          .in("flow_run_id", runIds);
+          .eq('account_id', flowAccountId)
+          .in('flow_run_id', runIds);
         if (!legacy.error) subRows = (legacy.data ?? []) as SubmissionRow[];
       } else {
         subRows = (full.data ?? []) as SubmissionRow[];
@@ -579,14 +617,15 @@ export async function GET(
       if (subRows) {
         const byRun = new Map<string, SubmissionRow>();
         for (const s of subRows) {
-          if (s.flow_run_id && !byRun.has(s.flow_run_id)) byRun.set(s.flow_run_id, s);
+          if (s.flow_run_id && !byRun.has(s.flow_run_id))
+            byRun.set(s.flow_run_id, s);
         }
         const textOrNull = (v: unknown): string | null => {
-          if (typeof v === "string") {
+          if (typeof v === 'string') {
             const t = v.trim();
-            return t !== "" ? t : null;
+            return t !== '' ? t : null;
           }
-          if (typeof v === "number" || typeof v === "boolean") return String(v);
+          if (typeof v === 'number' || typeof v === 'boolean') return String(v);
           return null;
         };
         for (const r of rows) {
@@ -598,8 +637,8 @@ export async function GET(
           const subAnswers = (sub.answers ?? {}) as Record<string, unknown>;
           const vars = varsByRun.get(r.runId) ?? {};
           const verifiedRaw =
-            textOrNull(subAnswers["phone_number_verified"]) ??
-            textOrNull(vars["phone_number_verified"]);
+            textOrNull(subAnswers['phone_number_verified']) ??
+            textOrNull(vars['phone_number_verified']);
           r.metaDetails = {
             metaLeadId: textOrNull(sub.meta_lead_id),
             formId: textOrNull(sub.form_id),
@@ -607,7 +646,7 @@ export async function GET(
             adName: textOrNull(sub.ad_name),
             campaignName: textOrNull(sub.campaign_name),
             isOrganic:
-              typeof (sub as SubmissionRow).is_organic === "boolean"
+              typeof (sub as SubmissionRow).is_organic === 'boolean'
                 ? ((sub as SubmissionRow).is_organic as boolean)
                 : null,
             metaCreatedTime: textOrNull(sub.meta_created_time),
@@ -616,7 +655,7 @@ export async function GET(
         }
       }
     } catch (err) {
-      console.error("workspace meta details read failed", err);
+      console.error('workspace meta details read failed', err);
     }
   }
 
@@ -626,14 +665,19 @@ export async function GET(
   // The client uses them read-only for the "Lead Received"
   // auto-detect default (Facebook/Instagram ad platform) — the
   // response shape is unchanged.
-  const contactIds = [...new Set(rows.map((r) => r.contactId).filter(Boolean))] as string[];
+  const contactIds = [
+    ...new Set(rows.map((r) => r.contactId).filter(Boolean)),
+  ] as string[];
   const sourceByContact: Record<string, string | null> = {};
   if (contactIds.length > 0) {
     const { data: sourceRows } = await supabase
-      .from("contacts")
-      .select("id, source_url")
-      .in("id", contactIds);
-    for (const c of (sourceRows ?? []) as Array<{ id: string; source_url: string | null }>) {
+      .from('contacts')
+      .select('id, source_url')
+      .in('id', contactIds);
+    for (const c of (sourceRows ?? []) as Array<{
+      id: string;
+      source_url: string | null;
+    }>) {
       sourceByContact[c.id] = c.source_url;
     }
   }
@@ -649,15 +693,17 @@ export async function GET(
   // inbox already uses (serves images/PDFs inline). Purely additive:
   // filtering, pagination, and RLS scope are unchanged, and rows with
   // no media simply have no entry here.
-  const conversationIds = [...new Set(rows.map((r) => r.conversationId).filter(Boolean))] as string[];
+  const conversationIds = [
+    ...new Set(rows.map((r) => r.conversationId).filter(Boolean)),
+  ] as string[];
   const mediaByConversation: Record<string, AttachmentMediaEntry[]> = {};
   if (conversationIds.length > 0) {
     const { data: mediaRows } = await supabase
-      .from("messages")
-      .select("conversation_id, content_text, media_url, content_type")
-      .in("conversation_id", conversationIds)
-      .not("media_url", "is", null)
-      .order("created_at", { ascending: true });
+      .from('messages')
+      .select('conversation_id, content_text, media_url, content_type')
+      .in('conversation_id', conversationIds)
+      .not('media_url', 'is', null)
+      .order('created_at', { ascending: true });
     for (const m of (mediaRows ?? []) as Array<{
       conversation_id: string;
       content_text: string | null;
@@ -666,10 +712,11 @@ export async function GET(
     }>) {
       // Defensive skip: only rows with a real file URL belong in the
       // media map (the `.not` filter is the primary guard).
+      // Phase 6A: stored old-host attachments are consumed on the new host.
       if (!m.media_url) continue;
       (mediaByConversation[m.conversation_id] ??= []).push({
         contentText: m.content_text,
-        mediaUrl: m.media_url,
+        mediaUrl: normalizeSupabaseStorageUrl(m.media_url),
         contentType: m.content_type,
       });
     }
@@ -691,7 +738,9 @@ export async function GET(
     try {
       const { data: recordingRows, error: recordingsError } = await supabase
         .from('call_recordings')
-        .select('id, contact_id, duration_seconds, recorded_at, created_at, file_name, uploaded_by')
+        .select(
+          'id, contact_id, duration_seconds, recorded_at, created_at, file_name, uploaded_by'
+        )
         .eq('account_id', (flow as { account_id: string }).account_id)
         .in('contact_id', contactIds)
         .order('contact_id', { ascending: true })
@@ -711,7 +760,9 @@ export async function GET(
         })),
         (r) => r.contact_id
       );
-      const winnerIds = [...latestById.values()].map((r) => r.uploaded_by).filter(Boolean) as string[];
+      const winnerIds = [...latestById.values()]
+        .map((r) => r.uploaded_by)
+        .filter(Boolean) as string[];
       const names = await uploaderNamesByUserId(supabase, winnerIds);
       for (const [contactId, r] of latestById) {
         latestRecordingByContact[contactId] = {
@@ -742,24 +793,28 @@ export async function GET(
   // account, which the RLS-scoped fetch above already proved the
   // caller may see); a failure never breaks the read.
   try {
-    const typed = flow as { id: string; account_id: string }
-    await ensureWorkspaceDefaultFields(supabaseAdmin(), typed.account_id, typed.id)
+    const typed = flow as { id: string; account_id: string };
+    await ensureWorkspaceDefaultFields(
+      supabaseAdmin(),
+      typed.account_id,
+      typed.id
+    );
   } catch (err) {
-    console.error('workspace defaults provisioning failed', err)
+    console.error('workspace defaults provisioning failed', err);
   }
   const { data: customFields } = await supabase
-    .from("workspace_fields")
-    .select("*")
-    .eq("flow_id", id)
-    .order("position", { ascending: true })
-    .order("created_at", { ascending: true });
+    .from('workspace_fields')
+    .select('*')
+    .eq('flow_id', id)
+    .order('position', { ascending: true })
+    .order('created_at', { ascending: true });
   const runIds = rows.map((r) => r.runId);
   const customValues: Record<string, Record<string, string | null>> = {};
   if (runIds.length > 0) {
     const { data: valueRows } = await supabase
-      .from("workspace_values")
-      .select("flow_run_id, field_id, value_text")
-      .in("flow_run_id", runIds);
+      .from('workspace_values')
+      .select('flow_run_id, field_id, value_text')
+      .in('flow_run_id', runIds);
     for (const v of (valueRows ?? []) as Array<{
       flow_run_id: string;
       field_id: string;
@@ -777,11 +832,11 @@ export async function GET(
   if (runIds.length > 0) {
     try {
       const { data: overrideRows, error: overrideErr } = await supabase
-        .from("workspace_flow_overrides")
-        .select("flow_run_id, field_key, value_text")
-        .eq("account_id", (flow as { account_id: string }).account_id)
-        .eq("flow_id", id)
-        .in("flow_run_id", runIds);
+        .from('workspace_flow_overrides')
+        .select('flow_run_id, field_key, value_text')
+        .eq('account_id', (flow as { account_id: string }).account_id)
+        .eq('flow_id', id)
+        .in('flow_run_id', runIds);
       if (overrideErr) throw overrideErr;
       for (const v of (overrideRows ?? []) as Array<{
         flow_run_id: string;
@@ -791,7 +846,7 @@ export async function GET(
         (flowOverrides[v.flow_run_id] ??= {})[v.field_key] = v.value_text;
       }
     } catch (err) {
-      console.error("workspace flow overrides read failed", err);
+      console.error('workspace flow overrides read failed', err);
     }
   }
   return NextResponse.json({

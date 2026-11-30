@@ -9,61 +9,68 @@
  * instead of a runtime rejection from Meta.
  */
 
-const META_API_VERSION = 'v21.0'
-const META_API_BASE = `https://graph.facebook.com/${META_API_VERSION}`
+const META_API_VERSION = 'v21.0';
+const META_API_BASE = `https://graph.facebook.com/${META_API_VERSION}`;
+
+import { normalizeSupabaseStorageUrl } from '@/lib/supabase/storage-host';
 
 export interface MetaSendResult {
-  messageId: string
+  messageId: string;
   /**
    * Meta's `contacts` echo (`[{ input, wa_id }]`) when the API
    * returns it — the normalized WhatsApp id Meta actually
    * addressed. Absent on older responses; callers needing it
    * (reminder delivery diagnostics) must tolerate undefined.
    */
-  contacts?: Array<{ input: string; waId: string }>
+  contacts?: Array<{ input: string; waId: string }>;
 }
 
 export interface MetaPhoneInfo {
-  id: string
-  display_phone_number: string
-  verified_name?: string
-  quality_rating?: string
+  id: string;
+  display_phone_number: string;
+  verified_name?: string;
+  quality_rating?: string;
 }
 
 interface MetaErrorResponse {
   error?: {
-    message?: string
-    code?: number
-    error_subcode?: number
-    type?: string
-    error_user_msg?: string
-    error_data?: { details?: string }
-  }
+    message?: string;
+    code?: number;
+    error_subcode?: number;
+    type?: string;
+    error_user_msg?: string;
+    error_data?: { details?: string };
+  };
 }
 
-async function throwMetaError(response: Response, fallback: string): Promise<never> {
-  let message = fallback
+async function throwMetaError(
+  response: Response,
+  fallback: string
+): Promise<never> {
+  let message = fallback;
   try {
-    const data = (await response.json()) as MetaErrorResponse
+    const data = (await response.json()) as MetaErrorResponse;
     if (data.error?.message) {
-      const error = data.error
+      const error = data.error;
       const identifiers = [
         error.code !== undefined ? `code ${error.code}` : '',
-        error.error_subcode !== undefined ? `subcode ${error.error_subcode}` : '',
-      ].filter(Boolean)
-      const detail = error.error_user_msg || error.error_data?.details
+        error.error_subcode !== undefined
+          ? `subcode ${error.error_subcode}`
+          : '',
+      ].filter(Boolean);
+      const detail = error.error_user_msg || error.error_data?.details;
       message = [
         error.message,
         identifiers.length ? `(${identifiers.join(', ')})` : '',
         detail ? `— ${detail}` : '',
       ]
         .filter(Boolean)
-        .join(' ')
+        .join(' ');
     }
   } catch {
     // response body wasn't JSON — keep the fallback
   }
-  throw new Error(message)
+  throw new Error(message);
 }
 
 // ============================================================
@@ -71,8 +78,8 @@ async function throwMetaError(response: Response, fallback: string): Promise<nev
 // ============================================================
 
 export interface VerifyPhoneNumberArgs {
-  phoneNumberId: string
-  accessToken: string
+  phoneNumberId: string;
+  accessToken: string;
 }
 
 /**
@@ -82,15 +89,15 @@ export interface VerifyPhoneNumberArgs {
 export async function verifyPhoneNumber(
   args: VerifyPhoneNumberArgs
 ): Promise<MetaPhoneInfo> {
-  const { phoneNumberId, accessToken } = args
-  const url = `${META_API_BASE}/${phoneNumberId}?fields=id,display_phone_number,verified_name,quality_rating`
+  const { phoneNumberId, accessToken } = args;
+  const url = `${META_API_BASE}/${phoneNumberId}?fields=id,display_phone_number,verified_name,quality_rating`;
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  return response.json()
+  return response.json();
 }
 
 // ============================================================
@@ -119,25 +126,25 @@ export async function verifyPhoneNumber(
 // the helpers below treat that as success.
 
 export interface RegisterPhoneNumberArgs {
-  phoneNumberId: string
-  accessToken: string
+  phoneNumberId: string;
+  accessToken: string;
   /**
    * 6-digit PIN the user set in Meta WhatsApp Manager →
    * Two-step verification. If 2FA is not enabled on the number,
    * Meta rejects /register with a clear error and the user is
    * pointed at the right setting in the UI.
    */
-  pin: string
+  pin: string;
 }
 
 export interface RegisterPhoneNumberResult {
-  success: boolean
+  success: boolean;
   /**
    * True when Meta indicated the number was already registered to
    * THIS app — same outcome as a fresh registration from the
    * caller's POV, surfaced separately for logging clarity.
    */
-  alreadyRegistered: boolean
+  alreadyRegistered: boolean;
 }
 
 /**
@@ -151,8 +158,8 @@ export interface RegisterPhoneNumberResult {
 export async function registerPhoneNumber(
   args: RegisterPhoneNumberArgs
 ): Promise<RegisterPhoneNumberResult> {
-  const { phoneNumberId, accessToken, pin } = args
-  const url = `${META_API_BASE}/${phoneNumberId}/register`
+  const { phoneNumberId, accessToken, pin } = args;
+  const url = `${META_API_BASE}/${phoneNumberId}/register`;
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -160,32 +167,34 @@ export async function registerPhoneNumber(
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify({ messaging_product: 'whatsapp', pin }),
-  })
+  });
 
   if (response.ok) {
-    return { success: true, alreadyRegistered: false }
+    return { success: true, alreadyRegistered: false };
   }
 
   // Meta returns an error envelope with a code. Code 133005 + the
   // text "already registered" appears when the number is already
   // subscribed to this app — that's success from the caller's
   // perspective, surface it as such.
-  let data: { error?: { message?: string; code?: number; error_subcode?: number } } = {}
+  let data: {
+    error?: { message?: string; code?: number; error_subcode?: number };
+  } = {};
   try {
-    data = await response.json()
+    data = await response.json();
   } catch {
     /* keep empty */
   }
-  const message = data.error?.message ?? `Meta API error: ${response.status}`
+  const message = data.error?.message ?? `Meta API error: ${response.status}`;
   if (/already.*registered/i.test(message)) {
-    return { success: true, alreadyRegistered: true }
+    return { success: true, alreadyRegistered: true };
   }
-  throw new Error(message)
+  throw new Error(message);
 }
 
 export interface SubscribeWabaToAppArgs {
-  wabaId: string
-  accessToken: string
+  wabaId: string;
+  accessToken: string;
 }
 
 /**
@@ -195,28 +204,28 @@ export interface SubscribeWabaToAppArgs {
 export async function subscribeWabaToApp(
   args: SubscribeWabaToAppArgs
 ): Promise<void> {
-  const { wabaId, accessToken } = args
-  const url = `${META_API_BASE}/${wabaId}/subscribed_apps`
+  const { wabaId, accessToken } = args;
+  const url = `${META_API_BASE}/${wabaId}/subscribed_apps`;
   const response = await fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}` },
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
 }
 
 export interface GetSubscribedAppsArgs {
-  wabaId: string
-  accessToken: string
+  wabaId: string;
+  accessToken: string;
 }
 
 export interface SubscribedApp {
   whatsapp_business_api_data?: {
-    id?: string
-    name?: string
-    link?: string
-  }
+    id?: string;
+    name?: string;
+    link?: string;
+  };
 }
 
 /**
@@ -227,16 +236,16 @@ export interface SubscribedApp {
 export async function getSubscribedApps(
   args: GetSubscribedAppsArgs
 ): Promise<SubscribedApp[]> {
-  const { wabaId, accessToken } = args
-  const url = `${META_API_BASE}/${wabaId}/subscribed_apps`
+  const { wabaId, accessToken } = args;
+  const url = `${META_API_BASE}/${wabaId}/subscribed_apps`;
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const data = (await response.json()) as { data?: SubscribedApp[] }
-  return data.data ?? []
+  const data = (await response.json()) as { data?: SubscribedApp[] };
+  return data.data ?? [];
 }
 
 // ============================================================
@@ -244,13 +253,13 @@ export async function getSubscribedApps(
 // ============================================================
 
 export interface SendTextMessageArgs {
-  phoneNumberId: string
-  accessToken: string
-  to: string
-  text: string
+  phoneNumberId: string;
+  accessToken: string;
+  to: string;
+  text: string;
   /** Meta's message_id of the message being replied to. Adds a `context` field
    *  so WhatsApp renders the new message as a reply with a quote preview. */
-  contextMessageId?: string
+  contextMessageId?: string;
 }
 
 /**
@@ -260,17 +269,17 @@ export interface SendTextMessageArgs {
 export async function sendTextMessage(
   args: SendTextMessageArgs
 ): Promise<MetaSendResult> {
-  const { phoneNumberId, accessToken, to, text, contextMessageId } = args
-  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  const { phoneNumberId, accessToken, to, text, contextMessageId } = args;
+  const url = `${META_API_BASE}/${phoneNumberId}/messages`;
   const body: Record<string, unknown> = {
     messaging_product: 'whatsapp',
     recipient_type: 'individual',
     to,
     type: 'text',
     text: { body: text },
-  }
+  };
   if (contextMessageId) {
-    body.context = { message_id: contextMessageId }
+    body.context = { message_id: contextMessageId };
   }
   const response = await fetch(url, {
     method: 'POST',
@@ -279,12 +288,12 @@ export async function sendTextMessage(
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(body),
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const data = await response.json()
-  const result: MetaSendResult = { messageId: data.messages[0].id }
+  const data = await response.json();
+  const result: MetaSendResult = { messageId: data.messages[0].id };
   // Preserve Meta's normalization echo when present (reminder
   // delivery diagnostics compare it against the requested `to`).
   // Omitted entirely when absent so exact-shape assertions keep
@@ -293,28 +302,28 @@ export async function sendTextMessage(
     ? (data.contacts as Array<{ input?: unknown; wa_id?: unknown }>)
         .filter(
           (c): c is { input: string; wa_id: string } =>
-            typeof c?.input === "string" && typeof c?.wa_id === "string",
+            typeof c?.input === 'string' && typeof c?.wa_id === 'string'
         )
         .map((c) => ({ input: c.input, waId: c.wa_id }))
-    : []
-  if (contacts.length > 0) result.contacts = contacts
-  return result
+    : [];
+  if (contacts.length > 0) result.contacts = contacts;
+  return result;
 }
 
-export type MediaKind = 'image' | 'video' | 'document' | 'audio' | 'sticker'
+export type MediaKind = 'image' | 'video' | 'document' | 'audio' | 'sticker';
 
 export interface SendMediaMessageArgs {
-  phoneNumberId: string
-  accessToken: string
-  to: string
-  kind: MediaKind
+  phoneNumberId: string;
+  accessToken: string;
+  to: string;
+  kind: MediaKind;
   /** Public URL Meta fetches at send time. */
-  link: string
+  link: string;
   /** Optional caption — Meta caps at 1024 chars. Documents + images + videos accept it; audio does NOT. */
-  caption?: string
+  caption?: string;
   /** Document-only. Shown in the recipient's chat as the file name. Ignored for image/video/audio. */
-  filename?: string
-  contextMessageId?: string
+  filename?: string;
+  contextMessageId?: string;
 }
 
 /**
@@ -330,17 +339,30 @@ export interface SendMediaMessageArgs {
  * attachment.
  */
 export async function sendMediaMessage(
-  args: SendMediaMessageArgs,
+  args: SendMediaMessageArgs
 ): Promise<MetaSendResult> {
-  const { phoneNumberId, accessToken, to, kind, link, caption, filename, contextMessageId } = args
-  if (!link) throw new Error('sendMediaMessage requires a link.')
-  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  const {
+    phoneNumberId,
+    accessToken,
+    to,
+    kind,
+    link,
+    caption,
+    filename,
+    contextMessageId,
+  } = args;
+  if (!link) throw new Error('sendMediaMessage requires a link.');
+  // Phase 6A: stored old-host flow/automation/quick-reply media is fetched
+  // by Meta on the new host. Only the hostname changes.
+  const normalizedLink = normalizeSupabaseStorageUrl(link);
+  const url = `${META_API_BASE}/${phoneNumberId}/messages`;
 
   // Audio and sticker accept neither caption nor filename per Meta's spec.
   // image/video/document accept a caption; only document accepts a filename.
-  const media: Record<string, unknown> = { link }
-  if (caption && kind !== 'audio' && kind !== 'sticker') media.caption = caption
-  if (kind === 'document' && filename) media.filename = filename
+  const media: Record<string, unknown> = { link: normalizedLink };
+  if (caption && kind !== 'audio' && kind !== 'sticker')
+    media.caption = caption;
+  if (kind === 'document' && filename) media.filename = filename;
 
   const body: Record<string, unknown> = {
     messaging_product: 'whatsapp',
@@ -348,8 +370,8 @@ export async function sendMediaMessage(
     to,
     type: kind,
     [kind]: media,
-  }
-  if (contextMessageId) body.context = { message_id: contextMessageId }
+  };
+  if (contextMessageId) body.context = { message_id: contextMessageId };
 
   const response = await fetch(url, {
     method: 'POST',
@@ -358,49 +380,49 @@ export async function sendMediaMessage(
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(body),
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const data = await response.json()
-  return { messageId: data.messages[0].id }
+  const data = await response.json();
+  return { messageId: data.messages[0].id };
 }
 
-import type { MessageTemplate } from '@/types'
+import type { MessageTemplate } from '@/types';
 import {
   buildSendComponents,
   type SendTimeParams,
-} from './template-send-builder'
+} from './template-send-builder';
 
 export interface SendTemplateMessageArgs {
-  phoneNumberId: string
-  accessToken: string
-  to: string
-  templateName: string
-  language?: string
+  phoneNumberId: string;
+  accessToken: string;
+  to: string;
+  templateName: string;
+  language?: string;
   /**
    * Legacy body-only params. Kept for backward compat with callers
    * that haven't migrated to the structured `template` + `messageParams`
    * pair below. New callers should pass `template` so media headers
    * and URL buttons land on the send.
    */
-  params?: string[]
+  params?: string[];
   /**
    * The template row from message_templates. When provided, the helper
    * builds the full components array (header + body + buttons) via
    * buildSendComponents — that's the only way image/video/document
    * headers and URL-with-variable buttons actually reach the recipient.
    */
-  template?: MessageTemplate
+  template?: MessageTemplate;
   /**
    * Structured per-send values. Body variables go in `body`; header
    * text variables in `headerText`; media overrides in
    * `headerMediaUrl` / `headerMediaId`; URL/COPY_CODE button values
    * in `buttonParams` keyed by index.
    */
-  messageParams?: SendTimeParams
+  messageParams?: SendTimeParams;
   /** Meta's message_id of the message being replied to. */
-  contextMessageId?: string
+  contextMessageId?: string;
 }
 
 /**
@@ -427,13 +449,13 @@ export async function sendTemplateMessage(
     template,
     messageParams,
     contextMessageId,
-  } = args
-  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  } = args;
+  const url = `${META_API_BASE}/${phoneNumberId}/messages`;
 
   const templatePayload: Record<string, unknown> = {
     name: templateName,
     language: { code: language },
-  }
+  };
 
   if (template) {
     const components = buildSendComponents(template, {
@@ -444,9 +466,9 @@ export async function sendTemplateMessage(
       headerMediaUrl: messageParams?.headerMediaUrl,
       headerMediaId: messageParams?.headerMediaId,
       buttonParams: messageParams?.buttonParams,
-    })
+    });
     if (components.length > 0) {
-      templatePayload.components = components
+      templatePayload.components = components;
     }
   } else if (params && params.length > 0) {
     // Legacy body-only path — no template row available.
@@ -455,7 +477,7 @@ export async function sendTemplateMessage(
         type: 'body',
         parameters: params.map((p) => ({ type: 'text', text: String(p) })),
       },
-    ]
+    ];
   }
 
   const body: Record<string, unknown> = {
@@ -464,9 +486,9 @@ export async function sendTemplateMessage(
     to,
     type: 'template',
     template: templatePayload,
-  }
+  };
   if (contextMessageId) {
-    body.context = { message_id: contextMessageId }
+    body.context = { message_id: contextMessageId };
   }
 
   const response = await fetch(url, {
@@ -476,12 +498,12 @@ export async function sendTemplateMessage(
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(body),
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const data = await response.json()
-  return { messageId: data.messages[0].id }
+  const data = await response.json();
+  return { messageId: data.messages[0].id };
 }
 
 // ============================================================
@@ -503,11 +525,11 @@ export async function sendTemplateMessage(
 
 export interface UploadResumableMediaArgs {
   /** Meta App id (env META_APP_ID) — resumable upload is app-scoped. */
-  appId: string
-  accessToken: string
-  fileName: string
-  mimeType: string
-  bytes: Uint8Array
+  appId: string;
+  accessToken: string;
+  fileName: string;
+  mimeType: string;
+  bytes: Uint8Array;
 }
 
 /**
@@ -516,9 +538,9 @@ export interface UploadResumableMediaArgs {
  * template with a media header.
  */
 export async function uploadResumableMedia(
-  args: UploadResumableMediaArgs,
+  args: UploadResumableMediaArgs
 ): Promise<{ handle: string }> {
-  const { appId, accessToken, fileName, mimeType, bytes } = args
+  const { appId, accessToken, fileName, mimeType, bytes } = args;
 
   // Step 1 — open an upload session.
   const startParams = new URLSearchParams({
@@ -526,17 +548,20 @@ export async function uploadResumableMedia(
     file_length: String(bytes.byteLength),
     file_type: mimeType,
     access_token: accessToken,
-  })
+  });
   const startRes = await fetch(
     `${META_API_BASE}/${appId}/uploads?${startParams.toString()}`,
-    { method: 'POST' },
-  )
+    { method: 'POST' }
+  );
   if (!startRes.ok) {
-    await throwMetaError(startRes, `Resumable upload start failed: ${startRes.status}`)
+    await throwMetaError(
+      startRes,
+      `Resumable upload start failed: ${startRes.status}`
+    );
   }
-  const startData = (await startRes.json()) as { id?: string }
+  const startData = (await startRes.json()) as { id?: string };
   if (!startData.id) {
-    throw new Error('Resumable upload did not return a session id.')
+    throw new Error('Resumable upload did not return a session id.');
   }
 
   // Step 2 — upload the bytes. Note the `OAuth` auth scheme (not Bearer)
@@ -550,33 +575,36 @@ export async function uploadResumableMedia(
     // Uint8Array is a valid BodyInit at runtime; cast around the
     // lib.dom ArrayBufferLike-vs-ArrayBuffer generic mismatch.
     body: bytes as unknown as BodyInit,
-  })
+  });
   if (!uploadRes.ok) {
-    await throwMetaError(uploadRes, `Resumable upload failed: ${uploadRes.status}`)
+    await throwMetaError(
+      uploadRes,
+      `Resumable upload failed: ${uploadRes.status}`
+    );
   }
-  const uploadData = (await uploadRes.json()) as { h?: string }
+  const uploadData = (await uploadRes.json()) as { h?: string };
   if (!uploadData.h) {
-    throw new Error('Resumable upload did not return a file handle.')
+    throw new Error('Resumable upload did not return a file handle.');
   }
-  return { handle: uploadData.h }
+  return { handle: uploadData.h };
 }
 
 // ============================================================
 // Template submission (Business Management API)
 // ============================================================
 
-import type { MetaTemplateSubmitPayload } from './template-components'
+import type { MetaTemplateSubmitPayload } from './template-components';
 
 export interface SubmitMessageTemplateArgs {
-  wabaId: string
-  accessToken: string
-  payload: MetaTemplateSubmitPayload
+  wabaId: string;
+  accessToken: string;
+  payload: MetaTemplateSubmitPayload;
 }
 
 export interface SubmitMessageTemplateResult {
-  id: string
-  status: string
-  category?: string
+  id: string;
+  status: string;
+  category?: string;
 }
 
 /**
@@ -595,8 +623,8 @@ export interface SubmitMessageTemplateResult {
 export async function submitMessageTemplate(
   args: SubmitMessageTemplateArgs
 ): Promise<SubmitMessageTemplateResult> {
-  const { wabaId, accessToken, payload } = args
-  const url = `${META_API_BASE}/${wabaId}/message_templates`
+  const { wabaId, accessToken, payload } = args;
+  const url = `${META_API_BASE}/${wabaId}/message_templates`;
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -604,33 +632,33 @@ export async function submitMessageTemplate(
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(payload),
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const data = await response.json()
+  const data = await response.json();
   if (!data?.id) {
-    throw new Error('Meta accepted the template but returned no id.')
+    throw new Error('Meta accepted the template but returned no id.');
   }
   return {
     id: String(data.id),
     status: typeof data.status === 'string' ? data.status : 'PENDING',
     category: typeof data.category === 'string' ? data.category : undefined,
-  }
+  };
 }
 
 export interface EditMessageTemplateArgs {
   /** Meta's template id (stored locally as `meta_template_id`). */
-  metaTemplateId: string
-  accessToken: string
+  metaTemplateId: string;
+  accessToken: string;
   /** Send the full components array — Meta replaces, not patches. */
-  components: MetaTemplateSubmitPayload['components']
+  components: MetaTemplateSubmitPayload['components'];
   /** Optional — only certain category transitions are allowed by Meta. */
-  category?: MetaTemplateSubmitPayload['category']
+  category?: MetaTemplateSubmitPayload['category'];
 }
 
 export interface EditMessageTemplateResult {
-  success: boolean
+  success: boolean;
 }
 
 /**
@@ -646,9 +674,9 @@ export interface EditMessageTemplateResult {
 export async function editMessageTemplate(
   args: EditMessageTemplateArgs
 ): Promise<EditMessageTemplateResult> {
-  const { metaTemplateId, accessToken, components, category } = args
-  const body: Record<string, unknown> = { components }
-  if (category) body.category = category
+  const { metaTemplateId, accessToken, components, category } = args;
+  const body: Record<string, unknown> = { components };
+  if (category) body.category = category;
   const response = await fetch(`${META_API_BASE}/${metaTemplateId}`, {
     method: 'POST',
     headers: {
@@ -656,24 +684,24 @@ export async function editMessageTemplate(
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(body),
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const data = await response.json().catch(() => ({}))
-  return { success: data?.success !== false }
+  const data = await response.json().catch(() => ({}));
+  return { success: data?.success !== false };
 }
 
 export interface DeleteMessageTemplateArgs {
-  wabaId: string
-  accessToken: string
-  name: string
+  wabaId: string;
+  accessToken: string;
+  name: string;
   /**
    * Without `hsm_id`, Meta deletes EVERY language variant of the
    * template with this `name`. Pass the row's `meta_template_id`
    * to scope to a single variant.
    */
-  metaTemplateId?: string
+  metaTemplateId?: string;
 }
 
 /**
@@ -684,19 +712,19 @@ export interface DeleteMessageTemplateArgs {
 export async function deleteMessageTemplate(
   args: DeleteMessageTemplateArgs
 ): Promise<void> {
-  const { wabaId, accessToken, name, metaTemplateId } = args
-  const params = new URLSearchParams({ name })
-  if (metaTemplateId) params.set('hsm_id', metaTemplateId)
-  const url = `${META_API_BASE}/${wabaId}/message_templates?${params.toString()}`
+  const { wabaId, accessToken, name, metaTemplateId } = args;
+  const params = new URLSearchParams({ name });
+  if (metaTemplateId) params.set('hsm_id', metaTemplateId);
+  const url = `${META_API_BASE}/${wabaId}/message_templates?${params.toString()}`;
   const response = await fetch(url, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${accessToken}` },
-  })
+  });
   // Treat a 404 as a no-op — the template is already gone on Meta's
   // side, and we still want the local row removed.
-  if (response.status === 404) return
+  if (response.status === 404) return;
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
 }
 
@@ -705,13 +733,13 @@ export async function deleteMessageTemplate(
 // ============================================================
 
 export interface SendReactionMessageArgs {
-  phoneNumberId: string
-  accessToken: string
-  to: string
+  phoneNumberId: string;
+  accessToken: string;
+  to: string;
   /** Meta's message_id of the message being reacted to. */
-  targetMessageId: string
+  targetMessageId: string;
   /** Single emoji, or empty string to remove an existing reaction. */
-  emoji: string
+  emoji: string;
 }
 
 /**
@@ -721,8 +749,8 @@ export interface SendReactionMessageArgs {
 export async function sendReactionMessage(
   args: SendReactionMessageArgs
 ): Promise<MetaSendResult> {
-  const { phoneNumberId, accessToken, to, targetMessageId, emoji } = args
-  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  const { phoneNumberId, accessToken, to, targetMessageId, emoji } = args;
+  const url = `${META_API_BASE}/${phoneNumberId}/messages`;
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -736,12 +764,12 @@ export async function sendReactionMessage(
       type: 'reaction',
       reaction: { message_id: targetMessageId, emoji },
     }),
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const data = await response.json()
-  return { messageId: data.messages[0].id }
+  const data = await response.json();
+  return { messageId: data.messages[0].id };
 }
 
 // ============================================================
@@ -771,34 +799,34 @@ export const INTERACTIVE_LIMITS = {
   bodyMaxLength: 1024,
   footerMaxLength: 60,
   headerTextMaxLength: 60,
-} as const
+} as const;
 
 export interface InteractiveButton {
   /** Stable id sent back in the webhook when tapped (≤ 256 chars). */
-  id: string
+  id: string;
   /** Visible label (≤ 20 chars per Meta). */
-  title: string
+  title: string;
 }
 
 export interface SendInteractiveButtonsArgs {
-  phoneNumberId: string
-  accessToken: string
-  to: string
+  phoneNumberId: string;
+  accessToken: string;
+  to: string;
   /** The body text — what the customer reads above the buttons. */
-  bodyText: string
+  bodyText: string;
   /** Optional plain-text header (≤ 60 chars). */
-  headerText?: string
+  headerText?: string;
   /**
    * Optional image header (public URL Meta fetches). Takes precedence over
    * `headerText` — WhatsApp allows only one header per interactive message.
    */
-  headerImageUrl?: string
+  headerImageUrl?: string;
   /** Optional grey footer line under the buttons (≤ 60 chars). */
-  footerText?: string
+  footerText?: string;
   /** 1–3 buttons. Validated against Meta's limits before sending. */
-  buttons: InteractiveButton[]
+  buttons: InteractiveButton[];
   /** Meta's message_id of the message being replied to (quote preview). */
-  contextMessageId?: string
+  contextMessageId?: string;
 }
 
 // WhatsApp drops image headers on interactive messages when they're
@@ -811,40 +839,40 @@ export interface SendInteractiveButtonsArgs {
 // memory keyed by source URL to avoid re-uploading the same header on
 // every flow run. The cache is cleared on process restart — a miss just
 // re-uploads, which is safe.
-const headerMediaIdCache = new Map<string, { id: string; expiresAt: number }>()
-const HEADER_MEDIA_TTL_MS = 20 * 24 * 60 * 60 * 1000 // 20 days (< Meta's ~30)
+const headerMediaIdCache = new Map<string, { id: string; expiresAt: number }>();
+const HEADER_MEDIA_TTL_MS = 20 * 24 * 60 * 60 * 1000; // 20 days (< Meta's ~30)
 
 async function resolveHeaderImageMediaId(
   phoneNumberId: string,
   accessToken: string,
-  url: string,
+  url: string
 ): Promise<string | null> {
-  const cached = headerMediaIdCache.get(url)
-  if (cached && cached.expiresAt > Date.now()) return cached.id
+  const cached = headerMediaIdCache.get(url);
+  if (cached && cached.expiresAt > Date.now()) return cached.id;
   try {
-    const imgRes = await fetch(url)
-    if (!imgRes.ok) return null
-    const contentType = imgRes.headers.get('content-type') || 'image/png'
-    const bytes = await imgRes.arrayBuffer()
-    const form = new FormData()
-    form.append('messaging_product', 'whatsapp')
-    form.append('type', contentType)
-    form.append('file', new Blob([bytes], { type: contentType }), 'header')
+    const imgRes = await fetch(url);
+    if (!imgRes.ok) return null;
+    const contentType = imgRes.headers.get('content-type') || 'image/png';
+    const bytes = await imgRes.arrayBuffer();
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', contentType);
+    form.append('file', new Blob([bytes], { type: contentType }), 'header');
     const upRes = await fetch(`${META_API_BASE}/${phoneNumberId}/media`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}` },
       body: form,
-    })
-    if (!upRes.ok) return null
-    const data = (await upRes.json()) as { id?: string }
-    if (!data.id) return null
+    });
+    if (!upRes.ok) return null;
+    const data = (await upRes.json()) as { id?: string };
+    if (!data.id) return null;
     headerMediaIdCache.set(url, {
       id: data.id,
       expiresAt: Date.now() + HEADER_MEDIA_TTL_MS,
-    })
-    return data.id
+    });
+    return data.id;
   } catch {
-    return null
+    return null;
   }
 }
 
@@ -860,23 +888,31 @@ export async function sendInteractiveButtons(
   args: SendInteractiveButtonsArgs
 ): Promise<MetaSendResult> {
   const {
-    phoneNumberId, accessToken, to,
-    bodyText, headerText, headerImageUrl, footerText, buttons, contextMessageId,
-  } = args
-  validateInteractiveBody(bodyText)
-  validateInteractiveHeaderFooter(headerText, footerText)
+    phoneNumberId,
+    accessToken,
+    to,
+    bodyText,
+    headerText,
+    headerImageUrl,
+    footerText,
+    buttons,
+    contextMessageId,
+  } = args;
+  validateInteractiveBody(bodyText);
+  validateInteractiveHeaderFooter(headerText, footerText);
   if (buttons.length < 1 || buttons.length > INTERACTIVE_LIMITS.maxButtons) {
     throw new Error(
       `Interactive button message requires 1-${INTERACTIVE_LIMITS.maxButtons} buttons (got ${buttons.length}).`
-    )
+    );
   }
   for (const btn of buttons) {
-    if (!btn.id) throw new Error('Interactive button missing id.')
-    if (!btn.title) throw new Error(`Interactive button "${btn.id}" missing title.`)
+    if (!btn.id) throw new Error('Interactive button missing id.');
+    if (!btn.title)
+      throw new Error(`Interactive button "${btn.id}" missing title.`);
     if (btn.title.length > INTERACTIVE_LIMITS.buttonTitleMaxLength) {
       throw new Error(
         `Interactive button title "${btn.title}" exceeds ${INTERACTIVE_LIMITS.buttonTitleMaxLength} chars.`
-      )
+      );
     }
   }
 
@@ -889,24 +925,26 @@ export async function sendInteractiveButtons(
         reply: { id: b.id, title: b.title },
       })),
     },
-  }
+  };
   // WhatsApp allows only one header. An image header wins over text.
   // Upload the image to Meta and reference it by id — interactive image
   // headers passed by external link are silently dropped by Meta. Falls
   // back to link if the upload fails (never worse than before).
+  // Phase 6A: stored old-host flow header images resolve on the new host.
   if (headerImageUrl) {
+    const normalizedHeaderUrl = normalizeSupabaseStorageUrl(headerImageUrl);
     const mediaId = await resolveHeaderImageMediaId(
       phoneNumberId,
       accessToken,
-      headerImageUrl,
-    )
+      normalizedHeaderUrl
+    );
     interactive.header = mediaId
       ? { type: 'image', image: { id: mediaId } }
-      : { type: 'image', image: { link: headerImageUrl } }
+      : { type: 'image', image: { link: normalizedHeaderUrl } };
   } else if (headerText) {
-    interactive.header = { type: 'text', text: headerText }
+    interactive.header = { type: 'text', text: headerText };
   }
-  if (footerText) interactive.footer = { text: footerText }
+  if (footerText) interactive.footer = { text: footerText };
 
   const body: Record<string, unknown> = {
     messaging_product: 'whatsapp',
@@ -914,10 +952,10 @@ export async function sendInteractiveButtons(
     to,
     type: 'interactive',
     interactive,
-  }
-  if (contextMessageId) body.context = { message_id: contextMessageId }
+  };
+  if (contextMessageId) body.context = { message_id: contextMessageId };
 
-  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  const url = `${META_API_BASE}/${phoneNumberId}/messages`;
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -925,29 +963,29 @@ export async function sendInteractiveButtons(
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(body),
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const data = await response.json()
-  return { messageId: data.messages[0].id }
+  const data = await response.json();
+  return { messageId: data.messages[0].id };
 }
 
 export interface SendCtaUrlArgs {
-  phoneNumberId: string
-  accessToken: string
-  to: string
+  phoneNumberId: string;
+  accessToken: string;
+  to: string;
   /** Body text shown above the button. */
-  bodyText: string
+  bodyText: string;
   /** Visible button label (≤ 20 chars). */
-  buttonText: string
+  buttonText: string;
   /** The https URL the button opens. */
-  buttonUrl: string
+  buttonUrl: string;
   /** Optional image header (uploaded to Meta, referenced by id). */
-  headerImageUrl?: string
+  headerImageUrl?: string;
   /** Optional grey footer line (≤ 60 chars). */
-  footerText?: string
-  contextMessageId?: string
+  footerText?: string;
+  contextMessageId?: string;
 }
 
 /**
@@ -956,20 +994,29 @@ export interface SendCtaUrlArgs {
  * NOT produce a webhook reply — it just opens the link — so the flow
  * engine treats this as a fire-and-advance node.
  */
-export async function sendCtaUrl(args: SendCtaUrlArgs): Promise<MetaSendResult> {
+export async function sendCtaUrl(
+  args: SendCtaUrlArgs
+): Promise<MetaSendResult> {
   const {
-    phoneNumberId, accessToken, to,
-    bodyText, buttonText, buttonUrl, headerImageUrl, footerText, contextMessageId,
-  } = args
-  validateInteractiveBody(bodyText)
-  if (!buttonText?.trim()) throw new Error('CTA button needs display text.')
+    phoneNumberId,
+    accessToken,
+    to,
+    bodyText,
+    buttonText,
+    buttonUrl,
+    headerImageUrl,
+    footerText,
+    contextMessageId,
+  } = args;
+  validateInteractiveBody(bodyText);
+  if (!buttonText?.trim()) throw new Error('CTA button needs display text.');
   if (buttonText.length > INTERACTIVE_LIMITS.buttonTitleMaxLength) {
     throw new Error(
       `CTA button text "${buttonText}" exceeds ${INTERACTIVE_LIMITS.buttonTitleMaxLength} chars.`
-    )
+    );
   }
   if (!/^https?:\/\/\S+$/i.test(buttonUrl?.trim() ?? '')) {
-    throw new Error('CTA button needs a valid http(s) URL.')
+    throw new Error('CTA button needs a valid http(s) URL.');
   }
 
   const interactive: Record<string, unknown> = {
@@ -979,14 +1026,18 @@ export async function sendCtaUrl(args: SendCtaUrlArgs): Promise<MetaSendResult> 
       name: 'cta_url',
       parameters: { display_text: buttonText, url: buttonUrl },
     },
-  }
+  };
   // cta_url REQUIRES the header image as a LINK — Meta rejects a media id
   // here with "(#131008) header image must contain link". This is the
   // opposite of reply-button messages, which need an uploaded media id.
+  // Phase 6A: stored old-host flow header images are sent on the new host.
   if (headerImageUrl) {
-    interactive.header = { type: 'image', image: { link: headerImageUrl } }
+    interactive.header = {
+      type: 'image',
+      image: { link: normalizeSupabaseStorageUrl(headerImageUrl) },
+    };
   }
-  if (footerText) interactive.footer = { text: footerText }
+  if (footerText) interactive.footer = { text: footerText };
 
   const body: Record<string, unknown> = {
     messaging_product: 'whatsapp',
@@ -994,10 +1045,10 @@ export async function sendCtaUrl(args: SendCtaUrlArgs): Promise<MetaSendResult> 
     to,
     type: 'interactive',
     interactive,
-  }
-  if (contextMessageId) body.context = { message_id: contextMessageId }
+  };
+  if (contextMessageId) body.context = { message_id: contextMessageId };
 
-  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  const url = `${META_API_BASE}/${phoneNumberId}/messages`;
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -1005,44 +1056,44 @@ export async function sendCtaUrl(args: SendCtaUrlArgs): Promise<MetaSendResult> 
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(body),
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const data = await response.json()
-  return { messageId: data.messages[0].id }
+  const data = await response.json();
+  return { messageId: data.messages[0].id };
 }
 
 export interface InteractiveListRow {
   /** Stable id sent back in the webhook when tapped (≤ 200 chars). */
-  id: string
+  id: string;
   /** Visible row title (≤ 24 chars per Meta). */
-  title: string
+  title: string;
   /** Optional secondary line shown under the title (≤ 72 chars). */
-  description?: string
+  description?: string;
 }
 
 export interface InteractiveListSection {
   /** Optional section header shown above its rows. */
-  title?: string
-  rows: InteractiveListRow[]
+  title?: string;
+  rows: InteractiveListRow[];
 }
 
 export interface SendInteractiveListArgs {
-  phoneNumberId: string
-  accessToken: string
-  to: string
-  bodyText: string
+  phoneNumberId: string;
+  accessToken: string;
+  to: string;
+  bodyText: string;
   /** Label of the tap-to-expand button on the message bubble. */
-  buttonLabel: string
-  headerText?: string
-  footerText?: string
+  buttonLabel: string;
+  headerText?: string;
+  footerText?: string;
   /**
    * 1–10 rows TOTAL across all sections. Meta caps the *total*, not
    * per-section. Validation enforces this before send.
    */
-  sections: InteractiveListSection[]
-  contextMessageId?: string
+  sections: InteractiveListSection[];
+  contextMessageId?: string;
 }
 
 /**
@@ -1055,41 +1106,52 @@ export async function sendInteractiveList(
   args: SendInteractiveListArgs
 ): Promise<MetaSendResult> {
   const {
-    phoneNumberId, accessToken, to,
-    bodyText, buttonLabel, headerText, footerText, sections, contextMessageId,
-  } = args
-  validateInteractiveBody(bodyText)
-  validateInteractiveHeaderFooter(headerText, footerText)
-  if (!buttonLabel) throw new Error('Interactive list requires a buttonLabel.')
+    phoneNumberId,
+    accessToken,
+    to,
+    bodyText,
+    buttonLabel,
+    headerText,
+    footerText,
+    sections,
+    contextMessageId,
+  } = args;
+  validateInteractiveBody(bodyText);
+  validateInteractiveHeaderFooter(headerText, footerText);
+  if (!buttonLabel) throw new Error('Interactive list requires a buttonLabel.');
   if (buttonLabel.length > INTERACTIVE_LIMITS.buttonTitleMaxLength) {
     throw new Error(
       `Interactive list buttonLabel "${buttonLabel}" exceeds ${INTERACTIVE_LIMITS.buttonTitleMaxLength} chars.`
-    )
+    );
   }
-  if (sections.length < 1 || sections.length > INTERACTIVE_LIMITS.maxListSections) {
+  if (
+    sections.length < 1 ||
+    sections.length > INTERACTIVE_LIMITS.maxListSections
+  ) {
     throw new Error(
       `Interactive list requires 1-${INTERACTIVE_LIMITS.maxListSections} sections (got ${sections.length}).`
-    )
+    );
   }
-  const totalRows = sections.reduce((sum, s) => sum + s.rows.length, 0)
+  const totalRows = sections.reduce((sum, s) => sum + s.rows.length, 0);
   if (totalRows < 1 || totalRows > INTERACTIVE_LIMITS.maxListRowsTotal) {
     throw new Error(
       `Interactive list requires 1-${INTERACTIVE_LIMITS.maxListRowsTotal} rows total across all sections (got ${totalRows}).`
-    )
+    );
   }
-  const seenIds = new Set<string>()
+  const seenIds = new Set<string>();
   for (const section of sections) {
     for (const row of section.rows) {
-      if (!row.id) throw new Error('Interactive list row missing id.')
+      if (!row.id) throw new Error('Interactive list row missing id.');
       if (seenIds.has(row.id)) {
-        throw new Error(`Interactive list has duplicate row id "${row.id}".`)
+        throw new Error(`Interactive list has duplicate row id "${row.id}".`);
       }
-      seenIds.add(row.id)
-      if (!row.title) throw new Error(`Interactive list row "${row.id}" missing title.`)
+      seenIds.add(row.id);
+      if (!row.title)
+        throw new Error(`Interactive list row "${row.id}" missing title.`);
       if (row.title.length > INTERACTIVE_LIMITS.listRowTitleMaxLength) {
         throw new Error(
           `Interactive list row title "${row.title}" exceeds ${INTERACTIVE_LIMITS.listRowTitleMaxLength} chars.`
-        )
+        );
       }
       if (
         row.description &&
@@ -1097,7 +1159,7 @@ export async function sendInteractiveList(
       ) {
         throw new Error(
           `Interactive list row description for "${row.id}" exceeds ${INTERACTIVE_LIMITS.listRowDescriptionMaxLength} chars.`
-        )
+        );
       }
     }
   }
@@ -1116,9 +1178,9 @@ export async function sendInteractiveList(
         })),
       })),
     },
-  }
-  if (headerText) interactive.header = { type: 'text', text: headerText }
-  if (footerText) interactive.footer = { text: footerText }
+  };
+  if (headerText) interactive.header = { type: 'text', text: headerText };
+  if (footerText) interactive.footer = { text: footerText };
 
   const body: Record<string, unknown> = {
     messaging_product: 'whatsapp',
@@ -1126,10 +1188,10 @@ export async function sendInteractiveList(
     to,
     type: 'interactive',
     interactive,
-  }
-  if (contextMessageId) body.context = { message_id: contextMessageId }
+  };
+  if (contextMessageId) body.context = { message_id: contextMessageId };
 
-  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  const url = `${META_API_BASE}/${phoneNumberId}/messages`;
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -1137,36 +1199,39 @@ export async function sendInteractiveList(
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(body),
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const data = await response.json()
-  return { messageId: data.messages[0].id }
+  const data = await response.json();
+  return { messageId: data.messages[0].id };
 }
 
 function validateInteractiveBody(bodyText: string): void {
-  if (!bodyText) throw new Error('Interactive message requires bodyText.')
+  if (!bodyText) throw new Error('Interactive message requires bodyText.');
   if (bodyText.length > INTERACTIVE_LIMITS.bodyMaxLength) {
     throw new Error(
       `Interactive bodyText exceeds ${INTERACTIVE_LIMITS.bodyMaxLength} chars.`
-    )
+    );
   }
 }
 
 function validateInteractiveHeaderFooter(
   headerText: string | undefined,
-  footerText: string | undefined,
+  footerText: string | undefined
 ): void {
-  if (headerText && headerText.length > INTERACTIVE_LIMITS.headerTextMaxLength) {
+  if (
+    headerText &&
+    headerText.length > INTERACTIVE_LIMITS.headerTextMaxLength
+  ) {
     throw new Error(
       `Interactive headerText exceeds ${INTERACTIVE_LIMITS.headerTextMaxLength} chars.`
-    )
+    );
   }
   if (footerText && footerText.length > INTERACTIVE_LIMITS.footerMaxLength) {
     throw new Error(
       `Interactive footerText exceeds ${INTERACTIVE_LIMITS.footerMaxLength} chars.`
-    )
+    );
   }
 }
 
@@ -1175,8 +1240,8 @@ function validateInteractiveHeaderFooter(
 // ============================================================
 
 export interface GetMediaUrlArgs {
-  mediaId: string
-  accessToken: string
+  mediaId: string;
+  accessToken: string;
 }
 
 /**
@@ -1186,21 +1251,24 @@ export interface GetMediaUrlArgs {
 export async function getMediaUrl(
   args: GetMediaUrlArgs
 ): Promise<{ url: string; mimeType: string }> {
-  const { mediaId, accessToken } = args
+  const { mediaId, accessToken } = args;
   const response = await fetch(`${META_API_BASE}/${mediaId}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Media fetch failed: ${response.status}`)
+    await throwMetaError(response, `Media fetch failed: ${response.status}`);
   }
-  const data = await response.json()
-  if (!data.url) throw new Error('Media URL not found in Meta response')
-  return { url: data.url, mimeType: data.mime_type || 'application/octet-stream' }
+  const data = await response.json();
+  if (!data.url) throw new Error('Media URL not found in Meta response');
+  return {
+    url: data.url,
+    mimeType: data.mime_type || 'application/octet-stream',
+  };
 }
 
 export interface DownloadMediaArgs {
-  downloadUrl: string
-  accessToken: string
+  downloadUrl: string;
+  accessToken: string;
 }
 
 /**
@@ -1211,17 +1279,17 @@ export interface DownloadMediaArgs {
 export async function downloadMedia(
   args: DownloadMediaArgs
 ): Promise<{ buffer: Buffer; contentType: string }> {
-  const { downloadUrl, accessToken } = args
+  const { downloadUrl, accessToken } = args;
   const response = await fetch(downloadUrl, {
     headers: { Authorization: `Bearer ${accessToken}` },
-  })
+  });
   if (!response.ok) {
-    throw new Error(`Media download failed: ${response.status}`)
+    throw new Error(`Media download failed: ${response.status}`);
   }
   const contentType =
-    response.headers.get('content-type') || 'application/octet-stream'
-  const buffer = Buffer.from(await response.arrayBuffer())
-  return { buffer, contentType }
+    response.headers.get('content-type') || 'application/octet-stream';
+  const buffer = Buffer.from(await response.arrayBuffer());
+  return { buffer, contentType };
 }
 
 export interface DownloadMediaStreamArgs extends DownloadMediaArgs {
@@ -1230,7 +1298,7 @@ export interface DownloadMediaStreamArgs extends DownloadMediaArgs {
    * `bytes=0-1048575`). Enables video/audio seeking and progressive
    * PDF rendering without downloading the whole file.
    */
-  range?: string | null
+  range?: string | null;
 }
 
 /**
@@ -1243,16 +1311,16 @@ export interface DownloadMediaStreamArgs extends DownloadMediaArgs {
 export async function downloadMediaStream(
   args: DownloadMediaStreamArgs
 ): Promise<Response> {
-  const { downloadUrl, accessToken, range } = args
+  const { downloadUrl, accessToken, range } = args;
   const headers: Record<string, string> = {
     Authorization: `Bearer ${accessToken}`,
-  }
-  if (range) headers['Range'] = range
-  const response = await fetch(downloadUrl, { headers })
+  };
+  if (range) headers['Range'] = range;
+  const response = await fetch(downloadUrl, { headers });
   if (!response.ok && response.status !== 206) {
-    throw new Error(`Media download failed: ${response.status}`)
+    throw new Error(`Media download failed: ${response.status}`);
   }
-  return response
+  return response;
 }
 
 // ============================================================
@@ -1278,16 +1346,16 @@ export async function downloadMediaStream(
 //     name read-only with a Manager link. No fake approval states.
 
 export interface BusinessProfile {
-  about: string | null
-  address: string | null
-  description: string | null
-  email: string | null
+  about: string | null;
+  address: string | null;
+  description: string | null;
+  email: string | null;
   /** Read-only render URL for the current photo (may be null). */
-  profile_picture_url: string | null
+  profile_picture_url: string | null;
   /** Industry vertical code, e.g. "PROF_SERVICES". May be null. */
-  vertical: string | null
+  vertical: string | null;
   /** Up to 2 website URLs. */
-  websites: string[]
+  websites: string[];
 }
 
 /**
@@ -1316,7 +1384,7 @@ export const BUSINESS_VERTICALS: { code: string; label: string }[] = [
   { code: 'NOT_A_BIZ', label: 'Not a business' },
   { code: 'OTHER', label: 'Other' },
   { code: 'UNDEFINED', label: 'Unspecified' },
-]
+];
 
 export const BUSINESS_PROFILE_LIMITS = {
   about: 512,
@@ -1325,21 +1393,24 @@ export const BUSINESS_PROFILE_LIMITS = {
   email: 255,
   websitesMax: 2,
   photoMaxBytes: 5 * 1024 * 1024,
-} as const
+} as const;
 
-export const BUSINESS_PROFILE_PHOTO_MIMES = ['image/jpeg', 'image/png'] as const
+export const BUSINESS_PROFILE_PHOTO_MIMES = [
+  'image/jpeg',
+  'image/png',
+] as const;
 
 const BUSINESS_PROFILE_FIELDS =
-  'about,address,description,email,profile_picture_url,vertical,websites'
+  'about,address,description,email,profile_picture_url,vertical,websites';
 
 interface RawBusinessProfile {
-  about?: string | null
-  address?: string | null
-  description?: string | null
-  email?: string | null
-  profile_picture_url?: string | null
-  vertical?: string | null
-  websites?: string[] | null
+  about?: string | null;
+  address?: string | null;
+  description?: string | null;
+  email?: string | null;
+  profile_picture_url?: string | null;
+  vertical?: string | null;
+  websites?: string[] | null;
 }
 
 function normalizeBusinessProfile(raw: RawBusinessProfile): BusinessProfile {
@@ -1353,25 +1424,25 @@ function normalizeBusinessProfile(raw: RawBusinessProfile): BusinessProfile {
     websites: Array.isArray(raw.websites)
       ? raw.websites.filter((w): w is string => typeof w === 'string')
       : [],
-  }
+  };
 }
 
 export interface GetBusinessProfileArgs {
-  phoneNumberId: string
-  accessToken: string
+  phoneNumberId: string;
+  accessToken: string;
 }
 
 /** Read the current business profile from Meta. */
 export async function getBusinessProfile(
   args: GetBusinessProfileArgs
 ): Promise<BusinessProfile> {
-  const { phoneNumberId, accessToken } = args
-  const url = `${META_API_BASE}/${phoneNumberId}/whatsapp_business_profile?fields=${BUSINESS_PROFILE_FIELDS}`
+  const { phoneNumberId, accessToken } = args;
+  const url = `${META_API_BASE}/${phoneNumberId}/whatsapp_business_profile?fields=${BUSINESS_PROFILE_FIELDS}`;
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
-  })
+  });
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
   // Meta wraps the profile as { data: [profile] }; unwrap
   // defensively so a bare profile object keeps working too.
@@ -1380,27 +1451,27 @@ export async function getBusinessProfile(
   };
   const listed = Array.isArray(json.data) ? json.data[0] : undefined;
   const root: RawBusinessProfile =
-    listed && typeof listed === "object"
+    listed && typeof listed === 'object'
       ? (listed as RawBusinessProfile)
       : json;
-  return normalizeBusinessProfile(root)
+  return normalizeBusinessProfile(root);
 }
 
 export interface BusinessProfileUpdate {
-  about?: string | null
-  address?: string | null
-  description?: string | null
-  email?: string | null
+  about?: string | null;
+  address?: string | null;
+  description?: string | null;
+  email?: string | null;
   /** Handle from uploadProfilePhoto (NOT a URL). */
-  profile_picture_handle?: string
-  vertical?: string | null
-  websites?: string[]
+  profile_picture_handle?: string;
+  vertical?: string | null;
+  websites?: string[];
 }
 
 export interface UpdateBusinessProfileArgs {
-  phoneNumberId: string
-  accessToken: string
-  fields: BusinessProfileUpdate
+  phoneNumberId: string;
+  accessToken: string;
+  fields: BusinessProfileUpdate;
 }
 
 /**
@@ -1411,7 +1482,7 @@ export interface UpdateBusinessProfileArgs {
 export async function updateBusinessProfile(
   args: UpdateBusinessProfileArgs
 ): Promise<void> {
-  const { phoneNumberId, accessToken, fields } = args
+  const { phoneNumberId, accessToken, fields } = args;
   const response = await fetch(
     `${META_API_BASE}/${phoneNumberId}/whatsapp_business_profile`,
     {
@@ -1421,20 +1492,20 @@ export async function updateBusinessProfile(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ messaging_product: 'whatsapp', ...fields }),
-    },
-  )
+    }
+  );
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
 }
 
 export interface UploadProfilePhotoArgs {
   /** Meta App id (per-account meta_app_id, else env META_APP_ID) — resumable upload is app-scoped. */
-  appId: string
-  accessToken: string
-  fileName: string
-  mimeType: string
-  bytes: Uint8Array
+  appId: string;
+  accessToken: string;
+  fileName: string;
+  mimeType: string;
+  bytes: Uint8Array;
 }
 
 /**
@@ -1451,8 +1522,14 @@ export interface UploadProfilePhotoArgs {
 export async function uploadProfilePhoto(
   args: UploadProfilePhotoArgs
 ): Promise<{ handle: string }> {
-  const { appId, accessToken, fileName, mimeType, bytes } = args
-  return uploadResumableMedia({ appId, accessToken, fileName, mimeType, bytes })
+  const { appId, accessToken, fileName, mimeType, bytes } = args;
+  return uploadResumableMedia({
+    appId,
+    accessToken,
+    fileName,
+    mimeType,
+    bytes,
+  });
 }
 
 // ============================================================
@@ -1467,19 +1544,21 @@ export async function uploadProfilePhoto(
  * QR image formats Meta can render for a message QR code.
  * SVG is the default (crisp at any print size).
  */
-export const QR_IMAGE_FORMATS = ['SVG', 'PNG'] as const
+export const QR_IMAGE_FORMATS = ['SVG', 'PNG'] as const;
 
-export type QrImageFormat = (typeof QR_IMAGE_FORMATS)[number]
+export type QrImageFormat = (typeof QR_IMAGE_FORMATS)[number];
 
 export function isQrImageFormat(value: unknown): value is QrImageFormat {
   return (
     typeof value === 'string' &&
     (QR_IMAGE_FORMATS as readonly string[]).includes(value.toUpperCase())
-  )
+  );
 }
 
 export function normalizeQrImageFormat(value: unknown): QrImageFormat {
-  return isQrImageFormat(value) ? value.toUpperCase() as QrImageFormat : 'SVG'
+  return isQrImageFormat(value)
+    ? (value.toUpperCase() as QrImageFormat)
+    : 'SVG';
 }
 
 /**
@@ -1489,38 +1568,38 @@ export function normalizeQrImageFormat(value: unknown): QrImageFormat {
  * mirrors WhatsApp's text-message limit — Meta may accept less, and
  * its response decides.
  */
-export const QR_PREFILLED_MESSAGE_MAX_LENGTH = 4096
+export const QR_PREFILLED_MESSAGE_MAX_LENGTH = 4096;
 
 export function validateQrPrefilledMessage(message: unknown): string {
   if (typeof message !== 'string' || !message.trim()) {
-    throw new Error('Prefilled message is required.')
+    throw new Error('Prefilled message is required.');
   }
-  const trimmed = message.trim()
+  const trimmed = message.trim();
   if (trimmed.length > QR_PREFILLED_MESSAGE_MAX_LENGTH) {
     throw new Error(
-      `Prefilled message must be ${QR_PREFILLED_MESSAGE_MAX_LENGTH} characters or fewer.`,
-    )
+      `Prefilled message must be ${QR_PREFILLED_MESSAGE_MAX_LENGTH} characters or fewer.`
+    );
   }
-  return trimmed
+  return trimmed;
 }
 
 /** One Meta message QR code, normalized from the message_qrdls shape. */
 export interface MetaQrCode {
-  code: string
-  prefilled_message: string | null
-  deep_link_url: string | null
-  qr_image_url: string | null
+  code: string;
+  prefilled_message: string | null;
+  deep_link_url: string | null;
+  qr_image_url: string | null;
 }
 
 interface RawMetaQrCode {
-  code?: unknown
-  prefilled_message?: unknown
-  deep_link_url?: unknown
-  qr_image_url?: unknown
+  code?: unknown;
+  prefilled_message?: unknown;
+  deep_link_url?: unknown;
+  qr_image_url?: unknown;
 }
 
 function normalizeMetaQrCode(raw: RawMetaQrCode): MetaQrCode | null {
-  if (!raw || typeof raw.code !== 'string' || !raw.code) return null
+  if (!raw || typeof raw.code !== 'string' || !raw.code) return null;
   return {
     code: raw.code,
     prefilled_message:
@@ -1529,42 +1608,42 @@ function normalizeMetaQrCode(raw: RawMetaQrCode): MetaQrCode | null {
       typeof raw.deep_link_url === 'string' ? raw.deep_link_url : null,
     qr_image_url:
       typeof raw.qr_image_url === 'string' ? raw.qr_image_url : null,
-  }
+  };
 }
 
 export interface ListMetaQrCodesArgs {
-  phoneNumberId: string
-  accessToken: string
+  phoneNumberId: string;
+  accessToken: string;
 }
 
 /** List the QR codes Meta holds for this phone number. */
 export async function listMetaQrCodes(
   args: ListMetaQrCodesArgs
 ): Promise<MetaQrCode[]> {
-  const { phoneNumberId, accessToken } = args
+  const { phoneNumberId, accessToken } = args;
   const response = await fetch(
     `${META_API_BASE}/${phoneNumberId}/message_qrdls`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
-  )
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const json = (await response.json()) as { data?: unknown }
-  const items = Array.isArray(json.data) ? json.data : []
+  const json = (await response.json()) as { data?: unknown };
+  const items = Array.isArray(json.data) ? json.data : [];
   return items
     .map((item) =>
       normalizeMetaQrCode(
-        item && typeof item === 'object' ? (item as RawMetaQrCode) : {},
-      ),
+        item && typeof item === 'object' ? (item as RawMetaQrCode) : {}
+      )
     )
-    .filter((qr): qr is MetaQrCode => qr !== null)
+    .filter((qr): qr is MetaQrCode => qr !== null);
 }
 
 export interface CreateMetaQrCodeArgs {
-  phoneNumberId: string
-  accessToken: string
-  prefilledMessage: string
-  imageFormat?: QrImageFormat
+  phoneNumberId: string;
+  accessToken: string;
+  prefilledMessage: string;
+  imageFormat?: QrImageFormat;
 }
 
 /**
@@ -1575,8 +1654,8 @@ export interface CreateMetaQrCodeArgs {
 export async function createMetaQrCode(
   args: CreateMetaQrCodeArgs
 ): Promise<MetaQrCode> {
-  const { phoneNumberId, accessToken, imageFormat } = args
-  const prefilled_message = validateQrPrefilledMessage(args.prefilledMessage)
+  const { phoneNumberId, accessToken, imageFormat } = args;
+  const prefilled_message = validateQrPrefilledMessage(args.prefilledMessage);
   const response = await fetch(
     `${META_API_BASE}/${phoneNumberId}/message_qrdls`,
     {
@@ -1590,24 +1669,22 @@ export async function createMetaQrCode(
         prefilled_message,
         generate_qr_image: imageFormat ?? 'SVG',
       }),
-    },
-  )
+    }
+  );
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const qr = normalizeMetaQrCode(
-    (await response.json()) as RawMetaQrCode,
-  )
-  if (!qr) throw new Error('Meta did not return a QR code')
-  return qr
+  const qr = normalizeMetaQrCode((await response.json()) as RawMetaQrCode);
+  if (!qr) throw new Error('Meta did not return a QR code');
+  return qr;
 }
 
 export interface UpdateMetaQrCodeArgs {
-  phoneNumberId: string
-  accessToken: string
-  code: string
-  prefilledMessage: string
-  imageFormat?: QrImageFormat
+  phoneNumberId: string;
+  accessToken: string;
+  code: string;
+  prefilledMessage: string;
+  imageFormat?: QrImageFormat;
 }
 
 /**
@@ -1619,9 +1696,9 @@ export interface UpdateMetaQrCodeArgs {
 export async function updateMetaQrCode(
   args: UpdateMetaQrCodeArgs
 ): Promise<MetaQrCode> {
-  const { phoneNumberId, accessToken, code, imageFormat } = args
-  if (!code) throw new Error('Meta QR code is required.')
-  const prefilled_message = validateQrPrefilledMessage(args.prefilledMessage)
+  const { phoneNumberId, accessToken, code, imageFormat } = args;
+  if (!code) throw new Error('Meta QR code is required.');
+  const prefilled_message = validateQrPrefilledMessage(args.prefilledMessage);
   const response = await fetch(
     `${META_API_BASE}/${phoneNumberId}/message_qrdls`,
     {
@@ -1636,39 +1713,37 @@ export async function updateMetaQrCode(
         prefilled_message,
         ...(imageFormat ? { generate_qr_image: imageFormat } : {}),
       }),
-    },
-  )
+    }
+  );
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
-  const qr = normalizeMetaQrCode(
-    (await response.json()) as RawMetaQrCode,
-  )
-  if (!qr) throw new Error('Meta did not return a QR code')
-  return qr
+  const qr = normalizeMetaQrCode((await response.json()) as RawMetaQrCode);
+  if (!qr) throw new Error('Meta did not return a QR code');
+  return qr;
 }
 
 export interface DeleteMetaQrCodeArgs {
-  phoneNumberId: string
-  accessToken: string
-  code: string
+  phoneNumberId: string;
+  accessToken: string;
+  code: string;
 }
 
 /** Delete a Meta QR code from the phone number. */
 export async function deleteMetaQrCode(
   args: DeleteMetaQrCodeArgs
 ): Promise<void> {
-  const { phoneNumberId, accessToken, code } = args
-  if (!code) throw new Error('Meta QR code is required.')
+  const { phoneNumberId, accessToken, code } = args;
+  if (!code) throw new Error('Meta QR code is required.');
   const response = await fetch(
     `${META_API_BASE}/${phoneNumberId}/message_qrdls/${encodeURIComponent(code)}`,
     {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${accessToken}` },
-    },
-  )
+    }
+  );
   if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+    await throwMetaError(response, `Meta API error: ${response.status}`);
   }
 }
 
@@ -1678,12 +1753,12 @@ export async function deleteMetaQrCode(
  * this to reconcile local metadata instead of crashing.
  */
 export function isMetaQrNotFoundError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message.toLowerCase() : ''
+  const message = error instanceof Error ? error.message.toLowerCase() : '';
   return (
     message.includes('does not exist') ||
     message.includes('not found') ||
     message.includes('invalid qr') ||
     message.includes('(code 100') ||
     message.includes('(code 33')
-  )
+  );
 }

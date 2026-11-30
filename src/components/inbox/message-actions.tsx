@@ -1,19 +1,20 @@
-"use client";
+'use client';
 
-import { useState, type ReactNode } from "react";
-import { CornerUpLeft, Copy, SmilePlus } from "lucide-react";
-import { toast } from "sonner";
-import { cn } from "@/lib/utils";
+import { useState, type ReactNode } from 'react';
+import { CornerUpLeft, Copy, SmilePlus } from 'lucide-react';
+import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from "@/components/ui/popover";
-import type { Message } from "@/types";
+} from '@/components/ui/popover';
+import type { Message } from '@/types';
+import { normalizeSupabaseStorageUrl } from '@/lib/supabase/storage-host';
 
 // WhatsApp's own quick-reaction bar starts with these six. Picking the same
 // set keeps the affordance familiar without pulling in a 300KB emoji library.
-const QUICK_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 interface MessageActionsProps {
   message: Message;
@@ -40,7 +41,7 @@ export function MessageActions({
   const [pickerOpen, setPickerOpen] = useState(false);
 
   const isAgent =
-    message.sender_type === "agent" || message.sender_type === "bot";
+    message.sender_type === 'agent' || message.sender_type === 'bot';
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -63,63 +64,66 @@ export function MessageActions({
   // };
 
   // AFTER
-const handleCopy = async () => {
-  // Image messages: fetch the image and copy the actual pixel data
-  if (message.content_type === "image" && message.media_url) {
+  const handleCopy = async () => {
+    // Image messages: fetch the image and copy the actual pixel data
+    // Phase 6A: stored old-host URLs are fetched on the new host.
+    if (message.content_type === 'image' && message.media_url) {
+      try {
+        const response = await fetch(
+          normalizeSupabaseStorageUrl(message.media_url)
+        );
+        const blob = await response.blob();
+
+        // Chrome/Edge clipboard only reliably accepts image/png —
+        // convert on the fly if the source is a jpeg/webp etc.
+        const pngBlob =
+          blob.type === 'image/png' ? blob : await convertToPng(blob);
+
+        await navigator.clipboard.write([
+          new ClipboardItem({ 'image/png': pngBlob }),
+        ]);
+        toast.success('Image copied');
+      } catch {
+        toast.error('Copy failed');
+      }
+      setTouchOpen(false);
+      return;
+    }
+
+    // Text messages (unchanged)
+    const text = message.content_text ?? '';
+    if (!text) {
+      toast.error('Nothing to copy');
+      return;
+    }
     try {
-      const response = await fetch(message.media_url);
-      const blob = await response.blob();
-
-      // Chrome/Edge clipboard only reliably accepts image/png —
-      // convert on the fly if the source is a jpeg/webp etc.
-      const pngBlob =
-        blob.type === "image/png" ? blob : await convertToPng(blob);
-
-      await navigator.clipboard.write([
-        new ClipboardItem({ "image/png": pngBlob }),
-      ]);
-      toast.success("Image copied");
+      await navigator.clipboard.writeText(text);
+      toast.success('Copied');
     } catch {
-      toast.error("Copy failed");
+      toast.error('Copy failed');
     }
     setTouchOpen(false);
-    return;
-  }
+  };
 
-  // Text messages (unchanged)
-  const text = message.content_text ?? "";
-  if (!text) {
-    toast.error("Nothing to copy");
-    return;
+  function convertToPng(blob: Blob): Promise<Blob> {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return reject(new Error('Canvas context unavailable'));
+        ctx.drawImage(img, 0, 0);
+        canvas.toBlob((pngBlob) => {
+          if (pngBlob) resolve(pngBlob);
+          else reject(new Error('PNG conversion failed'));
+        }, 'image/png');
+      };
+      img.onerror = reject;
+      img.src = URL.createObjectURL(blob);
+    });
   }
-  try {
-    await navigator.clipboard.writeText(text);
-    toast.success("Copied");
-  } catch {
-    toast.error("Copy failed");
-  }
-  setTouchOpen(false);
-};
-
-function convertToPng(blob: Blob): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
-      const canvas = document.createElement("canvas");
-      canvas.width = img.width;
-      canvas.height = img.height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return reject(new Error("Canvas context unavailable"));
-      ctx.drawImage(img, 0, 0);
-      canvas.toBlob((pngBlob) => {
-        if (pngBlob) resolve(pngBlob);
-        else reject(new Error("PNG conversion failed"));
-      }, "image/png");
-    };
-    img.onerror = reject;
-    img.src = URL.createObjectURL(blob);
-  });
-}
   const handlePickEmoji = (emoji: string) => {
     onReact(emoji);
     setPickerOpen(false);
@@ -136,10 +140,7 @@ function convertToPng(blob: Blob): Promise<Blob> {
   // in the row no longer reveals the toolbar.
   return (
     <div
-      className={cn(
-        "flex w-full",
-        isAgent ? "justify-end" : "justify-start",
-      )}
+      className={cn('flex w-full', isAgent ? 'justify-end' : 'justify-start')}
       onContextMenu={handleContextMenu}
       onBlur={() => setTouchOpen(false)}
     >
@@ -148,58 +149,58 @@ function convertToPng(blob: Blob): Promise<Blob> {
        *  an unbroken URL) push past the cap and shove the row past
        *  100%, which used to bleed across into the contact-sidebar
        *  area. See issue #165. */}
-      <div className="group/actions relative min-w-0 max-w-[75%]">
+      <div className="group/actions relative max-w-[75%] min-w-0">
         {children}
-      <div
-        data-touch-open={touchOpen || pickerOpen ? "true" : undefined}
-        className={cn(
-          "absolute -top-3 z-10 flex h-7 items-center gap-0.5 rounded-full border border-border bg-popover/95 px-1 shadow-md backdrop-blur-sm transition-opacity",
-          "opacity-0 group-hover/actions:opacity-100 group-focus-within/actions:opacity-100",
-          "data-[touch-open=true]:opacity-100",
-          isAgent ? "right-3" : "left-3",
-        )}
-      >
-        <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-          <PopoverTrigger
-            className="flex h-5 w-5 items-center justify-center rounded-full text-popover-foreground hover:bg-muted hover:text-foreground"
-            aria-label="React"
-          >
-            <SmilePlus className="h-3.5 w-3.5" />
-          </PopoverTrigger>
-          <PopoverContent
-            className="flex w-auto flex-row gap-1 p-1.5"
-            sideOffset={6}
-          >
-            {QUICK_EMOJIS.map((e) => (
-              <button
-                key={e}
-                type="button"
-                onClick={() => handlePickEmoji(e)}
-                className="flex h-8 w-8 items-center justify-center rounded-full text-lg leading-none transition-transform hover:scale-125 hover:bg-muted"
-                aria-label={`React with ${e}`}
-              >
-                {e}
-              </button>
-            ))}
-          </PopoverContent>
-        </Popover>
-        <button
-          type="button"
-          onClick={handleReply}
-          className="flex h-5 w-5 items-center justify-center rounded-full text-popover-foreground hover:bg-muted hover:text-foreground"
-          aria-label="Reply"
+        <div
+          data-touch-open={touchOpen || pickerOpen ? 'true' : undefined}
+          className={cn(
+            'border-border bg-popover/95 absolute -top-3 z-10 flex h-7 items-center gap-0.5 rounded-full border px-1 shadow-md backdrop-blur-sm transition-opacity',
+            'opacity-0 group-focus-within/actions:opacity-100 group-hover/actions:opacity-100',
+            'data-[touch-open=true]:opacity-100',
+            isAgent ? 'right-3' : 'left-3'
+          )}
         >
-          <CornerUpLeft className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="flex h-5 w-5 items-center justify-center rounded-full text-popover-foreground hover:bg-muted hover:text-foreground"
-          aria-label="Copy"
-        >
-          <Copy className="h-3.5 w-3.5" />
-        </button>
-      </div>
+          <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+            <PopoverTrigger
+              className="text-popover-foreground hover:bg-muted hover:text-foreground flex h-5 w-5 items-center justify-center rounded-full"
+              aria-label="React"
+            >
+              <SmilePlus className="h-3.5 w-3.5" />
+            </PopoverTrigger>
+            <PopoverContent
+              className="flex w-auto flex-row gap-1 p-1.5"
+              sideOffset={6}
+            >
+              {QUICK_EMOJIS.map((e) => (
+                <button
+                  key={e}
+                  type="button"
+                  onClick={() => handlePickEmoji(e)}
+                  className="hover:bg-muted flex h-8 w-8 items-center justify-center rounded-full text-lg leading-none transition-transform hover:scale-125"
+                  aria-label={`React with ${e}`}
+                >
+                  {e}
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
+          <button
+            type="button"
+            onClick={handleReply}
+            className="text-popover-foreground hover:bg-muted hover:text-foreground flex h-5 w-5 items-center justify-center rounded-full"
+            aria-label="Reply"
+          >
+            <CornerUpLeft className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="text-popover-foreground hover:bg-muted hover:text-foreground flex h-5 w-5 items-center justify-center rounded-full"
+            aria-label="Copy"
+          >
+            <Copy className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
     </div>
   );

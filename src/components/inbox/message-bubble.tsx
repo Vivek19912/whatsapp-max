@@ -1,8 +1,15 @@
-"use client";
+'use client';
 
-import { useState, useEffect, useCallback, useRef, Fragment, type ReactNode } from "react";
-import { cn } from "@/lib/utils";
-import type { Message, MessageReaction, MessageTemplate } from "@/types";
+import {
+  useState,
+  useEffect,
+  useCallback,
+  useRef,
+  Fragment,
+  type ReactNode,
+} from 'react';
+import { cn } from '@/lib/utils';
+import type { Message, MessageReaction, MessageTemplate } from '@/types';
 import {
   Download,
   FileText,
@@ -11,12 +18,19 @@ import {
   ImageOff,
   CornerDownLeft,
   X,
-} from "lucide-react";
-import { format } from "date-fns";
-import { ReplyQuote } from "./reply-quote";
-import { MessageReactions } from "./message-reactions";
-import { LinkifiedText } from "./linkified-text";
-import { linkify } from "@/lib/inbox/linkify";
+} from 'lucide-react';
+import { format } from 'date-fns';
+import { ReplyQuote } from './reply-quote';
+import { MessageReactions } from './message-reactions';
+import { LinkifiedText } from './linkified-text';
+import { linkify } from '@/lib/inbox/linkify';
+import { normalizeSupabaseStorageUrl } from '@/lib/supabase/storage-host';
+
+/** Phase 6A: display stored old-host Supabase URLs on the new host. */
+function displayMediaUrl(url: string | null | undefined): string {
+  if (!url) return '';
+  return normalizeSupabaseStorageUrl(url.trim());
+}
 
 interface MessageBubbleProps {
   message: Message;
@@ -40,17 +54,17 @@ interface MessageBubbleProps {
  * status ordering is enforced upstream (webhook mirror + realtime
  * merge) — this mapping never changes it.
  */
-export function displayMessageStatus(status: Message["status"]) {
-  if (status === "read") return "Seen";
-  if (status === "failed") return "Failed";
-  if (status === "sending") return "Sending";
-  return "Unseen";
+export function displayMessageStatus(status: Message['status']) {
+  if (status === 'read') return 'Seen';
+  if (status === 'failed') return 'Failed';
+  if (status === 'sending') return 'Sending';
+  return 'Unseen';
 }
 
 function MediaUnavailable({ label }: { label: string }) {
   return (
-    <div className="flex items-center gap-2 rounded-lg bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-      <ImageOff className="h-4 w-4 shrink-0 text-muted-foreground" />
+    <div className="bg-muted/40 text-muted-foreground flex items-center gap-2 rounded-lg px-3 py-2 text-xs">
+      <ImageOff className="text-muted-foreground h-4 w-4 shrink-0" />
       <span>{label} unavailable</span>
     </div>
   );
@@ -71,10 +85,10 @@ function ImageLightbox({
 }) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === 'Escape') onClose();
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
 
   return (
@@ -87,7 +101,7 @@ function ImageLightbox({
       <button
         type="button"
         onClick={onClose}
-        className="absolute right-4 top-4 rounded-full bg-black/40 p-2 text-white hover:bg-black/60"
+        className="absolute top-4 right-4 rounded-full bg-black/40 p-2 text-white hover:bg-black/60"
         aria-label="Close image"
       >
         <X className="h-5 w-5" />
@@ -116,7 +130,7 @@ export function documentDisplayName(message: {
   return (
     message.media_file_name?.trim() ||
     message.content_text?.trim() ||
-    "Document"
+    'Document'
   );
 }
 
@@ -142,9 +156,9 @@ function MediaImage({
   // resolve client-side. Direct CDN/public URLs are usable immediately —
   // initializing them synchronously also makes server/static renders
   // include the image instead of a permanent spinner.
-  const isProxyUrl = url.startsWith("/api/whatsapp/media/");
+  const isProxyUrl = url.startsWith('/api/whatsapp/media/');
   const [src, setSrc] = useState<string | null>(() =>
-    isProxyUrl ? null : url,
+    isProxyUrl ? null : url
   );
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(() => isProxyUrl);
@@ -155,14 +169,14 @@ function MediaImage({
   // browser (SSR/static render, no IntersectionObserver) there is no
   // viewport to gate on, so render immediately.
   const [visible, setVisible] = useState(
-    () => typeof IntersectionObserver === "undefined",
+    () => typeof IntersectionObserver === 'undefined'
   );
   const hostRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
-    if (typeof IntersectionObserver === "undefined") {
+    if (typeof IntersectionObserver === 'undefined') {
       setVisible(true);
       return;
     }
@@ -173,7 +187,7 @@ function MediaImage({
           io.disconnect();
         }
       },
-      { rootMargin: "200px" },
+      { rootMargin: '200px' }
     );
     io.observe(el);
     return () => io.disconnect();
@@ -183,10 +197,10 @@ function MediaImage({
     if (!url) return;
 
     // Proxy URLs need auth fetch to create blob URL
-    if (url.startsWith("/api/whatsapp/media/")) {
+    if (url.startsWith('/api/whatsapp/media/')) {
       try {
         const res = await fetch(url);
-        if (!res.ok) throw new Error("Failed to load media");
+        if (!res.ok) throw new Error('Failed to load media');
         const blob = await res.blob();
         const blobUrl = URL.createObjectURL(blob);
         setSrc(blobUrl);
@@ -205,7 +219,7 @@ function MediaImage({
     if (!visible) return;
     loadImage();
     return () => {
-      if (src?.startsWith("blob:")) {
+      if (src?.startsWith('blob:')) {
         URL.revokeObjectURL(src);
       }
     };
@@ -217,53 +231,69 @@ function MediaImage({
   // a poster-like aspect; the default fixed frame keeps ordinary
   // thumbnails small. `max-w-full` keeps it inside narrow viewports.
   const frameClass = compact
-    ? "h-32 w-32 max-w-full"
+    ? 'h-32 w-32 max-w-full'
     : fill
-      ? "aspect-[4/3] w-full max-w-full"
-      : "h-40 w-[240px] max-w-full";
+      ? 'aspect-[4/3] w-full max-w-full'
+      : 'h-40 w-[240px] max-w-full';
 
   if (error) {
     return (
-      <div ref={hostRef} className={cn("flex items-center justify-center rounded-lg bg-muted", frameClass)}>
-        <ImageOff className="h-8 w-8 text-muted-foreground" />
+      <div
+        ref={hostRef}
+        className={cn(
+          'bg-muted flex items-center justify-center rounded-lg',
+          frameClass
+        )}
+      >
+        <ImageOff className="text-muted-foreground h-8 w-8" />
       </div>
     );
   }
 
   if (!visible || loading) {
     return (
-      <div ref={hostRef} className={cn("flex items-center justify-center rounded-lg bg-muted", frameClass)}>
-        <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+      <div
+        ref={hostRef}
+        className={cn(
+          'bg-muted flex items-center justify-center rounded-lg',
+          frameClass
+        )}
+      >
+        <div className="border-primary h-5 w-5 animate-spin rounded-full border-2 border-t-transparent" />
       </div>
     );
   }
 
   return (
-    <div ref={hostRef} className={cn(fill && "w-full", "min-w-0 max-w-full")}>
+    <div ref={hostRef} className={cn(fill && 'w-full', 'max-w-full min-w-0')}>
       <img
-        src={src ?? ""}
+        src={src ?? ''}
         alt={alt}
         loading="lazy"
         className={
           compact
-            ? "h-32 w-32 max-w-full cursor-pointer rounded-lg object-contain transition-opacity hover:opacity-90"
+            ? 'h-32 w-32 max-w-full cursor-pointer rounded-lg object-contain transition-opacity hover:opacity-90'
             : fill
               ? // Media-template header: full parent width, automatic
                 // height from the original aspect ratio, fully visible.
                 // `object-contain` (not cover) so promotional text,
                 // faces, and contact info are never cropped.
-                "block h-auto w-full max-w-full cursor-pointer rounded-lg object-contain transition-opacity hover:opacity-90"
+                'block h-auto w-full max-w-full cursor-pointer rounded-lg object-contain transition-opacity hover:opacity-90'
               : // Media determines its own size: natural dimensions up to a
                 // bounded box, aspect preserved, never stretched. `w-auto`
                 // (not `w-full`) is load-bearing — a small image must stay
                 // small instead of inflating the bubble to full width.
-                "block h-auto w-auto max-w-full cursor-pointer rounded-xl object-cover transition-opacity hover:opacity-90 sm:max-w-[320px] max-h-[320px]"
+                'block h-auto max-h-[320px] w-auto max-w-full cursor-pointer rounded-xl object-cover transition-opacity hover:opacity-90 sm:max-w-[320px]'
         }
         onClick={() => setIsExpanded(true)}
         onError={() => setError(true)}
       />
       {isExpanded && src && (
-        <ImageLightbox src={src} alt={alt} onClose={() => setIsExpanded(false)} />
+        <ImageLightbox
+          src={src}
+          alt={alt}
+          onClose={() => setIsExpanded(false)}
+        />
       )}
     </div>
   );
@@ -293,23 +323,23 @@ export function templateMediaKind(message: {
   media_url?: string | null;
   media_mime_type?: string | null;
   media_file_name?: string | null;
-}): "image" | "video" | "document" | null {
-  const url = message.media_url?.trim() || "";
+}): 'image' | 'video' | 'document' | null {
+  const url = message.media_url?.trim() || '';
   if (!url) return null;
-  const mime = message.media_mime_type?.trim().toLowerCase() || "";
-  if (mime.startsWith("image/")) return "image";
-  if (mime.startsWith("video/")) return "video";
+  const mime = message.media_mime_type?.trim().toLowerCase() || '';
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('video/')) return 'video';
   if (
-    mime.startsWith("application/") ||
-    mime.startsWith("text/") ||
-    mime.startsWith("audio/")
+    mime.startsWith('application/') ||
+    mime.startsWith('text/') ||
+    mime.startsWith('audio/')
   )
-    return "document";
-  const lower = url.toLowerCase().split("?")[0];
-  if (/\.(jpg|jpeg|png|webp|gif)(\/|$)/.test(lower) || lower.includes("image"))
-    return "image";
-  if (/\.(mp4|mov|3gp|avi)(\/|$)/.test(lower)) return "video";
-  return "document";
+    return 'document';
+  const lower = url.toLowerCase().split('?')[0];
+  if (/\.(jpg|jpeg|png|webp|gif)(\/|$)/.test(lower) || lower.includes('image'))
+    return 'image';
+  if (/\.(mp4|mov|3gp|avi)(\/|$)/.test(lower)) return 'video';
+  return 'document';
 }
 
 /**
@@ -319,8 +349,8 @@ export function templateMediaKind(message: {
  * a template's image/video/document header.
  */
 export interface TemplateHeaderInfo {
-  header_type?: MessageTemplate["header_type"];
-  header_media_url?: MessageTemplate["header_media_url"];
+  header_type?: MessageTemplate['header_type'];
+  header_media_url?: MessageTemplate['header_media_url'];
 }
 
 /**
@@ -345,42 +375,43 @@ export function resolveTemplateHeaderMedia(
     media_mime_type?: string | null;
     media_file_name?: string | null;
   },
-  template?: TemplateHeaderInfo | null,
-): { kind: "image" | "video" | "document"; url: string } | null {
+  template?: TemplateHeaderInfo | null
+): { kind: 'image' | 'video' | 'document'; url: string } | null {
   const directKind = templateMediaKind(message);
-  const directUrl = message.media_url?.trim() || "";
-  if (directKind && directUrl) return { kind: directKind, url: directUrl };
-  const headerUrl = template?.header_media_url?.trim() || "";
+  const directUrl = message.media_url?.trim() || '';
+  if (directKind && directUrl)
+    return { kind: directKind, url: displayMediaUrl(directUrl) };
+  const headerUrl = template?.header_media_url?.trim() || '';
   const headerType = template?.header_type;
   if (!headerUrl) return null;
   if (
-    headerType === "image" ||
-    headerType === "video" ||
-    headerType === "document"
+    headerType === 'image' ||
+    headerType === 'video' ||
+    headerType === 'document'
   ) {
-    return { kind: headerType, url: headerUrl };
+    return { kind: headerType, url: displayMediaUrl(headerUrl) };
   }
   return null;
 }
 
 export function interactiveRenderKind(message: Message): {
-  kind: "inbound-reply" | "outgoing-prompt" | "plain";
+  kind: 'inbound-reply' | 'outgoing-prompt' | 'plain';
   buttons: Array<{ id: string; title: string }>;
 } {
-  if (message.content_type !== "interactive") {
-    return { kind: "plain", buttons: [] };
+  if (message.content_type !== 'interactive') {
+    return { kind: 'plain', buttons: [] };
   }
-  if (message.sender_type === "customer") {
-    return { kind: "inbound-reply", buttons: [] };
+  if (message.sender_type === 'customer') {
+    return { kind: 'inbound-reply', buttons: [] };
   }
   const buttons = Array.isArray(message.interactive_buttons)
     ? message.interactive_buttons.filter(
         (b): b is { id: string; title: string } =>
-          b != null && typeof b.id === "string" && typeof b.title === "string",
+          b != null && typeof b.id === 'string' && typeof b.title === 'string'
       )
     : [];
   return {
-    kind: buttons.length > 0 ? "outgoing-prompt" : "plain",
+    kind: buttons.length > 0 ? 'outgoing-prompt' : 'plain',
     buttons,
   };
 }
@@ -402,19 +433,19 @@ function BoldRuns({ text, baseKey }: { text: string; baseKey: string }) {
       nodes.push(
         <Fragment key={`${baseKey}-t${i++}`}>
           {text.slice(last, m.index)}
-        </Fragment>,
+        </Fragment>
       );
     }
     nodes.push(
       <strong key={`${baseKey}-b${i++}`} className="font-semibold">
         {m[1]}
-      </strong>,
+      </strong>
     );
     last = m.index + m[0].length;
   }
   if (last < text.length) {
     nodes.push(
-      <Fragment key={`${baseKey}-t${i++}`}>{text.slice(last)}</Fragment>,
+      <Fragment key={`${baseKey}-t${i++}`}>{text.slice(last)}</Fragment>
     );
   }
   if (nodes.length === 0) {
@@ -441,9 +472,9 @@ function TemplateBodyText({
   const segments = linkify(text);
 
   return (
-    <div className="whitespace-pre-wrap break-words text-sm leading-[1.45]">
+    <div className="text-sm leading-[1.45] break-words whitespace-pre-wrap">
       {segments.map((segment, i) => {
-        if (segment.type === "link") {
+        if (segment.type === 'link') {
           return (
             <a
               key={i}
@@ -452,8 +483,8 @@ function TemplateBodyText({
               rel="noopener noreferrer nofollow"
               onClick={(e) => e.stopPropagation()}
               className={cn(
-                "underline underline-offset-2 hover:opacity-80",
-                onPrimary ? "text-primary-foreground" : "text-primary",
+                'underline underline-offset-2 hover:opacity-80',
+                onPrimary ? 'text-primary-foreground' : 'text-primary'
               )}
             >
               {segment.value}
@@ -477,12 +508,15 @@ function MessageContent({
   template?: TemplateHeaderInfo | null;
 }) {
   switch (message.content_type) {
-    case "text":
+    case 'text':
       return (
-        <LinkifiedText text={message.content_text ?? ""} onPrimary={onPrimary} />
+        <LinkifiedText
+          text={message.content_text ?? ''}
+          onPrimary={onPrimary}
+        />
       );
 
-    case "image":
+    case 'image':
       return (
         // Attachment layout: image defines the width, caption sits below
         // in normal text typography. Single caption render — never
@@ -490,9 +524,12 @@ function MessageContent({
         // mirrors the image's own max width so a LONG caption wraps
         // vertically instead of stretching the bubble to the full
         // conversation width (w-fit sizes to max-content otherwise).
-        <div className="min-w-0 max-w-full sm:max-w-[320px]">
+        <div className="max-w-full min-w-0 sm:max-w-[320px]">
           {message.media_url ? (
-            <MediaImage url={message.media_url} alt="Shared image" />
+            <MediaImage
+              url={displayMediaUrl(message.media_url)}
+              alt="Shared image"
+            />
           ) : (
             <MediaUnavailable label="Image" />
           )}
@@ -506,16 +543,20 @@ function MessageContent({
         </div>
       );
 
-    case "sticker":
+    case 'sticker':
       // Stickers are small square webp images rendered WITHOUT a colored
       // bubble (see MessageBubble shell). Same lazy MediaImage, compact
       // frame, transparency preserved via object-contain. Caption is
       // unexpected from Meta but rendered if ever present, wrapped in a
       // narrow column so it can't stretch the row.
       return (
-        <div className="min-w-0 max-w-[200px]">
+        <div className="max-w-[200px] min-w-0">
           {message.media_url ? (
-            <MediaImage url={message.media_url} alt="Sticker" compact />
+            <MediaImage
+              url={displayMediaUrl(message.media_url)}
+              alt="Sticker"
+              compact
+            />
           ) : (
             <MediaUnavailable label="Sticker" />
           )}
@@ -523,18 +564,18 @@ function MessageContent({
             <LinkifiedText
               text={message.content_text}
               onPrimary={false}
-              className="mt-1.5 break-words text-sm"
+              className="mt-1.5 text-sm break-words"
             />
           )}
         </div>
       );
 
-    case "video":
+    case 'video':
       return (
         // Caption capped at the player's max width (mirrors the video
         // element below) so long captions wrap instead of widening the
         // bubble — same mechanism as the image case.
-        <div className="min-w-0 max-w-full sm:max-w-[320px]">
+        <div className="max-w-full min-w-0 sm:max-w-[320px]">
           {message.media_url ? (
             // preload="metadata" — the browser fetches only headers +
             // first frames until the user hits play; with the proxy's
@@ -542,10 +583,10 @@ function MessageContent({
             // Sizing mirrors images: natural aspect, bounded box, the
             // player — not the bubble — sets the width.
             <video
-              src={message.media_url}
+              src={displayMediaUrl(message.media_url)}
               controls
               preload="metadata"
-              className="block h-auto w-auto max-w-full rounded-xl sm:max-w-[320px] max-h-[320px] bg-black/60"
+              className="block h-auto max-h-[320px] w-auto max-w-full rounded-xl bg-black/60 sm:max-w-[320px]"
             />
           ) : (
             <MediaUnavailable label="Video" />
@@ -560,16 +601,16 @@ function MessageContent({
         </div>
       );
 
-    case "audio":
+    case 'audio':
       return (
         // Compact attachment: fixed comfortable width, never a giant
         // bubble. Caption (rare for audio) renders below when present.
-        <div className="min-w-0 w-[240px] max-w-full">
+        <div className="w-[240px] max-w-full min-w-0">
           {message.media_url ? (
             // preload="none" — no bytes fetched until play. Seeking
             // streams via Range through the proxy.
             <audio
-              src={message.media_url}
+              src={displayMediaUrl(message.media_url)}
               controls
               preload="none"
               className="block w-full max-w-full"
@@ -587,38 +628,42 @@ function MessageContent({
         </div>
       );
 
-    case "document": {
+    case 'document': {
       if (!message.media_url) {
         return <MediaUnavailable label={documentDisplayName(message)} />;
       }
+      // Phase 6A: stored old-host URLs open/download on the new host.
+      const normalizedDocumentUrl = displayMediaUrl(message.media_url);
       const fileName = documentDisplayName(message);
       // Caption vs filename: outbound docs store `caption || filename` in
       // content_text while the real filename lives in media_file_name.
       // When both exist and differ, content_text is a genuine caption and
       // renders below the card; otherwise it IS the filename (no caption).
-      const rawFileName = message.media_file_name?.trim() || "";
-      const rawText = message.content_text?.trim() || "";
+      const rawFileName = message.media_file_name?.trim() || '';
+      const rawText = message.content_text?.trim() || '';
       const caption =
         rawFileName && rawText && rawText !== rawFileName ? rawText : null;
       // The file itself is fetched only on user action: Open streams
       // it in a new tab (Range-capable via the proxy), Download saves
       // it. Merely opening the conversation downloads nothing.
-      const downloadHref = message.media_url.startsWith("/api/whatsapp/media/")
-        ? `${message.media_url}?download=1`
-        : message.media_url;
+      const downloadHref = normalizedDocumentUrl.startsWith(
+        '/api/whatsapp/media/'
+      )
+        ? `${normalizedDocumentUrl}?download=1`
+        : normalizedDocumentUrl;
       return (
         // Compact attachment card: bounded width, truncation for long
         // names, never a tall empty bubble.
-        <div className="min-w-0 w-[260px] max-w-full">
-          <div className="flex items-center gap-1 rounded-xl bg-muted/50 px-2 py-1.5">
+        <div className="w-[260px] max-w-full min-w-0">
+          <div className="bg-muted/50 flex items-center gap-1 rounded-xl px-2 py-1.5">
             <a
-              href={message.media_url}
+              href={normalizedDocumentUrl}
               target="_blank"
               rel="noopener noreferrer"
               title={`Open ${fileName}`}
-              className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-sm hover:bg-muted"
+              className="hover:bg-muted flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-sm"
             >
-              <FileText className="h-5 w-5 shrink-0 text-muted-foreground" />
+              <FileText className="text-muted-foreground h-5 w-5 shrink-0" />
               <span className="truncate">{fileName}</span>
             </a>
             <a
@@ -626,7 +671,7 @@ function MessageContent({
               download={fileName}
               title={`Download ${fileName}`}
               aria-label={`Download ${fileName}`}
-              className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="text-muted-foreground hover:bg-muted hover:text-foreground shrink-0 rounded-md p-1.5 transition-colors"
             >
               <Download className="h-4 w-4" />
             </a>
@@ -642,26 +687,25 @@ function MessageContent({
       );
     }
 
-    case "template": {
+    case 'template': {
       // Header media prefers the row's own media_url (when persisted);
       // otherwise falls back to the approved template's header image
       // so image-header templates don't render as text-only.
       const header = resolveTemplateHeaderMedia(message, template);
-      const fileName =
-        message.media_file_name?.trim() || "Attachment";
+      const fileName = message.media_file_name?.trim() || 'Attachment';
       const downloadHref =
-        header && header.url.startsWith("/api/whatsapp/media/")
+        header && header.url.startsWith('/api/whatsapp/media/')
           ? `${header.url}?download=1`
-          : (header?.url ?? "");
+          : (header?.url ?? '');
       // WhatsApp-style media template: fixed compact content width so
       // the image fills ~95-100% of the inner bubble width instead of
       // collapsing to its intrinsic size. `max-w-full` keeps it inside
       // narrow (mobile) viewports. Video shares the layout; documents
       // and text-only templates keep the existing rendering below.
-      if (header?.kind === "image" || header?.kind === "video") {
+      if (header?.kind === 'image' || header?.kind === 'video') {
         return (
           <div className="w-[270px] max-w-full sm:w-[320px]">
-            {header.kind === "image" ? (
+            {header.kind === 'image' ? (
               // No badge overlay: the image fills the top of the bubble
               // on its own (~4px pt-1 inset, rounded corners intact).
               <div className="px-2 pt-1">
@@ -669,7 +713,7 @@ function MessageContent({
               </div>
             ) : (
               <>
-                <span className="mx-2 mt-1.5 mb-1 inline-flex items-center gap-1 rounded bg-primary/20 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                <span className="bg-primary/20 text-primary mx-2 mt-1.5 mb-1 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium">
                   <LayoutTemplate className="h-3 w-3" />
                   Template
                 </span>
@@ -684,7 +728,7 @@ function MessageContent({
               </>
             )}
             {message.content_text && (
-              <div className="px-2.5 pb-0.5 pt-1.5">
+              <div className="px-2.5 pt-1.5 pb-0.5">
                 <TemplateBodyText
                   text={message.content_text}
                   onPrimary={onPrimary}
@@ -695,21 +739,21 @@ function MessageContent({
         );
       }
       return (
-        <div className="min-w-0 max-w-full sm:max-w-[320px]">
-          <span className="mb-1 inline-flex items-center gap-1 rounded bg-primary/20 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+        <div className="max-w-full min-w-0 sm:max-w-[320px]">
+          <span className="bg-primary/20 text-primary mb-1 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium">
             <LayoutTemplate className="h-3 w-3" />
             Template
           </span>
-          {header?.kind === "document" ? (
-            <div className="mt-1 flex items-center gap-1 rounded-xl bg-muted/50 px-2 py-1.5">
+          {header?.kind === 'document' ? (
+            <div className="bg-muted/50 mt-1 flex items-center gap-1 rounded-xl px-2 py-1.5">
               <a
                 href={header.url}
                 target="_blank"
                 rel="noopener noreferrer"
                 title={`Open ${fileName}`}
-                className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-sm hover:bg-muted"
+                className="hover:bg-muted flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-sm"
               >
-                <FileText className="h-5 w-5 shrink-0 text-muted-foreground" />
+                <FileText className="text-muted-foreground h-5 w-5 shrink-0" />
                 <span className="truncate">{fileName}</span>
               </a>
               <a
@@ -717,7 +761,7 @@ function MessageContent({
                 download={fileName}
                 title={`Download ${fileName}`}
                 aria-label={`Download ${fileName}`}
-                className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                className="text-muted-foreground hover:bg-muted hover:text-foreground shrink-0 rounded-md p-1.5 transition-colors"
               >
                 <Download className="h-4 w-4" />
               </a>
@@ -735,15 +779,15 @@ function MessageContent({
       );
     }
 
-    case "location":
+    case 'location':
       return (
         <div className="flex items-center gap-2 text-sm">
-          <MapPin className="h-4 w-4 shrink-0 text-muted-foreground" />
-          <span>{message.content_text || "Location shared"}</span>
+          <MapPin className="text-muted-foreground h-4 w-4 shrink-0" />
+          <span>{message.content_text || 'Location shared'}</span>
         </div>
       );
 
-    case "interactive": {
+    case 'interactive': {
       const { kind, buttons } = interactiveRenderKind(message);
 
       // Outgoing Send Buttons prompt from the bot: show the body, then
@@ -751,17 +795,17 @@ function MessageContent({
       // historical record of what the customer saw, not clickable
       // actions. No "↩ Button reply" affordance here; that label means
       // the customer tapped something.
-      if (kind === "outgoing-prompt") {
+      if (kind === 'outgoing-prompt') {
         return (
           <div className="flex flex-col gap-1.5">
-            <p className="whitespace-pre-wrap break-words text-sm">
-              {message.content_text || "[Interactive message]"}
+            <p className="text-sm break-words whitespace-pre-wrap">
+              {message.content_text || '[Interactive message]'}
             </p>
             <div className="flex flex-col gap-1">
               {buttons.map((b) => (
                 <div
                   key={b.id}
-                  className="rounded-lg border border-primary-foreground/25 bg-primary-foreground/10 px-2.5 py-1 text-center text-xs font-medium text-primary-foreground"
+                  className="border-primary-foreground/25 bg-primary-foreground/10 text-primary-foreground rounded-lg border px-2.5 py-1 text-center text-xs font-medium"
                 >
                   {b.title}
                 </div>
@@ -780,12 +824,12 @@ function MessageContent({
       // fall through here to the same plain body rendering as before.
       return (
         <div className="flex flex-col gap-0.5">
-          <span className="inline-flex items-center gap-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+          <span className="text-muted-foreground inline-flex items-center gap-1 text-[10px] font-medium tracking-wide uppercase">
             <CornerDownLeft className="h-3 w-3" />
             Button reply
           </span>
-          <p className="whitespace-pre-wrap break-words text-sm">
-            {message.content_text || "[Interactive reply]"}
+          <p className="text-sm break-words whitespace-pre-wrap">
+            {message.content_text || '[Interactive reply]'}
           </p>
         </div>
       );
@@ -794,7 +838,7 @@ function MessageContent({
     default:
       return (
         <LinkifiedText
-          text={message.content_text || "[Unsupported message type]"}
+          text={message.content_text || '[Unsupported message type]'}
           onPrimary={onPrimary}
         />
       );
@@ -809,47 +853,43 @@ export function MessageBubble({
   onToggleReaction,
   template,
 }: MessageBubbleProps) {
-  const isAgent = message.sender_type === "agent" || message.sender_type === "bot";
-  const time = format(new Date(message.created_at), "h:mm a");
+  const isAgent =
+    message.sender_type === 'agent' || message.sender_type === 'bot';
+  const time = format(new Date(message.created_at), 'h:mm a');
 
   // Presentation-only branching: the bubble shell stays shared (alignment,
   // reply, metadata, reactions) while the CONTENT area gets type-specific
   // sizing. `isMediaAttachment` covers bubble-backed media (image/video/
   // audio/document); stickers render chromeless like WhatsApp.
-  const isSticker = message.content_type === "sticker";
+  const isSticker = message.content_type === 'sticker';
   const isMediaAttachment =
-    message.content_type === "image" ||
-    message.content_type === "video" ||
-    message.content_type === "audio" ||
-    message.content_type === "document";
+    message.content_type === 'image' ||
+    message.content_type === 'video' ||
+    message.content_type === 'audio' ||
+    message.content_type === 'document';
   // WhatsApp-style media template (image/video header): the fixed-width
   // content column owns all spacing, so the shell drops its text
   // padding and clips to the rounded bubble — the image then sits
   // nearly edge-to-edge instead of floating in a large blue card.
   const templateHeader =
-    message.content_type === "template"
+    message.content_type === 'template'
       ? resolveTemplateHeaderMedia(message, template)
       : null;
   const isTemplateMedia =
-    templateHeader?.kind === "image" || templateHeader?.kind === "video";
+    templateHeader?.kind === 'image' || templateHeader?.kind === 'video';
 
   // Row alignment + width cap are owned by <MessageActions> so its hover
   // group matches the bubble's content area, not the full row.
   return (
-    <div
-      className={cn(
-        "flex flex-col",
-        isAgent ? "items-end" : "items-start",
-      )}
-    >
+    <div className={cn('flex flex-col', isAgent ? 'items-end' : 'items-start')}>
       <div
         className={cn(
-          "relative min-w-0 max-w-full rounded-2xl",
+          'relative max-w-full min-w-0 rounded-2xl',
           // Sticker: no colored bubble at all — transparent chromeless
           // container preserves positioning context for hover actions
           // without painting a giant rectangle around the art.
           isSticker
-            ? "bg-transparent p-0"
+            ? 'bg-transparent p-0'
             : isTemplateMedia
               ? // Media template: no shell padding — the fixed-width
                 // content column (badge / image / body each with their
@@ -857,19 +897,19 @@ export function MessageBubble({
                 // `overflow-hidden` clips the image to the rounded
                 // bubble; `w-fit` + `max-w-full` keep it compact on
                 // desktop and inside narrow viewports on mobile.
-                "w-fit max-w-full overflow-hidden p-0"
+                'w-fit max-w-full overflow-hidden p-0'
               : isMediaAttachment
-              ? // Media attachment: tight padding + shrink-to-fit so the
-                // MEDIA defines the width, not a text-sized bubble.
-                // `w-fit` + `overflow-hidden` + `max-w-full` keep large
-                // media bounded and small media small. Colors/rounding
-                // stay identical to text bubbles.
-                "w-fit overflow-hidden p-1.5"
-              : "px-3 py-2",
+                ? // Media attachment: tight padding + shrink-to-fit so the
+                  // MEDIA defines the width, not a text-sized bubble.
+                  // `w-fit` + `overflow-hidden` + `max-w-full` keep large
+                  // media bounded and small media small. Colors/rounding
+                  // stay identical to text bubbles.
+                  'w-fit overflow-hidden p-1.5'
+                : 'px-3 py-2',
           !isSticker &&
             (isAgent
-              ? "rounded-br-md bg-primary text-primary-foreground"
-              : "rounded-bl-md bg-muted text-foreground"),
+              ? 'bg-primary text-primary-foreground rounded-br-md'
+              : 'bg-muted text-foreground rounded-bl-md')
         )}
       >
         {reply && (
@@ -879,31 +919,35 @@ export function MessageBubble({
             onPrimary={isAgent && !isSticker}
           />
         )}
-        <MessageContent message={message} onPrimary={isAgent && !isSticker} template={template} />
+        <MessageContent
+          message={message}
+          onPrimary={isAgent && !isSticker}
+          template={template}
+        />
         <div
           className={cn(
-            "mt-1 flex items-center gap-1",
+            'mt-1 flex items-center gap-1',
             isTemplateMedia
-              ? "px-2 pb-1.5"
+              ? 'px-2 pb-1.5'
               : isMediaAttachment || isSticker
-                ? "px-1"
+                ? 'px-1'
                 : undefined,
-            isAgent ? "justify-end" : "justify-start",
+            isAgent ? 'justify-end' : 'justify-start'
           )}
         >
           <span
             className={cn(
-              "text-[10px]",
+              'text-[10px]',
               isSticker
                 ? // No bubble behind stickers — always muted, either side.
-                  "text-muted-foreground"
+                  'text-muted-foreground'
                 : // Outbound bubbles sit on the primary fill, so the
                   // timestamp must read against that (not the neutral
                   // foreground) — otherwise it goes low-contrast in light
                   // mode. Inbound bubbles use the muted surface.
                   isAgent
-                  ? "text-primary-foreground/70"
-                  : "text-muted-foreground",
+                  ? 'text-primary-foreground/70'
+                  : 'text-muted-foreground'
             )}
           >
             {time}
@@ -912,20 +956,20 @@ export function MessageBubble({
             <>
               <span
                 className={cn(
-                  "text-[10px]",
+                  'text-[10px]',
                   isSticker
-                    ? "text-muted-foreground/60"
-                    : "text-primary-foreground/50",
+                    ? 'text-muted-foreground/60'
+                    : 'text-primary-foreground/50'
                 )}
               >
                 ·
               </span>
               <span
                 className={cn(
-                  "text-[10px]",
+                  'text-[10px]',
                   isSticker
-                    ? "text-muted-foreground"
-                    : "text-primary-foreground/70",
+                    ? 'text-muted-foreground'
+                    : 'text-primary-foreground/70'
                 )}
               >
                 {displayMessageStatus(message.status)}
