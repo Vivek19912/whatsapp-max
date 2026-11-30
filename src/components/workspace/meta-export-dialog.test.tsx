@@ -188,4 +188,43 @@ describe('meta-export dialog — two-step workflow wiring', () => {
     expect(src).toContain('setStep(1)');
     expect(src).toContain('setSelected(new Set())');
   });
+
+  it('Call Status filter defaults to All Call Statuses from the Workspace option set', () => {
+    // Options come from the Workspace source of truth, not a
+    // hardcoded list: the same constant the table column filter uses.
+    expect(src).toContain("import { CALL_STATUS_OPTIONS }");
+    expect(src).toContain('{CALL_STATUS_OPTIONS.map((s) => (');
+    expect(src).toContain('<Label htmlFor="meta-export-call-status">Call Status</Label>');
+    expect(src).toContain('id="meta-export-call-status"');
+    expect(src).toContain('<SelectItem value="__all">All Call Statuses</SelectItem>');
+    // Default selection + human-readable trigger, mirroring Assignment.
+    expect(src).toContain("useState<string>('__all')");
+    expect(src).toContain("{callStatusTriggerLabel}");
+    expect(src).toContain("callStatus === '__all' ? 'All Call Statuses' : callStatus");
+  });
+
+  it('changing Call Status never resets the other filters; Clear All resets it', () => {
+    // Separate state: selecting a status touches nothing else.
+    const setCalls = src.match(/setCallStatus\(/g) ?? [];
+    expect(setCalls.length).toBeGreaterThanOrEqual(3);
+    // Reset on open + Clear All both restore the default.
+    expect(src).toContain("setCallStatus('__all')");
+    const clearStart = src.indexOf('const clearAll');
+    const clearEnd = src.indexOf('const columnScopeKey', clearStart);
+    const clear = src.slice(clearStart, clearEnd);
+    expect(clear).toContain("setCallStatus('__all')");
+    expect(clear).toContain("setPreset('last30')");
+    expect(clear).toContain("setFormFilter('__all')");
+    expect(clear).toContain("setAssignee('all')");
+  });
+
+  it('Call Status reaches the export request and the Step-1 counts', () => {
+    // Export + columns requests carry the filter (omitted when All).
+    expect(src).toContain("if (callStatus !== '__all') qs.set('callStatus', callStatus)");
+    // Counts include it so "will be exported" reflects the filter.
+    const fxStart = src.indexOf('setAllCounts(null);');
+    const fxEnd = src.indexOf('const clearAll', fxStart);
+    const fx = src.slice(fxStart, fxEnd);
+    expect(fx).toContain('callStatus');
+  });
 });

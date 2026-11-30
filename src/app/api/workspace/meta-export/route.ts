@@ -976,14 +976,16 @@ export async function GET(request: Request) {
       }
 
       // One aggregate call per filter set (never per form, never
-      // per lead). Totals ignore the dialog's date + assignee but
-      // keep the authorization assignee: restricted agents count
-      // only their own leads, everyone else counts the account.
-      // Matching respects both the dialog filters and auth.
+      // per lead). Totals ignore the dialog's date + assignee + call
+      // status but keep the authorization assignee: restricted agents
+      // count only their own leads, everyone else counts the account.
+      // Matching respects the dialog filters (date, assignee, call
+      // status) and auth.
       async function fetchCounts(args: {
         from: string | null;
         to: string | null;
         assignee: string;
+        callStatus: string[] | null;
       }): Promise<Map<string, number>> {
         const { data, error } = await supabase.rpc(
           'get_meta_export_form_counts',
@@ -992,6 +994,7 @@ export async function GET(request: Request) {
             p_started_to: args.to,
             p_assignee: args.assignee,
             p_flow_id: !isAllView ? rawTableId : null,
+            p_call_status: args.callStatus,
           }
         );
         if (error) throw new Error(`Counts read failed: ${error.message}`);
@@ -1011,11 +1014,12 @@ export async function GET(request: Request) {
         ? userId
         : serializeAssigneeSelection(assignee);
       const [totals, matching] = await Promise.all([
-        fetchCounts({ from: null, to: null, assignee: totalsAssignee }),
+        fetchCounts({ from: null, to: null, assignee: totalsAssignee, callStatus: null }),
         fetchCounts({
           from: dateRange?.from ?? null,
           to: dateRange?.to ?? null,
           assignee: matchingAssignee,
+          callStatus,
         }),
       ]);
 

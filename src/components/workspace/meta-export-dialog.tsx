@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/select';
 import type { AssigneeMember } from '@/lib/flows/workspace-assignee';
 import { assigneeDisplayName } from '@/lib/flows/workspace-assignee';
+import { CALL_STATUS_OPTIONS } from '@/lib/flows/workspace-defaults';
 import {
   EXPORT_DATE_PRESETS,
   EXPORT_DATE_PRESET_LABELS,
@@ -82,6 +83,7 @@ export function MetaExportDialog(
   const [customTo, setCustomTo] = useState('');
   const [formFilter, setFormFilter] = useState<string>('__all');
   const [assignee, setAssignee] = useState<string>('all');
+  const [callStatus, setCallStatus] = useState<string>('__all');
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState<1 | 2>(1);
   const [columns, setColumns] = useState<
@@ -115,6 +117,7 @@ export function MetaExportDialog(
     if (!open) return;
     setFormFilter('__all');
     setAssignee('all');
+    setCallStatus('__all');
     setPreset('last30');
     setCustomFrom('');
     setCustomTo('');
@@ -167,6 +170,7 @@ export function MetaExportDialog(
             qs.set('dateTo', range.to);
           }
           if (assignee && assignee !== 'all') qs.set('assignee', assignee);
+          if (callStatus !== '__all') qs.set('callStatus', callStatus);
           qs.set('counts', '1');
           const res = await fetch(
             `/api/workspace/meta-export?${qs.toString()}`
@@ -195,6 +199,7 @@ export function MetaExportDialog(
     customFrom,
     customTo,
     assignee,
+    callStatus,
     formIdsKey,
   ]);
 
@@ -246,6 +251,7 @@ export function MetaExportDialog(
     setCustomTo('');
     setFormFilter('__all');
     setAssignee('all');
+    setCallStatus('__all');
   }, []);
 
   // Step-2 scope: the selected form (All view) or the single table.
@@ -282,9 +288,10 @@ export function MetaExportDialog(
         qs.set('dateTo', dateTo);
       }
       if (assignee && assignee !== 'all') qs.set('assignee', assignee);
+      if (callStatus !== '__all') qs.set('callStatus', callStatus);
       return qs;
     },
-    [tableId, isAllView, formFilter, assignee]
+    [tableId, isAllView, formFilter, assignee, callStatus]
   );
 
   const handleNext = useCallback(async () => {
@@ -457,6 +464,10 @@ export function MetaExportDialog(
         : assigneeMember
           ? assigneeDisplayName(assigneeMember)
           : 'Unknown Agent';
+  // Call Status trigger mirrors the Assignment pattern: the closed
+  // trigger renders the human-readable label, never the raw value.
+  const callStatusTriggerLabel =
+    callStatus === '__all' ? 'All Call Statuses' : callStatus;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -592,6 +603,30 @@ export function MetaExportDialog(
                     {teamMembers.map((m) => (
                       <SelectItem key={m.user_id} value={m.user_id}>
                         {assigneeDisplayName(m)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid gap-2">
+                <Label htmlFor="meta-export-call-status">Call Status</Label>
+                <Select
+                  value={callStatus}
+                  onValueChange={(v: string | null) => {
+                    if (typeof v === 'string') setCallStatus(v);
+                  }}
+                >
+                  <SelectTrigger id="meta-export-call-status" className="h-9">
+                    <SelectValue placeholder="All call statuses">
+                      {callStatusTriggerLabel}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__all">All Call Statuses</SelectItem>
+                    {CALL_STATUS_OPTIONS.map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {s}
                       </SelectItem>
                     ))}
                   </SelectContent>

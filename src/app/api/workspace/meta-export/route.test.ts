@@ -123,6 +123,44 @@ function filterMockAssignee(
 }
 
 /**
+ * Call Status mirror of the real RPCs (get_all_meta_leads 179/180 +
+ * get_meta_export_form_counts 187): a run matches when its OWN
+ * flow's Call Status column holds a stored value equal to ANY
+ * listed value. NULL/empty = inactive. Runs with no stored value
+ * never match an active filter.
+ */
+function filterMockByCallStatus(
+  rows: Array<Record<string, unknown>>,
+  params: Record<string, unknown>
+): Array<Record<string, unknown>> {
+  const raw = params.p_call_status as unknown;
+  const wanted = new Set(
+    (Array.isArray(raw) ? raw : []).filter(
+      (v): v is string => typeof v === 'string' && v.trim() !== ''
+    )
+  );
+  if (wanted.size === 0) return rows;
+  const csIds = new Set(
+    h.fields
+      .filter(
+        (f) =>
+          String(f.name ?? '')
+            .trim()
+            .toLowerCase() === 'call status'
+      )
+      .map((f) => f.id)
+  );
+  return rows.filter((r) =>
+    h.values.some(
+      (v) =>
+        v.flow_run_id === r.run_id &&
+        csIds.has(v.field_id) &&
+        wanted.has(v.value_text as string)
+    )
+  );
+}
+
+/**
  * DISTINCT ON (meta_lead_id) mirror for the counts mock: one row
  * per lead (newest started_at wins), so duplicate submissions can
  * never double-count — exactly the SQL contract under test.
@@ -164,6 +202,7 @@ function mockFormCounts(params: Record<string, unknown>) {
   const rawAssignee =
     typeof params.p_assignee === 'string' ? params.p_assignee.trim() : '';
   rows = filterMockAssignee(rows, rawAssignee);
+  rows = filterMockByCallStatus(rows, params);
   const byFlow = new Map<string, number>();
   for (const r of rows)
     byFlow.set(String(r.flow_id), (byFlow.get(String(r.flow_id)) ?? 0) + 1);
@@ -268,6 +307,9 @@ function fakeSupabase() {
       const rawAssignee =
         typeof params.p_assignee === 'string' ? params.p_assignee.trim() : '';
       rows = filterMockAssignee(rows, rawAssignee);
+      // Call Status mirrors the real RPC: the run's own flow Call
+      // Status value must equal ANY listed value.
+      rows = filterMockByCallStatus(rows, params);
       const page = Number(params.p_page ?? 0);
       const pageSize = Number(params.p_page_size ?? 100);
       const total = rows.length;
@@ -2277,6 +2319,190 @@ describe('meta-export - Asia/Kolkata wall-clock dates in Excel', () => {
     expect(v.getTime() - Date.parse('2026-11-27T05:17:29.000Z')).toBe(
       5.5 * 3600 * 1000
     );
+  });
+});
+
+describe('meta-export — Call Status filter', () => {
+  async function book(query: string) {
+    const res = await GET(req(query));
+    expect(res.status).toBe(200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await res.arrayBuffer());
+    return wb;
+  }
+
+  async function getCounts(query: string) {
+    const res = await GET(req(query));
+    expect(res.status).toBe(200);
+    return (await res.json()) as {
+      all: { total: number; matching: number };
+      forms: Array<{ flowId: string; total: number; matching: number }>;
+    };
+  }
+
+  function callStatuses(wb: ExcelJS.Workbook): Array<string | null> {
+    const ws = wb.getWorksheet('Leads')!;
+    const vals = ws.getRow(1).values as unknown[];
+    const idx = (vals as unknown[]).findIndex((v) => v === 'Call Status');
+    expect(idx).toBeGreaterThan(0);
+    const out: Array<string | null> = [];
+    for (let r = 2; r <= ws.rowCount; r += 1) {
+      const v = ws.getRow(r).getCell(idx).value;
+      out.push(v === null || v === undefined ? null : String(v));
+    }
+    return out;
+  }
+
+  function seedCallStatusFlows() {
+    h.profiles = [
+      { user_id: 'u-1', full_name: 'Aarav', account_id: 'acct-1', created_at: '2026-01-01' },
+      { user_id: 'u-2', full_name: 'Bina', account_id: 'acct-1', created_at: '2026-01-02' },
+    ];
+    const std = (flow: string, p: number, extra: Record<string, unknown>) => ({
+      account_id: 'acct-1',
+      flow_id: flow,
+      position: p,
+      default_value: null,
+      ...extra,
+    });
+    h.fields = [
+      std('flow-meta-1', 0, { id: 'f1-asg', name: 'Assigned To', field_type: 'single_select', options: ['Unassigned'] }),
+      std('flow-meta-1', 1, { id: 'f1-call', name: 'Call Status', field_type: 'single_select', options: [...CALL_STATUS_OPTIONS] }),
+      std('flow-meta-2', 0, { id: 'f2-asg', name: 'Assigned To', field_type: 'single_select', options: ['Unassigned'] }),
+      std('flow-meta-2', 1, { id: 'f2-call', name: 'Call Status', field_type: 'single_select', options: [...CALL_STATUS_OPTIONS] }),
+    ];
+    h.rpcRows = [
+      rpcRow({ run_id: 'run-cs-1', flow_id: 'flow-meta-1', meta_lead_id: 'lead-cs-1', started_at: '2026-11-25T10:00:00.000Z', vars: { full_name: 'Aarav' } }),
+      rpcRow({ run_id: 'run-cs-2', flow_id: 'flow-meta-1', meta_lead_id: 'lead-cs-2', started_at: '2026-11-26T10:00:00.000Z', vars: { full_name: 'Bina' } }),
+      rpcRow({ run_id: 'run-cs-3', flow_id: 'flow-meta-2', flow_name: 'Meta Lead Ads · Rajasthan Instant Form', meta_form_db_id: 'mdb-2', meta_lead_id: 'lead-cs-3', started_at: '2026-11-27T10:00:00.000Z', vars: { full_name: 'Chetan' } }),
+      rpcRow({ run_id: 'run-cs-4', flow_id: 'flow-meta-1', meta_lead_id: 'lead-cs-4', started_at: '2026-11-28T10:00:00.000Z', vars: { full_name: 'Divya' } }),
+      rpcRow({ run_id: 'run-cs-5', flow_id: 'flow-meta-2', flow_name: 'Meta Lead Ads · Rajasthan Instant Form', meta_form_db_id: 'mdb-2', meta_lead_id: 'lead-cs-5', started_at: '2026-11-29T10:00:00.000Z', vars: { full_name: 'Esha' } }),
+    ];
+    h.values = [
+      { account_id: 'acct-1', field_id: 'f1-asg', flow_run_id: 'run-cs-1', value_text: 'u-1' },
+      { account_id: 'acct-1', field_id: 'f1-call', flow_run_id: 'run-cs-1', value_text: 'Connected' },
+      { account_id: 'acct-1', field_id: 'f1-asg', flow_run_id: 'run-cs-2', value_text: 'u-2' },
+      { account_id: 'acct-1', field_id: 'f1-call', flow_run_id: 'run-cs-2', value_text: 'Not Answering' },
+      { account_id: 'acct-1', field_id: 'f2-asg', flow_run_id: 'run-cs-3', value_text: 'u-2' },
+      { account_id: 'acct-1', field_id: 'f2-call', flow_run_id: 'run-cs-3', value_text: 'Connected' },
+      { account_id: 'acct-1', field_id: 'f1-asg', flow_run_id: 'run-cs-4', value_text: 'u-1' },
+      { account_id: 'acct-1', field_id: 'f1-call', flow_run_id: 'run-cs-4', value_text: 'Busy' },
+      { account_id: 'acct-1', field_id: 'f2-asg', flow_run_id: 'run-cs-5', value_text: 'u-2' },
+      // run-cs-5 has no Call Status value (missing stays missing).
+    ];
+  }
+
+  it('default exports all otherwise-eligible leads with values intact', async () => {
+    seedCallStatusFlows();
+    const wb = await book('?tableId=all-meta-leads');
+    expect(wb.getWorksheet('Leads')!.rowCount).toBe(6);
+    expect(callStatuses(wb)).toEqual([
+      'Connected',
+      'Not Answering',
+      'Connected',
+      'Busy',
+      null,
+    ]);
+  });
+
+  it('Connected exports only Connected leads', async () => {
+    seedCallStatusFlows();
+    const wb = await book('?tableId=all-meta-leads&callStatus=Connected');
+    expect(wb.getWorksheet('Leads')!.rowCount).toBe(3);
+    expect(callStatuses(wb)).toEqual(['Connected', 'Connected']);
+  });
+
+  it('Not Answering exports only Not Answering leads', async () => {
+    seedCallStatusFlows();
+    const wb = await book('?tableId=all-meta-leads&callStatus=Not%20Answering');
+    expect(wb.getWorksheet('Leads')!.rowCount).toBe(2);
+    expect(callStatuses(wb)).toEqual(['Not Answering']);
+  });
+
+  it('other valid Call Status values work; unknown values match nothing', async () => {
+    seedCallStatusFlows();
+    const busy = await book('?tableId=all-meta-leads&callStatus=Busy');
+    expect(callStatuses(busy)).toEqual(['Busy']);
+    const res = await GET(req('?tableId=all-meta-leads&callStatus=Nope'));
+    expect(res.status).toBe(404);
+  });
+
+  it('missing Call Status values never match an active filter', async () => {
+    seedCallStatusFlows();
+    // run-cs-5 (no stored value) is excluded by any active filter …
+    const wb = await book('?tableId=all-meta-leads&callStatus=Connected');
+    expect(wb.getWorksheet('Leads')!.rowCount).toBe(3);
+    // … but included with an empty cell when unfiltered.
+    const all = await book('?tableId=all-meta-leads');
+    expect(callStatuses(all)).toContain(null);
+  });
+
+  it('combines with Submission Time', async () => {
+    seedCallStatusFlows();
+    const wb = await book(
+      '?tableId=all-meta-leads&callStatus=Connected&dateFrom=2026-11-27T00:00:00.000Z&dateTo=2026-11-30T00:00:00.000Z'
+    );
+    // run-cs-1 (11-25) drops out; run-cs-3 (11-27) stays.
+    expect(callStatuses(wb)).toEqual(['Connected']);
+    expect(wb.getWorksheet('Leads')!.rowCount).toBe(2);
+  });
+
+  it('combines with Assignment', async () => {
+    seedCallStatusFlows();
+    const wb = await book('?tableId=all-meta-leads&callStatus=Connected&assignee=u-1');
+    // run-cs-3 belongs to u-2, so only run-cs-1 remains.
+    expect(wb.getWorksheet('Leads')!.rowCount).toBe(2);
+    expect(callStatuses(wb)).toEqual(['Connected']);
+  });
+
+  it('works with All Forms and with an individual form', async () => {
+    seedCallStatusFlows();
+    const all = await book('?tableId=all-meta-leads&callStatus=Connected');
+    expect(all.getWorksheet('Leads')!.rowCount).toBe(3);
+    const one = await book('?tableId=flow-meta-2&callStatus=Connected');
+    expect(one.getWorksheet('Leads')!.rowCount).toBe(2);
+    expect(callStatuses(one)).toEqual(['Connected']);
+    const single = await book('?tableId=flow-meta-1&callStatus=Busy');
+    expect(callStatuses(single)).toEqual(['Busy']);
+  });
+
+  it('lead counts reflect Call Status while totals stay unfiltered', async () => {
+    seedCallStatusFlows();
+    const counts = await getCounts('?tableId=all-meta-leads&counts=1&callStatus=Connected');
+    expect(counts.all.total).toBe(5);
+    expect(counts.all.matching).toBe(2);
+    const byFlow = new Map(counts.forms.map((f) => [f.flowId, f]));
+    // Totals ignore the filter; matching respects it.
+    expect(byFlow.get('flow-meta-1')).toEqual({ flowId: 'flow-meta-1', total: 3, matching: 1 });
+    expect(byFlow.get('flow-meta-2')).toEqual({ flowId: 'flow-meta-2', total: 2, matching: 1 });
+    // Unfiltered counts are unchanged (matching == total).
+    const plain = await getCounts('?tableId=all-meta-leads&counts=1');
+    expect(plain.all).toEqual({ total: 5, matching: 5 });
+    // Export row count agrees with the filtered count.
+    const wb = await book('?tableId=all-meta-leads&callStatus=Connected');
+    expect(wb.getWorksheet('Leads')!.rowCount - 1).toBe(counts.all.matching);
+  });
+
+  it('restricted agents keep tenant isolation with Call Status', async () => {
+    seedCallStatusFlows();
+    h.role = 'agent';
+    h.restricted = true;
+    h.userId = 'u-1';
+    const wb = await book('?tableId=all-meta-leads&callStatus=Connected');
+    // Forced own assignee (u-1) + Connected → only run-cs-1.
+    expect(wb.getWorksheet('Leads')!.rowCount).toBe(2);
+    expect(callStatuses(wb)).toEqual(['Connected']);
+  });
+
+  it('Call Status column and other filters are unchanged', async () => {
+    seedCallStatusFlows();
+    const wb = await book('?tableId=all-meta-leads&callStatus=Connected');
+    const ws = wb.getWorksheet('Leads')!;
+    const header = (ws.getRow(1).values as unknown[]).map(String);
+    expect(header).toContain('Call Status');
+    // Existing columns keep their values; dropdown validation untouched.
+    const typeIdx = header.findIndex((v) => v === 'Type');
+    expect(ws.getRow(2).getCell(typeIdx).value).toBe('Fresh');
   });
 });
 
