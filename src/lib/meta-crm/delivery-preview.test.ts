@@ -10,9 +10,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   assertPreviewFresh,
+  canonicalWireJson,
   deliveryTypeForKind,
   formatWireJson,
   hashRequestBody,
+  hashRequestBodyAsStored,
   issuePreviewTokenForBody,
   prepareDeliveryPreview,
   previewEndpointFor,
@@ -242,5 +244,90 @@ describe("wire format preservation", () => {
     const displayed = JSON.parse(formatWireJson(body)) as unknown;
     expect(displayed).toEqual(JSON.parse(serializeCrmRequestBody(body)) as unknown);
     expect(hashRequestBody(body)).toBe(hashRequestBody(JSON.parse(serializeCrmRequestBody(body)) as typeof body));
+  });
+
+  it("canonical hash is stable across key order (PostgreSQL JSONB normalizes order)", () => {
+    const body = buildCrmRequestBody(
+      buildCrmEventPayload({
+        eventName: "Qualified",
+        eventTimeIso: BASE.eventTimeIso,
+        metaLeadId: BASE.metaLeadId,
+        match: { em: ["e"], ph: ["p"] },
+      }),
+    );
+    // Simulate the PG JSONB round-trip: keys reordered (length, then bytewise).
+    const pgOrder = (v: unknown): unknown => {
+      if (Array.isArray(v)) return v.map(pgOrder);
+      if (v !== null && typeof v === "object") {
+        const out: Record<string, unknown> = {};
+        for (const k of Object.keys(v as Record<string, unknown>).sort(
+          (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0),
+        )) {
+          out[k] = pgOrder((v as Record<string, unknown>)[k]);
+        }
+        return out;
+      }
+      return v;
+    };
+    const reordered = pgOrder(JSON.parse(serializeCrmRequestBody(body)) as unknown);
+    expect(JSON.stringify(reordered)).not.toBe(serializeCrmRequestBody(body));
+    // Canonical bytes — and therefore the integrity hash — are identical.
+    expect(canonicalWireJson(reordered as typeof body)).toBe(canonicalWireJson(body));
+    expect(hashRequestBody(reordered as typeof body)).toBe(hashRequestBody(body));
+    // The legacy hash re-emits builder-order bytes, so it recognizes
+    // the confirm-time hash however the row round-tripped storage.
+    // (Before the fix this order-sensitive hash was the ONLY check —
+    // that mismatch is exactly the production incident.)
+    expect(hashRequestBodyAsStored(reordered as typeof body)).toBe(hashRequestBodyAsStored(body));
+    expect(hashRequestBodyAsStored(body)).not.toBe(hashRequestBody(body));
+  });
+
+  it("orderAsBuilt reproduces builder emission order from any key order", async () => {
+    const { orderAsBuilt } = await import("./lead-quality");
+    const body = buildCrmRequestBody(
+      buildCrmEventPayload({
+        eventName: "Qualified",
+        eventTimeIso: BASE.eventTimeIso,
+        metaLeadId: BASE.metaLeadId,
+        match: { em: ["e"], ph: ["p"] },
+      }),
+    );
+    const reversed = (v: unknown): unknown => {
+      if (Array.isArray(v)) return v.map(reversed);
+      if (v !== null && typeof v === "object") {
+        const out: Record<string, unknown> = {};
+        for (const k of Object.keys(v as Record<string, unknown>).reverse()) {
+          out[k] = reversed((v as Record<string, unknown>)[k]);
+        }
+        return out;
+      }
+      return v;
+    };
+    const shuffledBody = reversed(
+      JSON.parse(JSON.stringify(body)) as unknown,
+    ) as typeof body;
+    expect(JSON.stringify(shuffledBody)).not.toBe(serializeCrmRequestBody(body));
+    expect(serializeCrmRequestBody(orderAsBuilt(shuffledBody))).toBe(serializeCrmRequestBody(body));
+  });
+
+  it("describeCrmRequestBodyIssue names the failing check without values", async () => {
+    const { describeCrmRequestBodyIssue } = await import("./lead-quality");
+    expect(describeCrmRequestBodyIssue(null)).toBe("body must be an object");
+    expect(describeCrmRequestBodyIssue({ data: [] })).toBe("data must wrap exactly one event");
+    expect(describeCrmRequestBodyIssue({ data: [{ event_name: "Bogus" }] })).toBe(
+      "event_name must be a canonical CRM event",
+    );
+    const body = buildCrmRequestBody(
+      buildCrmEventPayload({
+        eventName: "Qualified",
+        eventTimeIso: BASE.eventTimeIso,
+        metaLeadId: BASE.metaLeadId,
+        match: { em: [], ph: [] },
+      }),
+    );
+    expect(describeCrmRequestBodyIssue(body)).toBeNull();
+    const tampered = JSON.parse(JSON.stringify(body)) as typeof body;
+    (tampered.data[0].user_data as { lead_id: string }).lead_id = "not-digits";
+    expect(describeCrmRequestBodyIssue(tampered)).toBe("user_data.lead_id must be a digit string");
   });
 });

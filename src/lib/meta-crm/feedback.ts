@@ -40,8 +40,8 @@ import { MetaCrmError, verifyDatasetOwnership } from "./datasets";
 import {
   buildCrmEventPayload,
   canonicalEquivalents,
+  describeCrmRequestBodyIssue,
   isCrmEventName,
-  isCrmRequestBody,
   leadQualityToEvent,
   sendCrmEvent,
   sendCrmRequestBody,
@@ -49,7 +49,7 @@ import {
   type CrmEventName,
   type CrmRequestBody,
 } from "./lead-quality";
-import { hashRequestBody } from "./delivery-preview";
+import { hashRequestBody, hashRequestBodyAsStored } from "./delivery-preview";
 import { resolveLeadMatchHashes } from "./matching";
 
 // ---------- config ---------------------------------------------
@@ -691,25 +691,63 @@ export async function persistEventPayloadSnapshot(
 }
 
 /**
- * Resolve the exact request body a drain must transmit for one
- * ledger row. A stored confirmed snapshot (migration 190) always
- * wins — it is the byte-identical payload the user previewed.
- * Legacy rows (NULL snapshot) rebuild deterministically from the
- * stored occurrence + identity, exactly as before.
+ * Validate a stored confirmed payload snapshot for drain-time
+ * transmission. Returns the exact body to send plus which hash
+ * generation it matched:
+ *   * `canonical` — current order-insensitive hash;
+ *   * `legacy` — pre-fix order-sensitive hash (rows confirmed
+ *     before canonical hashing; same confirmed bytes, recognized
+ *     read-only so legitimate history keeps flowing);
+ *   * `none` — snapshot without a recorded hash (shape-checked only).
+ * Anything else reports precisely WHY it cannot be sent
+ * (`no_snapshot` = legacy row → caller rebuilds deterministically).
  */
-export function resolveDrainRequestBody(
-  row: Pick<CrmEventRow, "payload_snapshot" | "payload_hash">,
-): { requestBody: CrmRequestBody; fromSnapshot: boolean; snapshotInvalid: boolean } | null {
+export type DrainSnapshotVerdict =
+  | { ok: true; requestBody: CrmRequestBody; hashKind: "canonical" | "legacy" | "none" }
+  | { ok: false; reason: "no_snapshot" | "schema" | "row_mismatch" | "hash_mismatch"; detail: string };
+
+export function verifyDrainSnapshot(
+  row: Pick<
+    CrmEventRow,
+    "payload_snapshot" | "payload_hash" | "meta_lead_id" | "event_name" | "event_time"
+  >,
+): DrainSnapshotVerdict {
   const snapshot = row.payload_snapshot ?? null;
-  if (snapshot === null || snapshot === undefined) return null;
-  if (!isCrmRequestBody(snapshot)) {
-    return { requestBody: snapshot as CrmRequestBody, fromSnapshot: true, snapshotInvalid: true };
+  if (snapshot === null || snapshot === undefined) {
+    return { ok: false, reason: "no_snapshot", detail: "no confirmed snapshot stored" };
+  }
+  const issue = describeCrmRequestBodyIssue(snapshot);
+  if (issue !== null) {
+    return { ok: false, reason: "schema", detail: issue };
+  }
+  const body = snapshot as CrmRequestBody;
+  const event = body.data[0];
+  // Row binding: the snapshot must describe THIS row's delivery
+  // identity (lead, event, occurrence) — a snapshot attached to
+  // the wrong row must never be transmitted.
+  const rowLead = typeof row.meta_lead_id === "string" ? row.meta_lead_id.trim() : "";
+  if (rowLead === "" || event.user_data.lead_id !== rowLead) {
+    return { ok: false, reason: "row_mismatch", detail: "snapshot lead does not match the ledger row" };
+  }
+  const rowCanonical = toCanonicalEventName(row.event_name);
+  if (rowCanonical === null || rowCanonical !== event.event_name) {
+    return { ok: false, reason: "row_mismatch", detail: "snapshot event does not match the ledger row" };
+  }
+  const rowMs = Date.parse(row.event_time);
+  if (Number.isNaN(rowMs) || Math.floor(rowMs / 1000) !== event.event_time) {
+    return { ok: false, reason: "row_mismatch", detail: "snapshot occurrence does not match the ledger row" };
   }
   const storedHash = typeof row.payload_hash === "string" ? row.payload_hash : null;
-  if (storedHash !== null && storedHash !== hashRequestBody(snapshot)) {
-    return { requestBody: snapshot, fromSnapshot: true, snapshotInvalid: true };
+  if (storedHash === null) {
+    return { ok: true, requestBody: body, hashKind: "none" };
   }
-  return { requestBody: snapshot, fromSnapshot: true, snapshotInvalid: false };
+  if (storedHash === hashRequestBody(body)) {
+    return { ok: true, requestBody: body, hashKind: "canonical" };
+  }
+  if (storedHash === hashRequestBodyAsStored(body)) {
+    return { ok: true, requestBody: body, hashKind: "legacy" };
+  }
+  return { ok: false, reason: "hash_mismatch", detail: "recorded hash matches neither canonical nor stored byte order (possible post-confirm modification)" };
 }
 
 /** A previously recorded event for one dataset + lead + event name. */
@@ -1637,19 +1675,24 @@ export async function drainCrmEventsQueue(
         // alter the previewed bytes. Legacy rows (NULL snapshot)
         // rebuild deterministically from the stored occurrence +
         // identity, exactly as before.
-        const snapshot = resolveDrainRequestBody(row);
-        if (snapshot && snapshot.snapshotInvalid) {
+        const verdict = verifyDrainSnapshot(row);
+        if (verdict.ok === false && verdict.reason !== "no_snapshot") {
           throw new MetaCrmError({
             code: "invalid_input",
-            message: "The stored confirmed payload for this event is invalid and cannot be submitted.",
+            message:
+              verdict.reason === "schema"
+                ? `The stored confirmed payload failed validation (${verdict.detail}) and cannot be submitted.`
+                : verdict.reason === "row_mismatch"
+                  ? `The stored confirmed payload does not belong to this delivery (${verdict.detail}) and cannot be submitted.`
+                  : "The stored confirmed payload does not match its recorded hash and cannot be submitted.",
             status: 400,
           });
         }
-        if (snapshot) {
+        if (verdict.ok) {
           ({ response } = await sendCrmRequestBody({
             datasetId: config.dataset_id,
             accessToken: token,
-            requestBody: snapshot.requestBody,
+            requestBody: verdict.requestBody,
             fetchImpl: opts.fetchImpl ?? fetch,
           }));
         } else {

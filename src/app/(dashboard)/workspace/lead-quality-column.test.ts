@@ -181,8 +181,9 @@ describe("Lead Quality column wiring", () => {
     const replays = read("src/lib/meta-crm/replays.ts");
     expect(replays).toContain("payloadPreview");
     expect(replays).toContain("persistReplayPayloadSnapshot");
-    // Both drains prefer the confirmed snapshot over rebuilding.
-    expect(feedback).toContain("resolveDrainRequestBody");
+    // Both drains validate confirmed snapshots with precise
+    // diagnostics and transmit them identically.
+    expect(feedback).toContain("verifyDrainSnapshot");
     expect(feedback).toContain("persistEventPayloadSnapshot");
     // The confirmation dialog shows the full JSON, never truncated.
     const dialog = read("src/components/workspace/meta-payload-dialog.tsx");

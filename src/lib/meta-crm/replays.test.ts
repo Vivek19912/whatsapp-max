@@ -584,7 +584,8 @@ describe("drainReplayQueue", () => {
     });
     expect(called).toBe(false);
     expect(out).toEqual({ attempted: 1, sent: 0, failed: 0, skipped: 1 });
-    expect(String(db.tables.meta_crm_replays[0].last_error ?? "")).toContain("invalid");
+    // Precise schema reason names the failing field (no PII, no generic error).
+    expect(String(db.tables.meta_crm_replays[0].last_error ?? "")).toContain("event_name must be a canonical CRM event");
   });
 
   it("retries of failed replays resend the stored snapshot (same occurrence, same bytes)", async () => {
@@ -618,6 +619,56 @@ describe("drainReplayQueue", () => {
     expect(retryPreview.requestBody).toEqual(prepared.requestBody);
     expect(typeof retryPreview.previewToken).toBe("string");
     expect(retryPreview.previewToken.length).toBeGreaterThan(0);
+  });
+
+  it("accepts pre-fix replay snapshots after the JSONB round-trip reorders keys", async () => {
+    const { prepareDeliveryPreview, hashRequestBodyAsStored } = await import("./delivery-preview");
+    const { serializeCrmRequestBody } = await import("./lead-quality");
+    const prepared = prepareDeliveryPreview({
+      kind: "replay",
+      accountId: "acct-1",
+      datasetId: Y,
+      eventName: "Qualified",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+      metaLeadId: "123456789012345",
+      match: { em: ["orighash"], ph: [] },
+      originalEventId: "evt-x1",
+    });
+    const pgOrder = (v: unknown): unknown => {
+      if (Array.isArray(v)) return v.map(pgOrder);
+      if (v !== null && typeof v === "object") {
+        const out: Record<string, unknown> = {};
+        for (const k of Object.keys(v as Record<string, unknown>).sort(
+          (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0),
+        )) {
+          out[k] = pgOrder((v as Record<string, unknown>)[k]);
+        }
+        return out;
+      }
+      return v;
+    };
+    const storedSnapshot = pgOrder(JSON.parse(JSON.stringify(prepared.requestBody)));
+    const db = makeDb({
+      meta_crm_events: [sentRow()],
+      meta_crm_config: [configRow()],
+      meta_crm_replays: [
+        seedReplay({
+          payload_snapshot: storedSnapshot as never,
+          payload_hash: hashRequestBodyAsStored(prepared.requestBody),
+        }),
+      ],
+    });
+    const rawBodies: string[] = [];
+    const out = await drainReplayQueue(db, {
+      fetchImpl: (async (_u: unknown, init: unknown) => {
+        rawBodies.push(String((init as { body: string }).body));
+        return jsonResponse({ events_received: 1 });
+      }) as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ attempted: 1, sent: 1, failed: 0, skipped: 0 });
+    expect(rawBodies).toHaveLength(1);
+    expect(JSON.parse(rawBodies[0])).toEqual(JSON.parse(serializeCrmRequestBody(prepared.requestBody)));
+    expect(db.tables.meta_crm_replays[0].status).toBe("sent");
   });
 });
 

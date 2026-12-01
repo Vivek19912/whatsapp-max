@@ -272,22 +272,115 @@ export function buildCrmRequestBody(event: CrmEventPayload): CrmRequestBody {
  * event names only — legacy identifiers are never sent anew.
  */
 export function isCrmRequestBody(value: unknown): value is CrmRequestBody {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return describeCrmRequestBodyIssue(value) === null;
+}
+
+/**
+ * First failing schema check for a stored/parsed request body, or
+ * null when the value is a valid Meta request body. Field names
+ * only — never values — so diagnostics stay free of PII.
+ */
+export function describeCrmRequestBodyIssue(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return "body must be an object";
+  }
   const data = (value as { data?: unknown }).data;
-  if (!Array.isArray(data) || data.length !== 1) return false;
+  if (!Array.isArray(data) || data.length !== 1) {
+    return "data must wrap exactly one event";
+  }
   const event = data[0] as Record<string, unknown>;
-  if (!event || typeof event !== "object" || Array.isArray(event)) return false;
-  if (!isCrmEventName(event.event_name)) return false;
-  if (typeof event.event_time !== "number" || !Number.isFinite(event.event_time)) return false;
-  if (event.action_source !== CRM_ACTION_SOURCE) return false;
+  if (!event || typeof event !== "object" || Array.isArray(event)) {
+    return "event must be an object";
+  }
+  if (!isCrmEventName(event.event_name)) {
+    return "event_name must be a canonical CRM event";
+  }
+  if (typeof event.event_time !== "number" || !Number.isFinite(event.event_time)) {
+    return "event_time must be a unix timestamp number";
+  }
+  if (event.action_source !== CRM_ACTION_SOURCE) {
+    return 'action_source must be "system_generated"';
+  }
   const userData = event.user_data as Record<string, unknown> | null | undefined;
-  if (!userData || typeof userData !== "object" || Array.isArray(userData)) return false;
-  if (typeof userData.lead_id !== "string" || !/^\d+$/.test(userData.lead_id)) return false;
+  if (!userData || typeof userData !== "object" || Array.isArray(userData)) {
+    return "user_data must be an object";
+  }
+  if (typeof userData.lead_id !== "string" || !/^\d+$/.test(userData.lead_id)) {
+    return "user_data.lead_id must be a digit string";
+  }
   const customData = event.custom_data as Record<string, unknown> | null | undefined;
-  if (!customData || typeof customData !== "object" || Array.isArray(customData)) return false;
-  if (customData.lead_event_source !== CRM_LEAD_EVENT_SOURCE) return false;
-  if (customData.event_source !== CRM_EVENT_SOURCE) return false;
-  return true;
+  if (!customData || typeof customData !== "object" || Array.isArray(customData)) {
+    return "custom_data must be an object";
+  }
+  if (customData.lead_event_source !== CRM_LEAD_EVENT_SOURCE) {
+    return 'custom_data.lead_event_source must be "Leadfix"';
+  }
+  if (customData.event_source !== CRM_EVENT_SOURCE) {
+    return 'custom_data.event_source must be "crm"';
+  }
+  return null;
+}
+
+/**
+ * Recursively sort object keys (deterministic, bytewise) so hashes
+ * and wire bytes never depend on insertion order. PostgreSQL
+ * JSONB normalizes stored key order (length, then bytewise), which
+ * differs from the in-memory builder order — canonicalization
+ * keeps confirm-time and drain-time hashes identical across the
+ * storage round-trip. Arrays keep their order; scalars pass
+ * through untouched.
+ */
+export function canonicalizeJson<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((v) => canonicalizeJson(v)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      out[key] = canonicalizeJson((value as Record<string, unknown>)[key]);
+    }
+    return out as unknown as T;
+  }
+  return value;
+}
+
+/**
+ * Reorder a request body into the builder's emission order
+ * (`buildCrmEventPayload`/`buildCrmRequestBody`): event keys
+ * [event_name, event_time, action_source, user_data, custom_data],
+ * user_data [lead_id, em, ph], custom_data
+ * [lead_event_source, event_source]. Used ONLY to recognize
+ * pre-fix confirmed hashes, which cover the builder-order bytes
+ * (the canonical hash did not exist yet). Unknown extra keys are
+ * appended sorted, so genuinely foreign shapes never collide.
+ * Must mirror the builders above — pinned by test.
+ */
+export function orderAsBuilt(body: CrmRequestBody): CrmRequestBody {
+  const pick = (o: Record<string, unknown>, keys: string[]): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const k of keys) {
+      if (k in o) out[k] = o[k];
+    }
+    for (const k of Object.keys(o).sort()) {
+      if (!(k in out)) out[k] = o[k];
+    }
+    return out;
+  };
+  const rawData = (body as unknown as { data?: unknown }).data;
+  const src = (Array.isArray(rawData) ? rawData[0] : {}) as Record<string, unknown>;
+  const userData = (src.user_data ?? {}) as Record<string, unknown>;
+  const customData = (src.custom_data ?? {}) as Record<string, unknown>;
+  return {
+    data: [
+      {
+        event_name: src.event_name,
+        event_time: src.event_time,
+        action_source: src.action_source,
+        user_data: pick(userData, ["lead_id", "em", "ph"]),
+        custom_data: pick(customData, ["lead_event_source", "event_source"]),
+      },
+    ],
+  } as unknown as CrmRequestBody;
 }
 
 /** Upper bound for Meta Lead ID digits (docs: 15–17 digits; 20 caps abuse without blocking valid ids). */

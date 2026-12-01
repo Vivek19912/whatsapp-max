@@ -34,6 +34,7 @@ import {
   getCrmFeedbackConfig,
   isFlowAllowedForCrm,
   isMissingPayloadSnapshotColumn,
+  verifyDrainSnapshot,
 } from "./feedback";
 import {
   CRM_EVENT_SOURCE,
@@ -652,27 +653,26 @@ export async function drainReplayQueue(
         // never rebuilt. Legacy rows (NULL snapshot) rebuild
         // deterministically from the pinned destination + original
         // occurrence + current match hashes, exactly as before.
-        const stored = (row as ReplayRow).payload_snapshot ?? null;
-        if (stored !== null && stored !== undefined) {
-          if (!isCrmRequestBody(stored)) {
-            throw new MetaCrmError({
-              code: "invalid_input",
-              message: "The stored confirmed payload for this replay is invalid and cannot be submitted.",
-              status: 400,
-            });
-          }
-          const storedHash = typeof row.payload_hash === "string" ? row.payload_hash : null;
-          if (storedHash !== null && storedHash !== hashRequestBody(stored)) {
-            throw new MetaCrmError({
-              code: "invalid_input",
-              message: "The stored confirmed payload for this replay is invalid and cannot be submitted.",
-              status: 400,
-            });
-          }
+        // The verdict accepts canonical hashes and (read-only,
+        // for pre-fix rows) legacy order-sensitive hashes.
+        const verdict = verifyDrainSnapshot(row);
+        if (verdict.ok === false && verdict.reason !== "no_snapshot") {
+          throw new MetaCrmError({
+            code: "invalid_input",
+            message:
+              verdict.reason === "schema"
+                ? `The stored confirmed payload failed validation (${verdict.detail}) and cannot be submitted.`
+                : verdict.reason === "row_mismatch"
+                  ? `The stored confirmed payload does not belong to this delivery (${verdict.detail}) and cannot be submitted.`
+                  : "The stored confirmed payload does not match its recorded hash and cannot be submitted.",
+            status: 400,
+          });
+        }
+        if (verdict.ok) {
           ({ response } = await sendCrmRequestBody({
             datasetId: destination,
             accessToken: token,
-            requestBody: stored,
+            requestBody: verdict.requestBody,
             fetchImpl: opts.fetchImpl ?? fetch,
           }));
         } else {

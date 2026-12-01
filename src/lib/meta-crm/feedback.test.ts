@@ -681,7 +681,8 @@ describe("drainCrmEventsQueue", () => {
     });
     expect(out).toEqual({ attempted: 1, sent: 0, failed: 0, skipped: 1 });
     expect(tables.meta_crm_events[0].status).toBe("skipped");
-    expect(String(tables.meta_crm_events[0].last_error)).toContain("invalid");
+    // Precise schema reason names the failing field (no PII, no generic error).
+    expect(String(tables.meta_crm_events[0].last_error)).toContain("event_name must be a canonical CRM event");
   });
 
   it("persists the confirmed snapshot on fresh enqueue for exact drain delivery", async () => {
@@ -715,6 +716,134 @@ describe("drainCrmEventsQueue", () => {
     const row = tables.meta_crm_events.find((r) => r.id === out.eventId);
     expect(row?.payload_snapshot).toEqual(prepared.requestBody);
     expect(row?.payload_hash).toBe(prepared.payloadHash);
+  });
+
+  it("accepts pre-fix snapshots (builder-order hash) after the JSONB round-trip reorders keys", async () => {
+    const { prepareDeliveryPreview, hashRequestBodyAsStored } = await import("./delivery-preview");
+    const { serializeCrmRequestBody } = await import("./lead-quality");
+    const prepared = prepareDeliveryPreview({
+      kind: "transition",
+      accountId: "acct-1",
+      datasetId: "1830596054845292",
+      eventName: "Interested",
+      eventTimeIso: "2026-12-01T16:18:19.708Z",
+      metaLeadId: "1044205305379009",
+      match: { em: ["orighash"], ph: [] },
+    });
+    // Simulate PostgreSQL JSONB storage: keys reordered (length,
+    // then bytewise) exactly as production read-back shows.
+    const pgOrder = (v: unknown): unknown => {
+      if (Array.isArray(v)) return v.map(pgOrder);
+      if (v !== null && typeof v === "object") {
+        const out: Record<string, unknown> = {};
+        for (const k of Object.keys(v as Record<string, unknown>).sort(
+          (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0),
+        )) {
+          out[k] = pgOrder((v as Record<string, unknown>)[k]);
+        }
+        return out;
+      }
+      return v;
+    };
+    const storedSnapshot = pgOrder(JSON.parse(JSON.stringify(prepared.requestBody)));
+    // The pre-fix stored hash covers builder-order bytes.
+    const legacyHash = hashRequestBodyAsStored(prepared.requestBody);
+    expect(legacyHash).not.toBe(prepared.payloadHash);
+    const rawBodies: string[] = [];
+    const { db, tables } = makeDb({
+      meta_crm_events: [
+        seedEvent({
+          event_name: "Interested",
+          event_time: "2026-12-01T16:18:19.708Z",
+          meta_lead_id: "1044205305379009",
+          payload_snapshot: storedSnapshot as never,
+          payload_hash: legacyHash,
+        }),
+      ],
+      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "1830596054845292", access_token: encrypt(CRM_TOKEN) }],
+    });
+    const out = await drainCrmEventsQueue(db, {
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        rawBodies.push(String(init.body));
+        return jsonResponse({ events_received: 1 });
+      }) as unknown as typeof fetch,
+    });
+    // The legitimate confirmed delivery flows — no silent skip.
+    expect(out).toEqual({ attempted: 1, sent: 1, failed: 0, skipped: 0 });
+    expect(rawBodies).toHaveLength(1);
+    // The transmitted content is exactly the confirmed payload.
+    expect(JSON.parse(rawBodies[0])).toEqual(JSON.parse(serializeCrmRequestBody(prepared.requestBody)));
+    expect(tables.meta_crm_events[0].status).toBe("sent");
+  });
+
+  it("skips genuinely tampered snapshots with a precise hash-mismatch reason", async () => {
+    const { prepareDeliveryPreview } = await import("./delivery-preview");
+    const prepared = prepareDeliveryPreview({
+      kind: "transition",
+      accountId: "acct-1",
+      datasetId: "1830596054845292",
+      eventName: "Qualified",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+      metaLeadId: "1176464514919762",
+      match: { em: ["orighash"], ph: [] },
+    });
+    // Tamper with the match hashes: identity still binds to the row,
+    // but the bytes no longer match the recorded hash.
+    const tampered = JSON.parse(JSON.stringify(prepared.requestBody)) as {
+      data: Array<{ user_data: { em: string[] } }>;
+    };
+    tampered.data[0].user_data.em = ["attackerhash"];
+    const { db, tables } = makeDb({
+      meta_crm_events: [
+        seedEvent({
+          payload_snapshot: tampered as never,
+          payload_hash: prepared.payloadHash,
+        }),
+      ],
+      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "1830596054845292", access_token: encrypt(CRM_TOKEN) }],
+    });
+    const out = await drainCrmEventsQueue(db, {
+      fetchImpl: (async () => {
+        throw new Error("must not call Meta");
+      }) as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ attempted: 1, sent: 0, failed: 0, skipped: 1 });
+    expect(tables.meta_crm_events[0].status).toBe("skipped");
+    expect(String(tables.meta_crm_events[0].last_error)).toContain("recorded hash");
+  });
+
+  it("skips snapshots attached to the wrong row with a precise row-mismatch reason", async () => {
+    const { prepareDeliveryPreview } = await import("./delivery-preview");
+    const prepared = prepareDeliveryPreview({
+      kind: "transition",
+      accountId: "acct-1",
+      datasetId: "1830596054845292",
+      eventName: "Qualified",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+      metaLeadId: "1176464514919762",
+      match: { em: [], ph: [] },
+    });
+    // Valid shape and hash, but the occurrence was swapped: binding fails.
+    const tampered = JSON.parse(JSON.stringify(prepared.requestBody)) as {
+      data: Array<{ event_time: number }>;
+    };
+    tampered.data[0].event_time += 3600;
+    const { db, tables } = makeDb({
+      meta_crm_events: [
+        seedEvent({
+          payload_snapshot: tampered as never,
+          payload_hash: prepared.payloadHash,
+        }),
+      ],
+      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "1830596054845292", access_token: encrypt(CRM_TOKEN) }],
+    });
+    const out = await drainCrmEventsQueue(db, {
+      fetchImpl: (async () => {
+        throw new Error("must not call Meta");
+      }) as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ attempted: 1, sent: 0, failed: 0, skipped: 1 });
+    expect(String(tables.meta_crm_events[0].last_error)).toContain("does not belong to this delivery");
   });
 });
 

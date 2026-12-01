@@ -40,6 +40,8 @@ import { MetaCrmError } from "./datasets";
 import {
   buildCrmEventPayload,
   buildCrmRequestBody,
+  canonicalizeJson,
+  orderAsBuilt,
   serializeCrmRequestBody,
   type CrmEventName,
   type CrmRequestBody,
@@ -201,9 +203,40 @@ function base64UrlDecode(segment: string): string {
   return Buffer.from(segment, "base64url").toString("utf8");
 }
 
-/** SHA-256 hex over the EXACT wire bytes Meta receives. */
+/** SHA-256 hex over the exact wire bytes Meta receives. */
+function wireBytes(body: CrmRequestBody): string {
+  return serializeCrmRequestBody(body);
+}
+
+/**
+ * Canonical wire bytes: keys sorted recursively, so the hash is
+ * identical however the object was ordered in memory or by
+ * PostgreSQL JSONB (which normalizes key order on storage,
+ * differently from the builder's insertion order). Arrays keep
+ * their order; values are untouched.
+ */
+export function canonicalWireJson(body: CrmRequestBody): string {
+  return wireBytes(canonicalizeJson(body) as CrmRequestBody);
+}
+
+/**
+ * SHA-256 over the CANONICAL wire bytes — the single integrity
+ * hash for confirm-time and drain-time. Order-insensitive, so a
+ * storage round-trip can never invalidate a confirmed payload.
+ */
 export function hashRequestBody(body: CrmRequestBody): string {
-  return createHash("sha256").update(serializeCrmRequestBody(body), "utf8").digest("hex");
+  return createHash("sha256").update(canonicalWireJson(body), "utf8").digest("hex");
+}
+
+/**
+ * Pre-fix order-sensitive hash — recognizes snapshots confirmed
+ * before canonical hashing by re-emitting the builder-order bytes
+ * (see `orderAsBuilt`) and hashing those. Used ONLY as a
+ * read-only fallback when validating those legacy rows; never
+ * issued for new previews.
+ */
+export function hashRequestBodyAsStored(body: CrmRequestBody): string {
+  return createHash("sha256").update(wireBytes(orderAsBuilt(body) as CrmRequestBody), "utf8").digest("hex");
 }
 
 /**
