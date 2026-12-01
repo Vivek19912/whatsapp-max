@@ -5,6 +5,8 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { prepareDeliveryPreview } from "@/lib/meta-crm/delivery-preview";
+
 const h = vi.hoisted(() => ({
   accountId: "acct-1",
   userId: "admin-1",
@@ -162,6 +164,7 @@ function fakeDb() {
 const { GET: configGet, PUT: configPut } = await import("./config/route");
 const { GET: eventsGet } = await import("./events/route");
 const { POST: retryPost } = await import("./events/retry/route");
+const { GET: retryPreviewGet } = await import("./events/retry-preview/route");
 
 beforeEach(() => {
   h.accountId = "acct-1";
@@ -686,6 +689,19 @@ describe("POST /api/integrations/meta-crm/events/retry", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
+  const OCCURRENCE = "2026-11-22T10:00:00.000Z";
+  function retryToken(rowId: string) {
+    return prepareDeliveryPreview({
+      kind: "retry-ledger",
+      accountId: "acct-1",
+      datasetId: "1830596054845292",
+      eventName: "Qualified",
+      eventTimeIso: OCCURRENCE,
+      metaLeadId: "1133748386126059",
+      match: { em: [], ph: [] },
+      rowId,
+    }).previewToken;
+  }
 
   it("requeues failed events preserving identity", async () => {
     h.tables.meta_crm_events = [
@@ -695,10 +711,15 @@ describe("POST /api/integrations/meta-crm/events/retry", () => {
         status: "failed",
         attempts: 8,
         event_uuid: "uuid-f",
+        event_name: "Qualified",
+        event_time: OCCURRENCE,
+        meta_lead_id: "1133748386126059",
+        dataset_id: "1830596054845292",
+        flow_run_id: "run-9",
       },
     ];
     // dynamic import of trigger schedules after(); swallow outside scope
-    const res = await retryPost(post({ event_id: "evt-f" }));
+    const res = await retryPost(post({ event_id: "evt-f", preview_token: retryToken("evt-f") }));
     expect(res.status).toBe(200);
     const row = h.tables.meta_crm_events[0];
     expect(row.status).toBe("pending");
@@ -706,18 +727,111 @@ describe("POST /api/integrations/meta-crm/events/retry", () => {
     expect(row.event_uuid).toBe("uuid-f");
   });
 
+  it("refuses to requeue without a preview token (no payload seen, no write)", async () => {
+    h.tables.meta_crm_events = [
+      {
+        id: "evt-f",
+        account_id: "acct-1",
+        status: "failed",
+        event_name: "Qualified",
+        event_time: OCCURRENCE,
+        meta_lead_id: "1133748386126059",
+        dataset_id: "1830596054845292",
+      },
+    ];
+    const res = await retryPost(post({ event_id: "evt-f" }));
+    expect(res.status).toBe(400);
+    expect(h.tables.meta_crm_events[0].status).toBe("failed");
+  });
+
   it("refuses sent rows and foreign rows", async () => {
     h.tables.meta_crm_events = [
-      { id: "evt-s", account_id: "acct-1", status: "sent", event_uuid: "u" },
+      {
+        id: "evt-s",
+        account_id: "acct-1",
+        status: "sent",
+        event_uuid: "u",
+        event_name: "Qualified",
+        event_time: OCCURRENCE,
+        meta_lead_id: "1133748386126059",
+        dataset_id: "1830596054845292",
+      },
     ];
-    const res = await retryPost(post({ event_id: "evt-s" }));
+    const res = await retryPost(post({ event_id: "evt-s", preview_token: retryToken("evt-s") }));
     expect(res.status).toBe(400);
-    const missing = await retryPost(post({ event_id: "nope" }));
+    const missing = await retryPost(post({ event_id: "nope", preview_token: retryToken("nope") }));
     expect(missing.status).toBe(404);
     h.tables.meta_crm_events = [
       { id: "evt-x", account_id: "acct-2", status: "failed", event_uuid: "u" },
     ];
-    const foreign = await retryPost(post({ event_id: "evt-x" }));
+    const foreign = await retryPost(post({ event_id: "evt-x", preview_token: retryToken("evt-x") }));
     expect(foreign.status).toBe(404);
+  });
+});
+
+describe("GET /api/integrations/meta-crm/events/retry-preview", () => {
+  const OCCURRENCE = "2026-11-22T10:00:00.000Z";
+  const get = (q: string) =>
+    new Request(`https://app.test/api/integrations/meta-crm/events/retry-preview?${q}`);
+
+  it("previews the exact resend bytes for a failed event (read-only)", async () => {
+    h.tables.meta_crm_events = [
+      {
+        id: "evt-f",
+        account_id: "acct-1",
+        status: "failed",
+        event_name: "Qualified",
+        event_time: OCCURRENCE,
+        meta_lead_id: "1133748386126059",
+        dataset_id: "1830596054845292",
+      },
+    ];
+    const res = await retryPreviewGet(get("event_id=evt-f"));
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      ok: boolean;
+      sendable: boolean;
+      deliveryType: string;
+      endpoint: string;
+      requestBody: { data: Array<{ event_name: string; event_time: number }> };
+      previewToken: string;
+      payloadHash: string;
+    };
+    expect(json.ok).toBe(true);
+    expect(json.sendable).toBe(true);
+    expect(json.deliveryType).toBe("Retry");
+    expect(json.endpoint).toContain("/1830596054845292/events");
+    expect(json.requestBody.data).toHaveLength(1);
+    expect(json.requestBody.data[0].event_name).toBe("Qualified");
+    expect(json.requestBody.data[0].event_time).toBe(Math.floor(Date.parse(OCCURRENCE) / 1000));
+    expect(typeof json.previewToken).toBe("string");
+    expect(json.payloadHash).toMatch(/^[0-9a-f]{64}$/);
+    // Read-only: the row is untouched.
+    expect(h.tables.meta_crm_events[0].status).toBe("failed");
+  });
+
+  it("refuses non-retryable rows and requires exactly one id", async () => {
+    h.tables.meta_crm_events = [
+      {
+        id: "evt-s",
+        account_id: "acct-1",
+        status: "sent",
+        event_name: "Qualified",
+        event_time: OCCURRENCE,
+        meta_lead_id: "1133748386126059",
+        dataset_id: "1830596054845292",
+      },
+    ];
+    const sent = (await (await retryPreviewGet(get("event_id=evt-s"))).json()) as {
+      sendable: boolean;
+    };
+    expect(sent.sendable).toBe(false);
+    expect((await retryPreviewGet(get(""))).status).toBe(400);
+    expect((await retryPreviewGet(get("event_id=a&replay_id=b"))).status).toBe(400);
+  });
+
+  it("requires the admin role", async () => {
+    h.role = "viewer";
+    expect((await retryPreviewGet(get("event_id=evt-f"))).status).toBe(403);
   });
 });

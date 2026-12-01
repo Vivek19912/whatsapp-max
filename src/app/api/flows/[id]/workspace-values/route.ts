@@ -13,7 +13,9 @@ import {
   validateAssigneeValue,
 } from "@/lib/flows/workspace-assignee";
 import { isLeadQualityField } from "@/lib/flows/workspace-defaults";
-import { LEAD_QUALITY_OPTIONS } from "@/lib/meta-crm/lead-quality";
+import { LEAD_QUALITY_OPTIONS, leadQualityToEvent } from "@/lib/meta-crm/lead-quality";
+import { MetaCrmError } from "@/lib/meta-crm/datasets";
+import type { ConfirmedTransition } from "@/lib/meta-crm/preview";
 import { recordWorkspaceStatusChanged } from "@/lib/meta-capi/triggers";
 
 /**
@@ -86,7 +88,11 @@ export async function PUT(
     // passes triggerCrmEvent when the salesperson picks an option.
     // Programmatic saves (imports, syncs, retries) omit it and
     // stay send-free, as do clears and unchanged re-saves below.
+    // When a mapped event WOULD be sent, a signed preview_token
+    // (from GET .../meta-crm/preview?to_quality=) is required:
+    // the user must see the exact payload before any submission.
     const triggerCrmEvent = body.triggerCrmEvent === true;
+    const previewToken = body.preview_token;
 
     const field = await loadField(supabase, accountId, id, fieldId);
     if (!field) {
@@ -277,6 +283,52 @@ export async function PUT(
       return NextResponse.json({ value: null, sheetsSync });
     }
 
+    // Exact-payload gate: a mapped Lead Quality change that would
+    // submit a Meta event requires the signed preview token BEFORE
+    // any write. The token proves the user saw the complete
+    // payload; verification rebuilds from live state and requires
+    // byte-identical bytes. Cancel/stale/expired previews never
+    // reach the save below — zero writes, zero sends.
+    let confirmedTransition: ConfirmedTransition | null = null;
+    if (
+      isLeadQualityField(field) &&
+      triggerCrmEvent &&
+      stored !== previous &&
+      leadQualityToEvent(stored) !== null
+    ) {
+      if (typeof previewToken !== "string" || previewToken.trim() === "") {
+        return NextResponse.json(
+          {
+            error: "preview_token is required. Fetch the payload preview first.",
+            reason: "preview_required",
+          },
+          { status: 400 },
+        );
+      }
+      try {
+        const { verifyTransitionTokenForSave } = await import(
+          "@/lib/meta-crm/preview"
+        );
+        confirmedTransition = await verifyTransitionTokenForSave(supabase, {
+          accountId,
+          flowId: id,
+          runId,
+          stored,
+          previous,
+          previewToken,
+        });
+      } catch (err) {
+        if (err instanceof MetaCrmError) {
+          const status = err.status === 409 || err.status === 410 ? err.status : 400;
+          return NextResponse.json(
+            { error: err.message, reason: err.code, code: err.code },
+            { status },
+          );
+        }
+        throw err;
+      }
+    }
+
     const { data, error } = await supabase
       .from("workspace_values")
       .upsert(
@@ -309,12 +361,13 @@ export async function PUT(
       console.error("[meta-capi] workspace trigger failed:", err);
     }
 
-    // Meta CRM feedback — AUTOMATIC send on explicit Lead Quality
-    // selection. Saving a status through the Lead Quality dropdown
-    // (triggerCrmEvent: true) enqueues the mapped event through the
+    // Meta CRM feedback — CONFIRMED send on explicit Lead Quality
+    // selection. The status above saved only after the preview
+    // token verified; this enqueues the mapped event through the
     // EXISTING durable outbox (same ledger, same UNIQUE dedup, same
-    // drain); selecting, clearing, or re-saving without the flag
-    // never enqueues. No new pipeline, no second send path: gated
+    // drain) with the CONFIRMED payload snapshot, so the drain
+    // transmits the previewed bytes identically. Selecting,
+    // clearing, or re-saving without the flag never enqueues. Gated
     // states (disabled, unmapped, non-Meta, unselected table) only
     // store the status, and duplicates resolve to the recorded
     // delivery state instead of a new Meta request.
@@ -335,6 +388,11 @@ export async function PUT(
       triggerCrmEvent
     ) {
       try {
+        // A mapped change always carries a verified token (gated
+        // above before the save); unmapped values keep the legacy
+        // save-only path. The token pins the exact occurrence —
+        // never the save moment — and the exact previewed bytes.
+        const confirmed = confirmedTransition;
         const { enqueueLeadQualityEvent } = await import("@/lib/meta-crm/feedback");
         const outcome = await enqueueLeadQualityEvent(supabaseAdmin(), {
           accountId,
@@ -342,8 +400,14 @@ export async function PUT(
           runId,
           fromQuality: previous ?? "",
           toQuality: storedValue,
-          eventTimeIso: new Date().toISOString(),
+          eventTimeIso: confirmed?.claims.eventTimeIso ?? new Date().toISOString(),
           actorUserId: userId,
+          ...(confirmed
+            ? {
+                payloadSnapshot: confirmed.confirmedBody,
+                payloadHash: confirmed.claims.payloadHash,
+              }
+            : {}),
         });
         if (outcome.enqueued && !outcome.deduplicated) {
           const { scheduleCrmDrainSoon } = await import("@/lib/meta-crm/trigger");

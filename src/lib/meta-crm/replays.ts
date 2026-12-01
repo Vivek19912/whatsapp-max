@@ -33,15 +33,27 @@ import {
   getCrmAccessToken,
   getCrmFeedbackConfig,
   isFlowAllowedForCrm,
+  isMissingPayloadSnapshotColumn,
 } from "./feedback";
 import {
   CRM_EVENT_SOURCE,
   CRM_LEAD_EVENT_SOURCE,
   buildCrmEventPayload,
   isCrmEventName,
+  isCrmRequestBody,
   sendCrmEvent,
+  sendCrmRequestBody,
   toCanonicalEventName,
+  type CrmRequestBody,
 } from "./lead-quality";
+import {
+  deliveryTypeForKind,
+  hashRequestBody,
+  issuePreviewTokenForBody,
+  prepareDeliveryPreview,
+  type DeliveryTypeLabel,
+  type PreparedDeliveryPreview,
+} from "./delivery-preview";
 import { resolveLeadMatchHashes } from "./matching";
 import { MetaCrmError } from "./datasets";
 import { isUniqueViolation } from "./store";
@@ -76,6 +88,15 @@ export interface ReplayRow {
   requested_by: string | null;
   created_at: string;
   updated_at: string;
+  /**
+   * Immutable confirmed request body (migration 190), stored at
+   * confirm time. The drain transmits this byte-identically
+   * instead of rebuilding. NULL on pre-190 rows (legacy rebuild
+   * path) and on rows the query did not select.
+   */
+  payload_snapshot?: unknown;
+  /** SHA-256 over the exact wire bytes of `payload_snapshot`. */
+  payload_hash?: string | null;
 }
 
 export interface ReplayInfo {
@@ -99,6 +120,20 @@ export interface ReplayEligibility {
   reason: string | null;
   message: string;
   info: ReplayInfo | null;
+  /**
+   * Exact-payload prepare for the confirmation dialog. Present
+   * only when eligible: the COMPLETE backend-built request body
+   * for the destination dataset plus the signed preview token the
+   * confirm endpoint redeems. Never touches Meta.
+   */
+  payloadPreview: {
+    requestBody: CrmRequestBody;
+    payloadHash: string;
+    previewToken: string;
+    deliveryType: DeliveryTypeLabel;
+    eventTime: number;
+    expiresAt: number;
+  } | null;
 }
 
 export type EnqueueReplayOutcome =
@@ -137,7 +172,7 @@ export async function getReplayEligibility(
 ): Promise<ReplayEligibility> {
   const originalId = args.originalEventId.trim();
   if (!originalId) {
-    return { eligible: false, reason: "missing_original", message: "Select a historical event first.", info: null };
+    return { eligible: false, reason: "missing_original", message: "Select a historical event first.", info: null, payloadPreview: null };
   }
 
   const { data: original, error: origErr } = await db
@@ -150,13 +185,14 @@ export async function getReplayEligibility(
     .maybeSingle();
   if (origErr) throw origErr;
   if (!original || !isRecord(original)) {
-    return { eligible: false, reason: "missing_original", message: "Historical event not found for this workspace.", info: null };
+    return { eligible: false, reason: "missing_original", message: "Historical event not found for this workspace.", info: null, payloadPreview: null };
   }
   const row = original as {
     id?: unknown;
     meta_lead_id?: unknown;
     event_name?: unknown;
     flow_id?: unknown;
+    flow_run_id?: unknown;
     from_quality?: unknown;
     to_quality?: unknown;
     event_time?: unknown;
@@ -165,7 +201,7 @@ export async function getReplayEligibility(
     status?: unknown;
   };
   if (typeof row.id !== "string" || typeof row.meta_lead_id !== "string") {
-    return { eligible: false, reason: "missing_original", message: "Historical event not found for this workspace.", info: null };
+    return { eligible: false, reason: "missing_original", message: "Historical event not found for this workspace.", info: null, payloadPreview: null };
   }
   if (row.status !== "sent") {
     return {
@@ -173,22 +209,23 @@ export async function getReplayEligibility(
       reason: "not_sent",
       message: "Only events already sent to Meta can be replayed to a new dataset.",
       info: null,
+      payloadPreview: null,
     };
   }
   if (!isCrmEventName(row.event_name) && toCanonicalEventName(row.event_name as string) === null) {
-    return { eligible: false, reason: "unmapped", message: "This historical event has no mappable event name.", info: null };
+    return { eligible: false, reason: "unmapped", message: "This historical event has no mappable event name.", info: null, payloadPreview: null };
   }
   const canonicalEvent = toCanonicalEventName(row.event_name as string);
   if (!canonicalEvent) {
-    return { eligible: false, reason: "unmapped", message: "This historical event has no mappable event name.", info: null };
+    return { eligible: false, reason: "unmapped", message: "This historical event has no mappable event name.", info: null, payloadPreview: null };
   }
   if (!row.meta_lead_id.trim()) {
-    return { eligible: false, reason: "no_meta_lead", message: "This historical event has no Meta Lead ID to resubmit.", info: null };
+    return { eligible: false, reason: "no_meta_lead", message: "This historical event has no Meta Lead ID to resubmit.", info: null, payloadPreview: null };
   }
 
   const config = await getCrmFeedbackConfig(db, args.accountId);
   if (!config || !config.enabled || !config.dataset_id) {
-    return { eligible: false, reason: "disabled", message: "CRM feedback is disabled or has no dataset configured.", info: null };
+    return { eligible: false, reason: "disabled", message: "CRM feedback is disabled or has no dataset configured.", info: null, payloadPreview: null };
   }
   const destination = config.dataset_id;
   if (destination === row.dataset_id) {
@@ -197,15 +234,16 @@ export async function getReplayEligibility(
       reason: "same_dataset",
       message: "This event was already sent to the currently configured dataset.",
       info: null,
+      payloadPreview: null,
     };
   }
   if (!(await isFlowAllowedForCrm(db, args.accountId, typeof row.flow_id === "string" ? row.flow_id : null))) {
-    return { eligible: false, reason: "table_not_selected", message: TABLE_NOT_SELECTED_MESSAGE, info: null };
+    return { eligible: false, reason: "table_not_selected", message: TABLE_NOT_SELECTED_MESSAGE, info: null, payloadPreview: null };
   }
   try {
     await getCrmAccessToken(db, args.accountId);
   } catch {
-    return { eligible: false, reason: "no_token", message: "No Meta CRM access token is configured for this workspace.", info: null };
+    return { eligible: false, reason: "no_token", message: "No Meta CRM access token is configured for this workspace.", info: null, payloadPreview: null };
   }
 
   const { data: existing } = await db
@@ -237,6 +275,7 @@ export async function getReplayEligibility(
         status: "sent",
         sentAt: typeof prior.sent_at === "string" ? prior.sent_at : null,
       },
+      payloadPreview: null,
     };
   }
 
@@ -259,13 +298,103 @@ export async function getReplayEligibility(
       status: asReplayStatus(priorStatus),
       sentAt: typeof prior?.sent_at === "string" ? (prior.sent_at as string) : null,
     },
+    payloadPreview: await buildReplayPayloadPreview(db, {
+      accountId: args.accountId,
+      originalEventId: row.id,
+      canonicalEvent,
+      eventTimeIso: typeof row.event_time === "string" ? row.event_time : "",
+      metaLeadId: row.meta_lead_id,
+      destinationDatasetId: destination,
+      runId: typeof row.flow_run_id === "string" ? row.flow_run_id : "",
+    }),
   };
+}
+
+/**
+ * Build the exact cross-dataset payload preview for one replay:
+ * the ORIGINAL occurrence timestamp (preserved, never refreshed)
+ * with the destination dataset and current match hashes — the
+ * same inputs the drain transmits. Read-only.
+ */
+async function buildReplayPayloadPreview(
+  db: SupabaseClient,
+  args: {
+    accountId: string;
+    originalEventId: string;
+    canonicalEvent: string;
+    eventTimeIso: string;
+    metaLeadId: string;
+    destinationDatasetId: string;
+    runId: string;
+  },
+): Promise<ReplayEligibility["payloadPreview"]> {
+  try {
+    const match = await resolveLeadMatchHashes(db, { accountId: args.accountId, runId: args.runId });
+    const prepared = prepareDeliveryPreview({
+      kind: "replay",
+      accountId: args.accountId,
+      datasetId: args.destinationDatasetId,
+      eventName: args.canonicalEvent as CrmRequestBody["data"][number]["event_name"],
+      eventTimeIso: args.eventTimeIso,
+      metaLeadId: args.metaLeadId,
+      match: { em: match.em, ph: match.ph },
+      originalEventId: args.originalEventId,
+    });
+    return {
+      requestBody: prepared.requestBody,
+      payloadHash: prepared.payloadHash,
+      previewToken: prepared.previewToken,
+      deliveryType: deliveryTypeForKind("replay"),
+      eventTime: prepared.eventTime,
+      expiresAt: prepared.expiresAt,
+    };
+  } catch {
+    // Match resolution or builder failures must not fail the
+    // eligibility read: the confirm path re-validates strictly.
+    return null;
+  }
 }
 
 export interface EnqueueReplayArgs {
   accountId: string;
   originalEventId: string;
   actorUserId: string | null;
+  /**
+   * Confirmed exact-payload snapshot (from a verified preview
+   * token). Persisted on the fresh replay row so the drain
+   * transmits the previewed bytes identically. Omitted for
+   * legacy callers (drain rebuilds as before).
+   */
+  payloadSnapshot?: CrmRequestBody | null;
+  /** SHA-256 over the exact wire bytes of `payloadSnapshot`. */
+  payloadHash?: string | null;
+}
+
+/**
+ * Persist the confirmed exact-payload snapshot on a freshly
+ * created replay row. Best-effort on pre-190 databases (missing
+ * columns → the drain uses the legacy rebuild path); any other
+ * failure throws.
+ */
+export async function persistReplayPayloadSnapshot(
+  db: SupabaseClient,
+  args: { replayId: string; accountId: string; payloadSnapshot: CrmRequestBody; payloadHash: string },
+): Promise<void> {
+  try {
+    const { error } = await db
+      .from("meta_crm_replays")
+      .update({
+        payload_snapshot: args.payloadSnapshot as never,
+        payload_hash: args.payloadHash,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", args.replayId)
+      .eq("account_id", args.accountId);
+    if (error) throw error;
+  } catch (err) {
+    if (isMissingPayloadSnapshotColumn(err)) return;
+    throw err;
+  }
 }
 
 /**
@@ -339,7 +468,16 @@ export async function enqueueReplay(
     .select("id")
     .single();
   if (!error && data) {
-    return { enqueued: true, replayId: (data as { id: string }).id, deduplicated: false };
+    const replayId = (data as { id: string }).id;
+    if (args.payloadSnapshot && args.payloadHash) {
+      await persistReplayPayloadSnapshot(db, {
+        replayId,
+        accountId: args.accountId,
+        payloadSnapshot: args.payloadSnapshot,
+        payloadHash: args.payloadHash,
+      });
+    }
+    return { enqueued: true, replayId, deduplicated: false };
   }
   if (error && isUniqueViolation(error)) {
     const { data: existing } = await db
@@ -509,34 +647,64 @@ export async function drainReplayQueue(
 
       let response: unknown = null;
       try {
-        const canonical = toCanonicalEventName(row.event_name);
-        if (!canonical) {
-          await db
-            .from("meta_crm_replays")
-            .update({
-              status: "skipped",
-              last_error: "Historical event has no canonical equivalent and cannot be submitted.",
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", row.id);
-          out.skipped += 1;
-          continue;
+        // Exact-payload delivery: a confirmed snapshot (stored at
+        // preview-confirm time) is transmitted byte-identically —
+        // never rebuilt. Legacy rows (NULL snapshot) rebuild
+        // deterministically from the pinned destination + original
+        // occurrence + current match hashes, exactly as before.
+        const stored = (row as ReplayRow).payload_snapshot ?? null;
+        if (stored !== null && stored !== undefined) {
+          if (!isCrmRequestBody(stored)) {
+            throw new MetaCrmError({
+              code: "invalid_input",
+              message: "The stored confirmed payload for this replay is invalid and cannot be submitted.",
+              status: 400,
+            });
+          }
+          const storedHash = typeof row.payload_hash === "string" ? row.payload_hash : null;
+          if (storedHash !== null && storedHash !== hashRequestBody(stored)) {
+            throw new MetaCrmError({
+              code: "invalid_input",
+              message: "The stored confirmed payload for this replay is invalid and cannot be submitted.",
+              status: 400,
+            });
+          }
+          ({ response } = await sendCrmRequestBody({
+            datasetId: destination,
+            accessToken: token,
+            requestBody: stored,
+            fetchImpl: opts.fetchImpl ?? fetch,
+          }));
+        } else {
+          const canonical = toCanonicalEventName(row.event_name);
+          if (!canonical) {
+            await db
+              .from("meta_crm_replays")
+              .update({
+                status: "skipped",
+                last_error: "Historical event has no canonical equivalent and cannot be submitted.",
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", row.id);
+            out.skipped += 1;
+            continue;
+          }
+          const payload = buildCrmEventPayload({
+            eventName: canonical,
+            eventTimeIso: row.event_time,
+            metaLeadId: row.meta_lead_id,
+            match,
+          });
+          if (payload.custom_data.lead_event_source !== CRM_LEAD_EVENT_SOURCE || payload.custom_data.event_source !== CRM_EVENT_SOURCE) {
+            throw new MetaCrmError({ code: "invalid_input", message: "Replay payload branding mismatch.", status: 400 });
+          }
+          ({ response } = await sendCrmEvent({
+            datasetId: destination,
+            accessToken: token,
+            payload,
+            fetchImpl: opts.fetchImpl ?? fetch,
+          }));
         }
-        const payload = buildCrmEventPayload({
-          eventName: canonical,
-          eventTimeIso: row.event_time,
-          metaLeadId: row.meta_lead_id,
-          match,
-        });
-        if (payload.custom_data.lead_event_source !== CRM_LEAD_EVENT_SOURCE || payload.custom_data.event_source !== CRM_EVENT_SOURCE) {
-          throw new MetaCrmError({ code: "invalid_input", message: "Replay payload branding mismatch.", status: 400 });
-        }
-        ({ response } = await sendCrmEvent({
-          datasetId: destination,
-          accessToken: token,
-          payload,
-          fetchImpl: opts.fetchImpl ?? fetch,
-        }));
       } catch (err) {
         if (err instanceof MetaCrmError) {
           if (err.code === "invalid_input") {
@@ -596,4 +764,136 @@ export async function drainReplayQueue(
     }
   }
   return out;
+}
+
+export interface RetryReplayPreview extends PreparedDeliveryPreview {
+  sendable: boolean;
+  reason: string | null;
+  message: string;
+  replayId: string;
+  eventName: string | null;
+  destinationDatasetId: string | null;
+  occurrenceTimeIso: string | null;
+}
+
+/**
+ * Read-only prepare for retrying one failed/skipped replay row:
+ * returns the exact payload that WOULD be resent (a stored
+ * confirmed snapshot when present, else the deterministic
+ * rebuild) plus a signed token. Never writes, never touches
+ * Meta.
+ */
+export async function getRetryReplayPreview(
+  db: SupabaseClient,
+  args: { accountId: string; replayId: string },
+): Promise<RetryReplayPreview> {
+  const notFound = (message: string, reason = "missing_row"): RetryReplayPreview => ({
+    sendable: false,
+    reason,
+    message,
+    replayId: args.replayId,
+    eventName: null,
+    destinationDatasetId: null,
+    occurrenceTimeIso: null,
+    requestBody: { data: [] as never },
+    payloadHash: "",
+    previewToken: "",
+    eventTime: 0,
+    expiresAt: 0,
+  });
+  const { data, error } = await db
+    .from("meta_crm_replays")
+    .select("id, event_name, event_time, meta_lead_id, destination_dataset_id, status, flow_run_id, payload_snapshot, payload_hash")
+    .eq("id", args.replayId)
+    .eq("account_id", args.accountId)
+    .maybeSingle();
+  if (error) throw error;
+  const row = data as {
+    id?: unknown;
+    event_name?: unknown;
+    event_time?: unknown;
+    meta_lead_id?: unknown;
+    destination_dataset_id?: unknown;
+    status?: unknown;
+    flow_run_id?: unknown;
+    payload_snapshot?: unknown;
+  } | null;
+  if (!row || typeof row.id !== "string") return notFound("Replay not found for this workspace.");
+  if (row.status !== "failed" && row.status !== "skipped") {
+    return { ...notFound("Only failed or skipped replays can be retried.", "not_retryable"), replayId: row.id };
+  }
+  if (
+    typeof row.event_name !== "string" ||
+    typeof row.meta_lead_id !== "string" ||
+    typeof row.destination_dataset_id !== "string" ||
+    typeof row.event_time !== "string"
+  ) {
+    return { ...notFound("This replay row is incomplete and cannot be retried.", "invalid_row"), replayId: row.id };
+  }
+  const canonical = toCanonicalEventName(row.event_name);
+  if (!canonical) {
+    return { ...notFound("This replay has no mappable event name.", "unmapped"), replayId: row.id };
+  }
+  const stored = row.payload_snapshot;
+  if (stored !== null && stored !== undefined && isCrmRequestBody(stored)) {
+    const storedHash = hashRequestBody(stored);
+    const body = stored.data[0];
+    const matchEm = Array.isArray(body.user_data.em) ? body.user_data.em.filter((s): s is string => typeof s === "string") : [];
+    const matchPh = Array.isArray(body.user_data.ph) ? body.user_data.ph.filter((s): s is string => typeof s === "string") : [];
+    const { previewToken, expiresAt } = issuePreviewTokenForBody({
+      kind: "retry-replay",
+      accountId: args.accountId,
+      datasetId: row.destination_dataset_id,
+      eventName: canonical,
+      eventTimeIso: row.event_time,
+      metaLeadId: row.meta_lead_id,
+      matchEm,
+      matchPh,
+      payloadHash: storedHash,
+      eventTime: body.event_time,
+      rowId: row.id,
+    });
+    return {
+      sendable: true,
+      reason: null,
+      message: "Ready to retry this replay with the exact confirmed payload.",
+      replayId: row.id,
+      eventName: canonical,
+      destinationDatasetId: row.destination_dataset_id,
+      occurrenceTimeIso: row.event_time,
+      requestBody: stored,
+      payloadHash: storedHash,
+      previewToken,
+      eventTime: body.event_time,
+      expiresAt,
+    };
+  }
+  const match = await resolveLeadMatchHashes(db, {
+    accountId: args.accountId,
+    runId: typeof row.flow_run_id === "string" ? row.flow_run_id : "",
+  });
+  const prepared = prepareDeliveryPreview({
+    kind: "retry-replay",
+    accountId: args.accountId,
+    datasetId: row.destination_dataset_id,
+    eventName: canonical,
+    eventTimeIso: row.event_time,
+    metaLeadId: row.meta_lead_id,
+    match: { em: match.em, ph: match.ph },
+    rowId: row.id,
+  });
+  return {
+    sendable: true,
+    reason: null,
+    message: "Ready to retry this replay with the exact payload below.",
+    replayId: row.id,
+    eventName: canonical,
+    destinationDatasetId: row.destination_dataset_id,
+    occurrenceTimeIso: row.event_time,
+    requestBody: prepared.requestBody,
+    payloadHash: prepared.payloadHash,
+    previewToken: prepared.previewToken,
+    eventTime: prepared.eventTime,
+    expiresAt: prepared.expiresAt,
+  };
 }

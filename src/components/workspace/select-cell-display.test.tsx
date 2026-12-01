@@ -369,12 +369,15 @@ describe("20. Lead Quality delivery badges", () => {
     expect(leadQualityDeliveryLabel("bogus")).toBe("Not sent");
   });
 
-  it("sends the explicit-selection flag only from the Lead Quality dropdown", () => {
-    // Only a real option pick flips the flag (never Clear, never the
-    // assignee or generic single-select paths, which call save
-    // without it).
-    expect(cellSrc).toContain("onPick={(v) => save(v, { triggerCrmEvent: v !== null })}");
-    expect(cellSrc).toContain("triggerCrmEvent === true");
+  it("submits only with a verified preview token from the Lead Quality dropdown", () => {
+    // Only a confirmed payload preview flips the send path (never
+    // Clear, never the assignee or generic single-select paths,
+    // which call save without it). The token proves the user saw
+    // the exact payload; without it the save stays send-free.
+    expect(cellSrc).toContain("opts?.previewToken");
+    expect(cellSrc).toContain("previewToken: opts.previewToken");
+    expect(cellSrc).toContain("preview_token");
+    expect(cellSrc).toContain("triggerCrmEvent: true");
   });
 
   it("Lead Quality dropdown never truncates: content-sized popup, wrapping options", () => {

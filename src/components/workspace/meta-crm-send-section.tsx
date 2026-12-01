@@ -58,9 +58,9 @@ function formatEpoch(sec: number | null): string {
 
 /**
  * Meta CRM delivery status section for the lead drawer (Meta
- * tables only). Selecting a Lead Quality status in the Workspace
- * table auto-enqueues the mapped event server-side (deduped by
- * the ledger); this section REPORTS delivery — it never sends.
+ * tables only). Picking a Lead Quality status in the Workspace
+ * table opens the exact-payload confirmation dialog first; this
+ * section REPORTS delivery — it never sends.
  *
  *   1. the backend-generated preview (same builder the send path
  *      uses) is fetched on mount and after every status save;
@@ -266,7 +266,7 @@ export function MetaCrmSendSection({
         </p>
       ) : (
         <p className="text-muted-foreground mt-1 text-xs">
-          Selecting a Lead Quality status sends the mapped event automatically — no separate send step.
+          Selecting a Lead Quality status shows the exact Meta payload for confirmation — nothing is sent until you confirm.
         </p>
       )}
     </div>

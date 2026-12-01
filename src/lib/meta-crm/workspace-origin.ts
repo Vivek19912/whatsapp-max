@@ -31,7 +31,13 @@ import {
   canonicalEquivalents,
   isCrmEventName,
   type CrmEventName,
+  type CrmRequestBody,
 } from "./lead-quality";
+import {
+  prepareDeliveryPreview,
+  type DeliveryTypeLabel,
+} from "./delivery-preview";
+import { resolveLeadMatchHashes } from "./matching";
 
 export interface WorkspaceOriginInfo {
   originalEventId: string;
@@ -48,6 +54,8 @@ export interface WorkspaceOriginInfo {
   originalSentAt: string | null;
   /** Current delivery state for Y: sent / pending / null (Not sent). */
   currentStatus: "sent" | "pending" | "failed" | "skipped" | null;
+  /** Exact-payload preview; null when preparation failed. */
+  payloadPreview: WorkspacePayloadPreview | null;
 }
 
 export type WorkspaceOriginReason =
@@ -62,6 +70,21 @@ export type WorkspaceOriginReason =
   | "already_queued"
   | "no_history";
 
+/**
+ * Exact-payload prepare for the confirmation dialog: the COMPLETE
+ * backend-built request body for the destination dataset plus the
+ * signed preview token the confirm endpoint redeems. Never touches
+ * Meta.
+ */
+export interface WorkspacePayloadPreview {
+  requestBody: CrmRequestBody;
+  payloadHash: string;
+  previewToken: string;
+  deliveryType: DeliveryTypeLabel;
+  eventTime: number;
+  expiresAt: number;
+}
+
 export interface WorkspaceOriginFirstSend {
   eventName: CrmEventName;
   displayValue: string;
@@ -69,6 +92,13 @@ export interface WorkspaceOriginFirstSend {
   leadName: string | null;
   tableName: string | null;
   destinationDatasetId: string;
+  /**
+   * Pinned occurrence for the first delivery, fixed at prepare
+   * time and carried through confirm — never the send moment.
+   */
+  occurrenceTimeIso: string;
+  /** Exact-payload preview; null when preparation failed. */
+  payloadPreview: WorkspacePayloadPreview | null;
 }
 
 export interface WorkspaceOriginResult {
@@ -374,6 +404,10 @@ export async function getWorkspaceOrigin(
     // dropdown can ask for confirmation first.
     const { leadName: firstLeadName, tableName: firstTableName } =
       await resolveLeadDisplayNames();
+    // The first-delivery occurrence is fixed at prepare time and
+    // pinned by the preview token through confirm — the exact
+    // timestamp Meta receives, shown before anything is written.
+    const firstOccurrenceIso = new Date().toISOString();
     return {
       eligible: false,
       reason: "no_history",
@@ -389,6 +423,17 @@ export async function getWorkspaceOrigin(
         leadName: firstLeadName,
         tableName: firstTableName,
         destinationDatasetId: datasetY,
+        occurrenceTimeIso: firstOccurrenceIso,
+        payloadPreview: await buildWorkspacePayloadPreview(db, {
+          kind: "ledger-first",
+          deliveryType: "First delivery",
+          accountId: args.accountId,
+          runId,
+          eventName: args.eventName,
+          eventTimeIso: firstOccurrenceIso,
+          metaLeadId: leadId,
+          destinationDatasetId: datasetY,
+        }),
       },
     };
   }
@@ -412,6 +457,8 @@ export async function getWorkspaceOrigin(
   // Lead + table display names for the replay confirmation dialog.
   const { leadName, tableName } = await resolveLeadDisplayNames();
 
+  const otherDatasetId =
+    typeof other.dataset_id === "string" ? other.dataset_id : "";
   return {
     eligible: true,
     reason: null,
@@ -425,15 +472,74 @@ export async function getWorkspaceOrigin(
       metaLeadId: leadId,
       leadName,
       tableName,
-      originalDatasetId:
-        typeof other.dataset_id === "string" ? other.dataset_id : "",
+      originalDatasetId: otherDatasetId,
       destinationDatasetId: datasetY,
       originalStatus: "sent",
       originalSentAt:
         typeof other.sent_at === "string" ? (other.sent_at as string) : null,
       currentStatus,
+      // Cross-dataset payload: the ORIGINAL occurrence timestamp
+      // (preserved, never refreshed) for the NEW destination —
+      // the same bytes the replay drain transmits.
+      payloadPreview: await buildWorkspacePayloadPreview(db, {
+        kind: "replay",
+        deliveryType: "Cross-dataset delivery",
+        accountId: args.accountId,
+        runId,
+        eventName: args.eventName,
+        eventTimeIso: typeof other.event_time === "string" ? other.event_time : "",
+        metaLeadId: leadId,
+        destinationDatasetId: datasetY,
+        originalEventId: other.id as string,
+      }),
     },
     currentDatasetId: datasetY,
     metaLeadId: leadId,
   };
+}
+
+/**
+ * Build the exact cross-dataset/first-delivery payload preview.
+ * Read-only: resolves current match hashes (server-side only) and
+ * binds every input into a signed token. Returns null when the
+ * inputs are incomplete — the confirm path re-validates strictly.
+ */
+async function buildWorkspacePayloadPreview(
+  db: SupabaseClient,
+  args: {
+    kind: "ledger-first" | "replay";
+    deliveryType: DeliveryTypeLabel;
+    accountId: string;
+    runId: string;
+    eventName: CrmEventName;
+    eventTimeIso: string;
+    metaLeadId: string;
+    destinationDatasetId: string;
+    originalEventId?: string;
+  },
+): Promise<WorkspacePayloadPreview | null> {
+  try {
+    if (!args.eventTimeIso || Number.isNaN(Date.parse(args.eventTimeIso))) return null;
+    const match = await resolveLeadMatchHashes(db, { accountId: args.accountId, runId: args.runId });
+    const prepared = prepareDeliveryPreview({
+      kind: args.kind,
+      accountId: args.accountId,
+      datasetId: args.destinationDatasetId,
+      eventName: args.eventName,
+      eventTimeIso: args.eventTimeIso,
+      metaLeadId: args.metaLeadId,
+      match: { em: match.em, ph: match.ph },
+      originalEventId: args.originalEventId ?? null,
+    });
+    return {
+      requestBody: prepared.requestBody,
+      payloadHash: prepared.payloadHash,
+      previewToken: prepared.previewToken,
+      deliveryType: args.deliveryType,
+      eventTime: prepared.eventTime,
+      expiresAt: prepared.expiresAt,
+    };
+  } catch {
+    return null;
+  }
 }

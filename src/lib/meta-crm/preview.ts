@@ -24,16 +24,29 @@ import { getCrmAccessToken, getCrmFeedbackConfig, isFlowAllowedForCrm, TABLE_NOT
 import { MetaCrmError } from "./datasets";
 import {
   LEAD_QUALITY_DEFAULT_VALUE,
+  LEAD_QUALITY_OPTIONS,
   buildCrmEventPayload,
   buildCrmRequestBody,
   buildLeadQualityPreviewId,
+  isCrmEventName,
+  isCrmRequestBody,
   isSafeJsonInteger,
   leadQualityToEvent,
+  toCanonicalEventName,
   validateMetaLeadId,
   type CrmEventName,
   type CrmEventPayload,
   type CrmRequestBody,
 } from "./lead-quality";
+import {
+  assertPreviewFresh,
+  hashRequestBody,
+  issuePreviewTokenForBody,
+  prepareDeliveryPreview,
+  verifyDeliveryPreviewToken,
+  type PreparedDeliveryPreview,
+  type PreviewTokenClaims,
+} from "./delivery-preview";
 import { resolveLeadMatchHashes } from "./matching";
 
 /** Machine-readable gate when a preview is not sendable. */
@@ -108,10 +121,18 @@ export const LEAD_QUALITY_EVENT_ID_NOTE =
  * Assemble the send preview from live DB state. Pure reads — never
  * writes, never touches Meta. `db` should be the caller's
  * RLS-scoped client; every query is account-scoped.
+ *
+ * `overrideToQuality` previews an UNSAVED would-be status (the
+ * transition confirm flow): the status-dependent gates, occurrence
+ * (fixed at preview time), match hashes, and payload are computed
+ * for the candidate value without writing anything, so the user
+ * can confirm the exact payload before the save+enqueue happens.
+ * `stored` still reports the currently saved value for the drift
+ * check on confirm.
  */
 export async function assembleLeadQualityPreview(
   db: SupabaseClient,
-  args: { accountId: string; flowId: string; runId: string; nowIso?: string },
+  args: { accountId: string; flowId: string; runId: string; nowIso?: string; overrideToQuality?: string | null },
 ): Promise<LeadQualityPreview> {
   const nowIso = args.nowIso ?? new Date().toISOString();
 
@@ -224,7 +245,24 @@ export async function assembleLeadQualityPreview(
   if (valueErr) throw valueErr;
   const value = valueRow as { value_text: string | null; updated_at: string } | null;
   const stored = value?.value_text ?? null;
-  const status = stored ?? LEAD_QUALITY_DEFAULT_VALUE;
+  const override =
+    typeof args.overrideToQuality === "string" && args.overrideToQuality.trim() !== ""
+      ? args.overrideToQuality.trim()
+      : null;
+  // Unsaved candidate (transition preview): validated against the
+  // same canonical options as the save path, so only genuinely
+  // selectable values can ever be previewed.
+  if (override !== null && !(LEAD_QUALITY_OPTIONS as readonly string[]).includes(override)) {
+    const p = unmapped(
+      `“${override}” is not a Meta CRM status, so it can never be sent. Pick one of the Lead Quality options.`,
+      override,
+      stored,
+      null,
+    );
+    p.lastEvent = await readLastEvent(db, args.accountId, args.runId);
+    return p;
+  }
+  const status = override ?? stored ?? LEAD_QUALITY_DEFAULT_VALUE;
 
   const eventName = leadQualityToEvent(status);
   if (!eventName) {
@@ -292,9 +330,10 @@ export async function assembleLeadQualityPreview(
   // Occurrence (stage-change) time: the stored status-change moment
   // (the value row's update instant, maintained by the DB trigger),
   // or the lead creation time for the initial, never-saved stage.
-  // This exact instant is delivered as event_time — never the send
-  // moment, never refreshed on retry.
-  const occurrenceTimeIso = value?.updated_at ?? leadCreationIso;
+  // For an unsaved candidate the occurrence is fixed at preview
+  // time and pinned by the preview token through confirm — never
+  // the send moment, never refreshed on retry.
+  const occurrenceTimeIso = override !== null ? nowIso : (value?.updated_at ?? leadCreationIso);
 
   // Hard gate: future occurrences are rejected (clock skew beyond
   // the builder tolerance can never be delivered).
@@ -414,7 +453,11 @@ export async function assembleLeadQualityPreview(
   });
 
   const warnings: string[] = [];
-  if (stored === null) {
+  if (override !== null) {
+    warnings.push(
+      "Previewing an unsaved status change — nothing is saved or sent until you confirm the exact payload below.",
+    );
+  } else if (stored === null) {
     warnings.push(
       "No saved status — showing the initial Lead stage with the lead creation time as the occurrence.",
     );
@@ -485,8 +528,7 @@ export async function assembleLeadQualityPreview(
   };
 }
 
-async function readLastEvent(
-  db: SupabaseClient,
+async function readLastEvent(  db: SupabaseClient,
   accountId: string,
   runId: string,
 ): Promise<LeadQualityLedgerSnapshot | null> {
@@ -541,4 +583,384 @@ export async function resolveManualFromQuality(
   if (error) throw error;
   const to = (data as { to_quality: string } | null)?.to_quality;
   return typeof to === "string" ? to : "";
+}
+
+// ---------- exact-payload prepare helpers -----------------------
+
+export interface AttachedPreviewToken {
+  previewToken: string;
+  payloadHash: string;
+  expiresAt: number;
+}
+
+/**
+ * Mint the signed preview token for an assembled sendable
+ * preview. Resolves the current match hashes and requires the
+ * minted bytes to equal the preview's own request body (fail
+ * closed on builder divergence → no token). Returns null when
+ * the preview is not sendable.
+ */
+export async function attachPreviewToken(
+  db: SupabaseClient,
+  args: {
+    accountId: string;
+    flowId: string;
+    runId: string;
+    kind: "transition";
+    preview: LeadQualityPreview;
+  },
+): Promise<AttachedPreviewToken | null> {
+  const p = args.preview;
+  if (
+    !p.sendable ||
+    !p.requestBody ||
+    !p.eventName ||
+    !p.datasetId ||
+    !p.metaLeadId ||
+    !p.occurrenceTimeIso
+  ) {
+    return null;
+  }
+  const match = await resolveLeadMatchHashes(db, { accountId: args.accountId, runId: args.runId });
+  const prepared = prepareDeliveryPreview({
+    kind: args.kind,
+    accountId: args.accountId,
+    datasetId: p.datasetId,
+    eventName: p.eventName,
+    eventTimeIso: p.occurrenceTimeIso,
+    metaLeadId: p.metaLeadId,
+    match: { em: match.em, ph: match.ph },
+    fromQuality: p.stored ?? "",
+    toQuality: p.status,
+    flowId: args.flowId,
+    runId: args.runId,
+  });
+  // The token input set must hash to the assembled preview body —
+  // guards against future builder divergence (fail closed).
+  if (prepared.payloadHash !== hashRequestBody(p.requestBody)) return null;
+  return {
+    previewToken: prepared.previewToken,
+    payloadHash: prepared.payloadHash,
+    expiresAt: prepared.expiresAt,
+  };
+}
+
+export interface TransitionPreview extends PreparedDeliveryPreview {
+  preview: LeadQualityPreview;
+  /** Previous stored value ("" when implicit) for the confirm drift check. */
+  fromQuality: string;
+}
+
+/**
+ * Read-only prepare for an UNSAVED status change: assemble the
+ * preview for the candidate value (no writes, no Meta), then bind
+ * every input into a signed token. Confirm redeems the token via
+ * `confirmTransitionPreviewState` before any save+enqueue.
+ */
+export async function prepareTransitionPreview(
+  db: SupabaseClient,
+  args: { accountId: string; flowId: string; runId: string; toQuality: string; nowIso?: string },
+): Promise<TransitionPreview> {
+  const preview = await assembleLeadQualityPreview(db, {
+    accountId: args.accountId,
+    flowId: args.flowId,
+    runId: args.runId,
+    nowIso: args.nowIso,
+    overrideToQuality: args.toQuality,
+  });
+  if (!preview.sendable || !preview.requestBody || !preview.eventName || !preview.datasetId || !preview.metaLeadId || !preview.occurrenceTimeIso) {
+    return {
+      preview,
+      fromQuality: preview.stored ?? "",
+      requestBody: preview.requestBody ?? { data: [] as never },
+      payloadHash: "",
+      previewToken: "",
+      eventTime: 0,
+      expiresAt: 0,
+    };
+  }
+  const attached = await attachPreviewToken(db, {
+    accountId: args.accountId,
+    flowId: args.flowId,
+    runId: args.runId,
+    kind: "transition",
+    preview,
+  });
+  if (!attached) {
+    throw new Error("Preview assembly diverged from the delivery builder.");
+  }
+  return {
+    preview,
+    fromQuality: preview.stored ?? "",
+    requestBody: preview.requestBody,
+    payloadHash: attached.payloadHash,
+    previewToken: attached.previewToken,
+    eventTime: preparedEventTime(preview),
+    expiresAt: attached.expiresAt,
+  };
+}
+
+function preparedEventTime(preview: LeadQualityPreview): number {
+  const payload = preview.payload;
+  return payload && typeof payload.event_time === "number" ? payload.event_time : 0;
+}
+
+export interface RetryLedgerPreview extends PreparedDeliveryPreview {
+  sendable: boolean;
+  reason: string | null;
+  message: string;
+  rowId: string;
+  eventName: CrmEventName | null;
+  datasetId: string | null;
+  metaLeadId: string | null;
+  occurrenceTimeIso: string | null;
+}
+
+/**
+ * Read-only prepare for retrying one failed/skipped ledger row:
+ * returns the exact payload that WOULD be resent plus a signed
+ * token. A stored confirmed snapshot previews byte-identically
+ * (the exact bytes the drain will send); legacy rows preview the
+ * deterministic rebuild — the same bytes the drain sends today.
+ * Never writes, never touches Meta.
+ */
+export async function getRetryLedgerPreview(
+  db: SupabaseClient,
+  args: { accountId: string; eventId: string },
+): Promise<RetryLedgerPreview> {
+  const notFound = (message: string, reason = "missing_row"): RetryLedgerPreview => ({
+    sendable: false,
+    reason,
+    message,
+    rowId: args.eventId,
+    eventName: null,
+    datasetId: null,
+    metaLeadId: null,
+    occurrenceTimeIso: null,
+    requestBody: { data: [] as never },
+    payloadHash: "",
+    previewToken: "",
+    eventTime: 0,
+    expiresAt: 0,
+  });
+  const { data, error } = await db
+    .from("meta_crm_events")
+    .select("id, event_name, event_time, meta_lead_id, dataset_id, status, payload_snapshot, payload_hash")
+    .eq("id", args.eventId)
+    .eq("account_id", args.accountId)
+    .maybeSingle();
+  if (error) throw error;
+  const row = data as {
+    id?: unknown;
+    event_name?: unknown;
+    event_time?: unknown;
+    meta_lead_id?: unknown;
+    dataset_id?: unknown;
+    status?: unknown;
+    payload_snapshot?: unknown;
+    payload_hash?: unknown;
+  } | null;
+  if (!row || typeof row.id !== "string") return notFound("Event not found for this workspace.");
+  if (row.status !== "failed" && row.status !== "skipped") {
+    return { ...notFound("Only failed or skipped events can be retried.", "not_retryable"), rowId: row.id };
+  }
+  if (
+    typeof row.event_name !== "string" ||
+    typeof row.meta_lead_id !== "string" ||
+    typeof row.dataset_id !== "string" ||
+    typeof row.event_time !== "string"
+  ) {
+    return { ...notFound("This event row is incomplete and cannot be retried.", "invalid_row"), rowId: row.id };
+  }
+  // Exact retry sends resend the STORED occurrence — never the
+  // retry moment. The canonical name is pinned here so legacy
+  // rows preview exactly what the drain transmits.
+  const canonical =
+    toCanonicalEventName(row.event_name) ??
+    (isCrmEventName(row.event_name) ? (row.event_name as CrmEventName) : null);
+  if (!canonical) {
+    return { ...notFound("This event has no mappable event name and cannot be retried.", "unmapped"), rowId: row.id };
+  }
+  // A stored confirmed snapshot IS the payload (byte-identical to
+  // what the user confirmed). Its match hashes travel inside the
+  // body — later contact edits can never alter this retry.
+  const stored = row.payload_snapshot;
+  if (stored !== null && stored !== undefined && isCrmRequestBody(stored)) {
+    const storedHash = hashRequestBody(stored);
+    const body = stored.data[0];
+    const matchEm = Array.isArray(body.user_data.em) ? body.user_data.em.filter((s): s is string => typeof s === "string") : [];
+    const matchPh = Array.isArray(body.user_data.ph) ? body.user_data.ph.filter((s): s is string => typeof s === "string") : [];
+    const { previewToken, expiresAt } = issuePreviewTokenForBody({
+      kind: "retry-ledger",
+      accountId: args.accountId,
+      datasetId: row.dataset_id,
+      eventName: canonical,
+      eventTimeIso: row.event_time,
+      metaLeadId: row.meta_lead_id,
+      matchEm,
+      matchPh,
+      payloadHash: storedHash,
+      eventTime: body.event_time,
+      rowId: row.id,
+    });
+    return {
+      sendable: true,
+      reason: null,
+      message: "Ready to retry this event with the exact confirmed payload.",
+      rowId: row.id,
+      eventName: canonical,
+      datasetId: row.dataset_id,
+      metaLeadId: row.meta_lead_id,
+      occurrenceTimeIso: row.event_time,
+      requestBody: stored,
+      payloadHash: storedHash,
+      previewToken,
+      eventTime: body.event_time,
+      expiresAt,
+    };
+  }
+  const runId = await readRunIdForRow(db, args.accountId, row.id);
+  const match = await resolveLeadMatchHashes(db, { accountId: args.accountId, runId: runId ?? "" });
+  const prepared = prepareDeliveryPreview({
+    kind: "retry-ledger",
+    accountId: args.accountId,
+    datasetId: row.dataset_id,
+    eventName: canonical,
+    eventTimeIso: row.event_time,
+    metaLeadId: row.meta_lead_id,
+    match: { em: match.em, ph: match.ph },
+    rowId: row.id,
+  });
+  return {
+    sendable: true,
+    reason: null,
+    message: "Ready to retry this event with the exact payload below.",
+    rowId: row.id,
+    eventName: canonical,
+    datasetId: row.dataset_id,
+    metaLeadId: row.meta_lead_id,
+    occurrenceTimeIso: row.event_time,
+    requestBody: prepared.requestBody,
+    payloadHash: prepared.payloadHash,
+    previewToken: prepared.previewToken,
+    eventTime: prepared.eventTime,
+    expiresAt: prepared.expiresAt,
+  };
+}
+
+async function readRunIdForRow(db: SupabaseClient, accountId: string, eventId: string): Promise<string | null> {
+  try {
+    const { data } = await db
+      .from("meta_crm_events")
+      .select("flow_run_id")
+      .eq("id", eventId)
+      .eq("account_id", accountId)
+      .maybeSingle();
+    const runId = (data as { flow_run_id?: unknown } | null)?.flow_run_id;
+    return typeof runId === "string" ? runId : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface ConfirmedTransition {
+  claims: PreviewTokenClaims;
+  confirmedBody: CrmRequestBody;
+  eventName: CrmEventName;
+  datasetId: string;
+}
+
+/**
+ * Confirm-step verification for an UNSAVED status change, called
+ * BEFORE the Workspace save writes anything. Verifies the signed
+ * preview token (signature, workspace, kind, expiry, flow/run
+ * binding), requires the previously stored value and the
+ * candidate to still match the token, then rebuilds the payload
+ * from CURRENT live inputs and requires byte-identical wire
+ * bytes. Throws MetaCrmError (400 invalid, 409 stale, 410
+ * expired) — callers must not write anything when this throws,
+ * so Cancel/stale previews always mean zero writes.
+ */
+export async function verifyTransitionTokenForSave(
+  db: SupabaseClient,
+  args: {
+    accountId: string;
+    flowId: string;
+    runId: string;
+    stored: string;
+    previous: string | null;
+    previewToken: unknown;
+  },
+): Promise<ConfirmedTransition> {
+  const { MetaCrmError: CrmErr } = await import("./datasets");
+  const claims = verifyDeliveryPreviewToken(args.previewToken, {
+    accountId: args.accountId,
+    expectedKinds: ["transition"],
+  });
+  if (
+    (claims.flowId && claims.flowId !== args.flowId) ||
+    (claims.runId && claims.runId !== args.runId)
+  ) {
+    throw new CrmErr({
+      code: "invalid_input",
+      message: "This preview token is not valid for this delivery.",
+      status: 400,
+    });
+  }
+  if (claims.toQuality !== args.stored) {
+    throw new CrmErr({
+      code: "invalid_input",
+      message: "The status changed after the preview. Fetch a fresh payload preview.",
+      status: 400,
+    });
+  }
+  if ((claims.fromQuality ?? "") !== (args.previous ?? "")) {
+    throw new CrmErr({
+      code: "stale_preview",
+      message: "The preview changed (status, dataset, or lead). Review the fresh preview and send again.",
+      status: 409,
+    });
+  }
+  const eventName = leadQualityToEvent(args.stored);
+  if (!eventName || eventName !== claims.eventName) {
+    throw new CrmErr({
+      code: "invalid_input",
+      message: "This status does not map to a Meta event.",
+      status: 400,
+    });
+  }
+  // Pin the destination at confirm time: a dataset switch between
+  // preview and confirm fails closed with a fresh preview.
+  const config = await getCrmFeedbackConfig(db, args.accountId);
+  if (!config || !config.enabled || !config.dataset_id || config.dataset_id !== claims.datasetId) {
+    throw new CrmErr({
+      code: "stale_preview",
+      message: "The preview changed (status, dataset, or lead). Review the fresh preview and send again.",
+      status: 409,
+    });
+  }
+  const { data: sub } = await db
+    .from("meta_lead_submissions")
+    .select("meta_lead_id")
+    .eq("account_id", args.accountId)
+    .eq("flow_run_id", args.runId)
+    .maybeSingle();
+  const metaLeadId = (sub as { meta_lead_id?: unknown } | null)?.meta_lead_id;
+  if (typeof metaLeadId !== "string" || metaLeadId.trim() === "") {
+    throw new CrmErr({
+      code: "invalid_input",
+      message: "This lead has no Meta Lead ID and cannot be sent to Meta.",
+      status: 400,
+    });
+  }
+  const match = await resolveLeadMatchHashes(db, { accountId: args.accountId, runId: args.runId });
+  const confirmedBody = assertPreviewFresh({
+    claims,
+    eventName,
+    eventTimeIso: claims.eventTimeIso,
+    metaLeadId: metaLeadId.trim(),
+    datasetId: claims.datasetId,
+    match: { em: match.em, ph: match.ph },
+  });
+  return { claims, confirmedBody, eventName, datasetId: claims.datasetId };
 }

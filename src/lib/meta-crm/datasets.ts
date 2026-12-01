@@ -34,7 +34,8 @@ export type MetaCrmErrorCode =
   | "forbidden"
   | "meta_error"
   | "network_error"
-  | "missing_dataset_id";
+  | "missing_dataset_id"
+  | "stale_preview";
 
 export class MetaCrmError extends Error {
   readonly code: MetaCrmErrorCode;

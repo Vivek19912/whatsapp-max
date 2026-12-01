@@ -1,12 +1,13 @@
 // Manual Meta CRM send — preview + send route contracts.
 //
-// Guarantees: selecting/clearing never auto-sends (save path has no
-// hook — pinned by the file-content contract); the preview comes
-// from the SHARED builder (preview payload == send payload; no
-// event_id is ever emitted); stale previews are rejected (409);
-// double taps collapse to one ledger row; missing IDs / disabled
-// config gate with reasons; tenant + ownership isolation; no
-// tokens in responses.
+// Guarantees: selecting/clearing never sends without a verified
+// preview token (the save path stays send-free otherwise — pinned
+// by the file-content contract); the preview comes from the
+// SHARED builder (preview payload == send payload; no event_id is
+// ever emitted); stale previews are rejected (409); double taps
+// collapse to one ledger row; missing IDs / disabled config gate
+// with reasons; tenant + ownership isolation; no tokens in
+// responses.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -174,6 +175,24 @@ function fakeDb() {
     from(table: string) {
       return {
         select: () => chain(table),
+        update: (patch: Row) => ({
+          eq: (c: string, v: unknown) => ({
+            eq: (c2: string, v2: unknown) => ({
+              then: (resolve: (x: { data: null; error: null }) => void) => {
+                for (const r of h.tables[table] ?? []) {
+                  if (r[c] === v && r[c2] === v2) Object.assign(r, patch);
+                }
+                return Promise.resolve({ data: null, error: null }).then(resolve);
+              },
+            }),
+            then: (resolve: (x: { data: null; error: null }) => void) => {
+              for (const r of h.tables[table] ?? []) {
+                if (r[c] === v) Object.assign(r, patch);
+              }
+              return Promise.resolve({ data: null, error: null }).then(resolve);
+            },
+          }),
+        }),
         insert: (payload: Row) => ({
           select: () => ({
             single: async () => {
@@ -518,28 +537,91 @@ describe("GET preview", () => {
     expect(json.preview.lastEvent.status).toBe("failed");
     expect(json.preview.lastEvent.lastError).toContain("Meta rejected");
   });
+
+  it("previews an unsaved status change (to_quality) with a signed token and exact bytes", async () => {
+    seed({ stored: "Interested" });
+    const url = `https://app.test/api/integrations/meta-crm/preview?flow_id=${FLOW}&run_id=${RUN}&to_quality=Qualified`;
+    const res = await previewGet(new Request(url));
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      ok: boolean;
+      preview: {
+        sendable: boolean;
+        status: string;
+        stored: string;
+        eventName: string;
+        datasetId: string;
+        occurrenceTimeIso: string;
+        deliveryType: string;
+        previewToken: string;
+        payloadHash: string;
+        endpoint: string;
+        requestBody: { data: Array<{ event_name: string; event_time: number }> };
+        warnings: string[];
+      };
+    };
+    expect(json.ok).toBe(true);
+    const p = json.preview;
+    expect(p.sendable).toBe(true);
+    // Candidate status drives the payload; the saved value is preserved for drift checks.
+    expect(p.status).toBe("Qualified");
+    expect(p.stored).toBe("Interested");
+    expect(p.eventName).toBe("Qualified");
+    expect(p.deliveryType).toBe("Status change");
+    expect(p.requestBody.data).toHaveLength(1);
+    expect(p.requestBody.data[0].event_name).toBe("Qualified");
+    expect(typeof p.previewToken).toBe("string");
+    expect(p.payloadHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(p.endpoint).toContain("/DS1/events");
+    // Nothing is written by a preview.
+    expect(h.tables.meta_crm_events).toHaveLength(0);
+    // Unsaved-change notice is surfaced; no raw contact data leaks.
+    expect(p.warnings.some((w) => w.includes("unsaved"))).toBe(true);
+    expect(JSON.stringify(p)).not.toContain("CRM_TOKEN");
+  });
+
+  it("gates an unmapped to_quality without issuing a token", async () => {
+    seed({ stored: "Interested" });
+    const url = `https://app.test/api/integrations/meta-crm/preview?flow_id=${FLOW}&run_id=${RUN}&to_quality=Hot`;
+    const json = (await (await previewGet(new Request(url))).json()) as {
+      preview: { sendable: boolean; reason: string; payload: null; previewToken?: string | null };
+    };
+    expect(json.preview.sendable).toBe(false);
+    expect(json.preview.reason).toBe("unmapped");
+    expect(json.preview.previewToken ?? null).toBeNull();
+  });
 });
 
 describe("POST manual-send", () => {
-  it("requires a preview id and refuses gated states", async () => {
+  it("requires a preview token and refuses gated states", async () => {
     seed();
     const missing = await sendPost(post({ flow_id: FLOW, run_id: RUN }));
     expect(missing.status).toBe(400);
 
+    // Gated states issue no sendable preview and no token: without
+    // a token nothing may be submitted.
     seed({ submission: false });
     const gated = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: "x" }));
     expect(gated.status).toBe(400);
-    const gatedJson = (await gated.json()) as { reason: string };
-    expect(gatedJson.reason).toBe("no_meta_lead");
+    const gatedJson = (await gated.json()) as { error: string };
+    expect(gatedJson.error).toContain("preview_token");
     expect(h.tables.meta_crm_events).toHaveLength(0);
   });
 
   it("sends the previewed event once and records the ledger row", async () => {
     seed();
     const preview = (await (await previewGet(new Request(previewUrl))).json()) as {
-      preview: { previewId: string };
+      preview: { previewId: string; previewToken: string; payloadHash: string };
     };
-    const res = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: preview.preview.previewId }));
+    expect(typeof preview.preview.previewToken).toBe("string");
+    const res = await sendPost(
+      post({
+        flow_id: FLOW,
+        run_id: RUN,
+        preview_id: preview.preview.previewId,
+        preview_token: preview.preview.previewToken,
+      }),
+    );
     expect(res.status).toBe(200);
     const json = (await res.json()) as { ok: boolean; queued: boolean; eventId: string; deduplicated: boolean };
     expect(json.ok).toBe(true);
@@ -557,18 +639,30 @@ describe("POST manual-send", () => {
     });
     // The stored occurrence (stage-change time) is delivered — never the click time.
     expect(Date.parse(h.tables.meta_crm_events[0].event_time as string)).toBeLessThanOrEqual(Date.now());
+    // The confirmed exact-payload snapshot is persisted for the drain.
+    expect(h.tables.meta_crm_events[0].payload_hash).toBe(preview.preview.payloadHash);
+    expect(
+      (h.tables.meta_crm_events[0].payload_snapshot as { data: unknown[] }).data,
+    ).toHaveLength(1);
   });
 
   it("rejects stale previews with a fresh one (409)", async () => {
     seed();
     const preview = (await (await previewGet(new Request(previewUrl))).json()) as {
-      preview: { previewId: string };
+      preview: { previewId: string; previewToken: string };
     };
     // The status changed after the preview was taken.
     h.tables.workspace_values = [
       { account_id: "acct-1", field_id: "f-q", flow_run_id: RUN, value_text: "Booked" },
     ];
-    const res = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: preview.preview.previewId }));
+    const res = await sendPost(
+      post({
+        flow_id: FLOW,
+        run_id: RUN,
+        preview_id: preview.preview.previewId,
+        preview_token: preview.preview.previewToken,
+      }),
+    );
     expect(res.status).toBe(409);
     const json = (await res.json()) as { reason: string; preview: { eventName: string; previewId: string } };
     expect(json.reason).toBe("stale_preview");
@@ -579,7 +673,7 @@ describe("POST manual-send", () => {
   it("invalidates previews when the same status is re-saved (new occurrence)", async () => {
     seed();
     const preview = (await (await previewGet(new Request(previewUrl))).json()) as {
-      preview: { previewId: string };
+      preview: { previewId: string; previewToken: string };
     };
     // Same status, new save moment → new occurrence → old preview stale.
     h.tables.workspace_values = [
@@ -591,7 +685,14 @@ describe("POST manual-send", () => {
         updated_at: new Date().toISOString(),
       },
     ];
-    const res = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: preview.preview.previewId }));
+    const res = await sendPost(
+      post({
+        flow_id: FLOW,
+        run_id: RUN,
+        preview_id: preview.preview.previewId,
+        preview_token: preview.preview.previewToken,
+      }),
+    );
     expect(res.status).toBe(409);
     const json = (await res.json()) as { reason: string };
     expect(json.reason).toBe("stale_preview");
@@ -601,14 +702,15 @@ describe("POST manual-send", () => {
   it("collapses double taps into one ledger row (no duplicate send)", async () => {
     seed();
     const preview = (await (await previewGet(new Request(previewUrl))).json()) as {
-      preview: { previewId: string };
+      preview: { previewId: string; previewToken: string };
     };
     const id = preview.preview.previewId;
-    const first = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: id }));
+    const token = preview.preview.previewToken;
+    const first = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: id, preview_token: token }));
     expect(first.status).toBe(200);
     // Second tap with the same preview: the chained from_quality now
     // equals the current status → "unchanged", never a second row.
-    const second = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: id }));
+    const second = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: id, preview_token: token }));
     expect(second.status).toBe(200);
     const json = (await second.json()) as { ok: boolean; queued: boolean; deduplicated: boolean };
     expect(json.ok).toBe(true);
@@ -619,9 +721,16 @@ describe("POST manual-send", () => {
   it("refresh persistence: the sent status survives in later previews", async () => {
     seed();
     const preview = (await (await previewGet(new Request(previewUrl))).json()) as {
-      preview: { previewId: string };
+      preview: { previewId: string; previewToken: string };
     };
-    await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: preview.preview.previewId }));
+    await sendPost(
+      post({
+        flow_id: FLOW,
+        run_id: RUN,
+        preview_id: preview.preview.previewId,
+        preview_token: preview.preview.previewToken,
+      }),
+    );
     const again = (await (await previewGet(new Request(previewUrl))).json()) as {
       preview: { lastEvent: { eventName: string; status: string } | null };
     };
@@ -634,9 +743,16 @@ describe("POST manual-send", () => {
     h.role = "agent";
     h.owned = false;
     const preview = (await (await previewGet(new Request(previewUrl))).json()) as {
-      preview: { previewId: string };
+      preview: { previewId: string; previewToken: string };
     };
-    const denied = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: preview.preview.previewId }));
+    const denied = await sendPost(
+      post({
+        flow_id: FLOW,
+        run_id: RUN,
+        preview_id: preview.preview.previewId,
+        preview_token: preview.preview.previewToken,
+      }),
+    );
     expect(denied.status).toBe(404);
     expect(h.tables.meta_crm_events).toHaveLength(0);
 
@@ -679,12 +795,17 @@ describe("table allowlist enforcement (preview + manual send)", () => {
 
   it("manual send is blocked server-side for unselected tables (exact message, no ledger row)", async () => {
     seed({ allowedFlowIds: ["flow-other"] });
-    // No sendable preview exists, so any send attempt fails closed.
+    // No sendable preview exists, so no token is ever issued — any
+    // send attempt without a token fails closed.
+    const blockedPreview = (await (await previewGet(new Request(previewUrl))).json()) as {
+      preview: { sendable: boolean; previewToken?: string | null };
+    };
+    expect(blockedPreview.preview.sendable).toBe(false);
+    expect(blockedPreview.preview.previewToken ?? null).toBeNull();
     const res = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: "stale-or-missing" }));
     expect(res.status).toBe(400);
-    const json = (await res.json()) as { error: string; reason: string };
-    expect(json.reason).toBe("table_not_selected");
-    expect(json.error).toBe(TABLE_MESSAGE);
+    const json = (await res.json()) as { error: string };
+    expect(json.error).toContain("preview_token");
     expect(h.tables.meta_crm_events).toHaveLength(0);
   });
 
@@ -693,9 +814,16 @@ describe("table allowlist enforcement (preview + manual send)", () => {
     h.role = "agent";
     h.owned = true;
     const preview = (await (await previewGet(new Request(previewUrl))).json()) as {
-      preview: { previewId: string };
+      preview: { previewId: string; previewToken: string };
     };
-    const res = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: preview.preview.previewId }));
+    const res = await sendPost(
+      post({
+        flow_id: FLOW,
+        run_id: RUN,
+        preview_id: preview.preview.previewId,
+        preview_token: preview.preview.previewToken,
+      }),
+    );
     expect(res.status).toBe(200);
     expect(h.tables.meta_crm_events).toHaveLength(1);
     expect(h.tables.meta_crm_events[0].event_name).toBe("Qualified");

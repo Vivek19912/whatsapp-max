@@ -204,6 +204,35 @@ describe("replay eligibility (Y-specific delivery state)", () => {
     expect(out.info?.status).toBeNull();
   });
 
+  it("eligible replays include the exact cross-dataset payload preview plus a signed token", async () => {
+    const db = makeDb({ meta_crm_events: [sentRow()], meta_crm_config: [configRow()] });
+    const out = await getReplayEligibility(db, { accountId: "acct-1", originalEventId: "evt-x1" });
+    expect(out.eligible).toBe(true);
+    const preview = out.payloadPreview;
+    expect(preview).not.toBeNull();
+    expect(preview?.deliveryType).toBe("Replay");
+    expect(preview?.requestBody.data).toHaveLength(1);
+    expect(preview?.requestBody.data[0]).toMatchObject({
+      event_name: "Qualified",
+      // Original occurrence preserved, never refreshed.
+      event_time: Math.floor(Date.parse("2026-11-22T10:00:00.000Z") / 1000),
+      action_source: "system_generated",
+      user_data: { lead_id: "123456789012345" },
+      custom_data: { lead_event_source: "Leadfix", event_source: "crm" },
+    });
+    expect(typeof preview?.previewToken).toBe("string");
+    expect(preview?.payloadHash).toMatch(/^[0-9a-f]{64}$/);
+    // No credentials travel with the preview.
+    expect(JSON.stringify(preview)).not.toContain("CRM_TOKEN");
+  });
+
+  it("ineligible replays carry no payload preview", async () => {
+    const db = makeDb({ meta_crm_events: [sentRow()], meta_crm_config: [configRow({ enabled: false })] });
+    const out = await getReplayEligibility(db, { accountId: "acct-1", originalEventId: "evt-x1" });
+    expect(out.eligible).toBe(false);
+    expect(out.payloadPreview).toBeNull();
+  });
+
   it("legacy QualifiedLead history maps to canonical Qualified for Y", async () => {
     const db = makeDb({
       meta_crm_events: [sentRow({ event_name: "QualifiedLead", from_quality: "Qualified Lead", to_quality: "Qualified Lead" })],
@@ -334,6 +363,33 @@ describe("enqueueReplay", () => {
     expect(err.status).toBe(400);
     expect(String(err.message)).toContain("189_meta_crm_canonical_event_names");
     expect(db.tables.meta_crm_replays ?? []).toHaveLength(0);
+  });
+
+  it("persists the confirmed snapshot on the fresh replay for exact drain delivery", async () => {
+    const { prepareDeliveryPreview } = await import("./delivery-preview");
+    const prepared = prepareDeliveryPreview({
+      kind: "replay",
+      accountId: "acct-1",
+      datasetId: Y,
+      eventName: "Qualified",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+      metaLeadId: "123456789012345",
+      match: { em: [], ph: [] },
+      originalEventId: "evt-x1",
+    });
+    const db = makeDb({ meta_crm_events: [sentRow()], meta_crm_config: [configRow()] });
+    const out = await enqueueReplay(db, {
+      accountId: "acct-1",
+      originalEventId: "evt-x1",
+      actorUserId: "admin-1",
+      payloadSnapshot: prepared.requestBody,
+      payloadHash: prepared.payloadHash,
+    });
+    expect(out.enqueued).toBe(true);
+    if (!out.enqueued) throw new Error("expected enqueue");
+    const row = db.tables.meta_crm_replays.find((r) => r.id === out.replayId);
+    expect(row?.payload_snapshot).toEqual(prepared.requestBody);
+    expect(row?.payload_hash).toBe(prepared.payloadHash);
   });
 });
 
@@ -469,6 +525,99 @@ describe("drainReplayQueue", () => {
     expect(called).toBe(false);
     expect(out.skipped).toBe(1);
     expect(db.tables.meta_crm_replays[0].status).toBe("skipped");
+  });
+
+  it("transmits the stored confirmed snapshot byte-identically, ignoring later contact edits", async () => {
+    const { prepareDeliveryPreview, hashRequestBody } = await import("./delivery-preview");
+    const { serializeCrmRequestBody } = await import("./lead-quality");
+    const prepared = prepareDeliveryPreview({
+      kind: "replay",
+      accountId: "acct-1",
+      datasetId: Y,
+      eventName: "Qualified",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+      metaLeadId: "123456789012345",
+      match: { em: ["orighash"], ph: [] },
+      originalEventId: "evt-x1",
+    });
+    const db = makeDb({
+      meta_crm_events: [sentRow()],
+      meta_crm_config: [configRow()],
+      meta_crm_replays: [
+        seedReplay({
+          payload_snapshot: prepared.requestBody,
+          payload_hash: prepared.payloadHash,
+        }),
+      ],
+      // Current contact state differs from confirm time.
+      flow_runs: [{ id: "run-1", account_id: "acct-1", contact_id: "c-1" }],
+      contacts: [{ id: "c-1", account_id: "acct-1", email: "changed@example.com", phone: null }],
+    });
+    const rawBodies: string[] = [];
+    const out = await drainReplayQueue(db, {
+      fetchImpl: (async (_u: unknown, init: unknown) => {
+        rawBodies.push(String((init as { body: string }).body));
+        return jsonResponse({ events_received: 1 });
+      }) as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ attempted: 1, sent: 1, failed: 0, skipped: 0 });
+    expect(rawBodies).toHaveLength(1);
+    expect(rawBodies[0]).toBe(serializeCrmRequestBody(prepared.requestBody));
+    expect(hashRequestBody(JSON.parse(rawBodies[0]) as never)).toBe(prepared.payloadHash);
+    expect(JSON.stringify(rawBodies[0])).not.toContain("changed");
+    expect(db.tables.meta_crm_replays[0].status).toBe("sent");
+    expect(db.tables.meta_crm_events[0].dataset_id).toBe(X);
+  });
+
+  it("skips replays with a corrupt snapshot instead of sending unpreviewed bytes", async () => {
+    const db = makeDb({
+      meta_crm_events: [sentRow()],
+      meta_crm_config: [configRow()],
+      meta_crm_replays: [seedReplay({ payload_snapshot: { data: [{ bogus: true }] }, payload_hash: "x" })],
+    });
+    let called = false;
+    const out = await drainReplayQueue(db, {
+      fetchImpl: (async () => {
+        called = true;
+        return jsonResponse({ events_received: 1 });
+      }) as unknown as typeof fetch,
+    });
+    expect(called).toBe(false);
+    expect(out).toEqual({ attempted: 1, sent: 0, failed: 0, skipped: 1 });
+    expect(String(db.tables.meta_crm_replays[0].last_error ?? "")).toContain("invalid");
+  });
+
+  it("retries of failed replays resend the stored snapshot (same occurrence, same bytes)", async () => {
+    const { prepareDeliveryPreview } = await import("./delivery-preview");
+    const prepared = prepareDeliveryPreview({
+      kind: "replay",
+      accountId: "acct-1",
+      datasetId: Y,
+      eventName: "Qualified",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+      metaLeadId: "123456789012345",
+      match: { em: [], ph: [] },
+      originalEventId: "evt-x1",
+    });
+    const { getRetryReplayPreview } = await import("./replays");
+    const db = makeDb({
+      meta_crm_events: [sentRow()],
+      meta_crm_config: [configRow()],
+      meta_crm_replays: [
+        seedReplay({
+          status: "failed",
+          attempts: 8,
+          payload_snapshot: prepared.requestBody,
+          payload_hash: prepared.payloadHash,
+        }),
+      ],
+    });
+    // The retry preview shows the exact confirmed bytes for the failed replay.
+    const retryPreview = await getRetryReplayPreview(db, { accountId: "acct-1", replayId: "replay-1" });
+    expect(retryPreview.sendable).toBe(true);
+    expect(retryPreview.requestBody).toEqual(prepared.requestBody);
+    expect(typeof retryPreview.previewToken).toBe("string");
+    expect(retryPreview.previewToken.length).toBeGreaterThan(0);
   });
 });
 

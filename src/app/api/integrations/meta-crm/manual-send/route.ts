@@ -1,23 +1,27 @@
 // POST /api/integrations/meta-crm/manual-send
 //
-// The ONLY path that delivers a Lead Quality → Meta CRM event.
-// Selecting or clearing a status never sends; this explicit action
-// does, after the client shows the backend-generated preview
-// (GET .../preview). Agent+ (same writers who may save the
-// status); agents on Meta tables are additionally restricted to
-// their own assigned leads, mirroring the save path.
+// The explicit confirm step for a Lead Quality → Meta CRM status
+// change. Selecting a status never sends; the client first shows
+// the backend-generated exact-payload preview (GET .../preview
+// with `to_quality`), and this endpoint redeems the signed
+// `preview_token`:
+//   1. verify the token (signature, workspace, kind, expiry);
+//   2. re-assemble the preview from LIVE db state;
+//   3. refuse gated states (400 + fresh preview, never a send);
+//   4. require byte-identical state vs the token (409 + fresh
+//      preview when the status, dataset, lead, matching data, or
+//      occurrence changed underneath);
+//   5. save the confirmed status, then enqueue through the
+//      existing durable outbox with the CONFIRMED payload snapshot
+//      (idempotent via the ledger unique key — double taps collapse
+//      to one row);
+//   6. schedule the targeted prompt drain (Meta stays OUTSIDE the
+//      request path; the cron remains the fallback). The drain
+//      transmits the stored snapshot byte-identically.
 //
-// Flow:
-//   1. re-assemble the preview from LIVE db state;
-//   2. refuse gated states (400 + fresh preview, never a send);
-//   3. refuse a stale preview_id (409 + fresh preview);
-//   4. enqueue through the existing durable outbox (idempotent via
-//      the ledger unique key — double taps collapse to one row);
-//   5. schedule the targeted prompt drain (Meta stays OUTSIDE the
-//      request path; the cron remains the fallback).
-//
-// Never fabricates identifiers: the payload is built by the shared
-// builder at drain time from the committed ledger row. Never
+// Agent+ (same writers who may save the status); agents on Meta
+// tables are additionally restricted to their own assigned leads,
+// mirroring the save path. Never fabricates identifiers, never
 // returns tokens. Retired CAPI untouched.
 
 import { NextResponse } from "next/server";
@@ -25,11 +29,17 @@ import { NextResponse } from "next/server";
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
 import { supabaseAdmin } from "@/lib/flows/admin-client";
 import { isRunOwnedByUser } from "@/lib/flows/workspace-ownership";
-import { enqueueLeadQualityEvent } from "@/lib/meta-crm/feedback";
+import { MetaCrmError } from "@/lib/meta-crm/datasets";
+import {
+  assertPreviewFresh,
+  verifyDeliveryPreviewToken,
+} from "@/lib/meta-crm/delivery-preview";
+import { resolveLeadMatchHashes } from "@/lib/meta-crm/matching";
 import {
   assembleLeadQualityPreview,
   resolveManualFromQuality,
 } from "@/lib/meta-crm/preview";
+import { enqueueLeadQualityEvent } from "@/lib/meta-crm/feedback";
 
 export async function POST(request: Request) {
   try {
@@ -42,18 +52,27 @@ export async function POST(request: Request) {
     const runId = typeof body?.run_id === "string" ? body.run_id.trim() : "";
     const previewId =
       typeof body?.preview_id === "string" ? body.preview_id.trim() : "";
+    const previewToken =
+      typeof body?.preview_token === "string" ? body.preview_token.trim() : "";
     if (!flowId || !runId) {
       return NextResponse.json(
         { error: "flow_id and run_id are required." },
         { status: 400 },
       );
     }
-    if (!previewId) {
+    // Exact-payload confirmation requires the signed token issued
+    // with the preview. The legacy `preview_id` path is kept for
+    // compatibility but can never submit without the token.
+    if (!previewToken) {
       return NextResponse.json(
-        { error: "preview_id is required. Fetch the preview first." },
+        { error: "preview_token is required. Fetch the payload preview first." },
         { status: 400 },
       );
     }
+    const claims = verifyDeliveryPreviewToken(previewToken, {
+      accountId,
+      expectedKinds: ["transition"],
+    });
 
     // Same tenant + ownership rules as the status save path: the
     // run must belong to this account + flow, and agents on Meta
@@ -84,8 +103,21 @@ export async function POST(request: Request) {
       }
     }
 
+    // The token pins the flow/run it was prepared for.
+    if (
+      (claims.flowId && claims.flowId !== flowId) ||
+      (claims.runId && claims.runId !== runId)
+    ) {
+      return NextResponse.json(
+        { error: "This preview token is not valid for this delivery." },
+        { status: 400 },
+      );
+    }
+
     // Re-assemble from live state: the preview the user saw may be
-    // stale (status/dataset/lead changed underneath).
+    // stale (status/dataset/lead/matching changed underneath). The
+    // assembled state must still equal the token's pinned inputs —
+    // any drift requires a fresh preview, never a silent send.
     const preview = await assembleLeadQualityPreview(supabase, {
       accountId,
       flowId,
@@ -101,28 +133,73 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
-    if (preview.previewId !== previewId) {
+    const drifted =
+      preview.status !== claims.toQuality ||
+      preview.occurrenceTimeIso !== claims.eventTimeIso ||
+      preview.datasetId !== claims.datasetId ||
+      preview.metaLeadId !== claims.metaLeadId ||
+      (preview.eventName ?? null) !== claims.eventName;
+    // Legacy staleness pin (non-token inputs) still enforced.
+    if (
+      drifted ||
+      (previewId !== "" && preview.previewId !== previewId)
+    ) {
+      const fresh = await assembleLeadQualityPreview(supabase, {
+        accountId,
+        flowId,
+        runId,
+      });
       return NextResponse.json(
         {
           error:
             "The preview changed (status, dataset, or lead). Review the fresh preview and send again.",
           reason: "stale_preview",
-          preview,
+          preview: fresh,
         },
         { status: 409 },
       );
     }
 
+    // Byte-identical guarantee: rebuild from CURRENT live inputs
+    // and require the exact wire bytes the user previewed. Any
+    // drift (status, dataset, lead, matching data, occurrence) →
+    // 409, never a silent different send.
+    const match = await resolveLeadMatchHashes(supabase, { accountId, runId });
+    let confirmedBody;
+    try {
+      confirmedBody = assertPreviewFresh({
+        claims,
+        eventName: preview.eventName ?? claims.eventName,
+        eventTimeIso: preview.occurrenceTimeIso ?? claims.eventTimeIso,
+        metaLeadId: preview.metaLeadId ?? claims.metaLeadId,
+        datasetId: preview.datasetId ?? claims.datasetId,
+        match: { em: match.em, ph: match.ph },
+      });
+    } catch (err) {
+      if (err instanceof MetaCrmError && err.code === "stale_preview") {
+        const fresh = await assembleLeadQualityPreview(supabase, {
+          accountId,
+          flowId,
+          runId,
+        });
+        return NextResponse.json(
+          { error: err.message, reason: "stale_preview", preview: fresh },
+          { status: 409 },
+        );
+      }
+      throw err;
+    }
+
     // Chain from_quality off the lead's latest sent row so repeat
     // sends of an unchanged status collapse to "unchanged" instead
     // of fabricating new transitions. The delivered event_time is
-    // the preview's occurrence (stage-change) instant — never the
-    // send-click moment, never refreshed on retry.
+    // the token-pinned occurrence instant — never the send-click
+    // moment, never refreshed on retry.
     const fromQuality = await resolveManualFromQuality(supabase, {
       accountId,
       runId,
     });
-    const occurrenceIso = preview.occurrenceTimeIso ?? new Date().toISOString();
+    const occurrenceIso = claims.eventTimeIso;
     const outcome = await enqueueLeadQualityEvent(supabaseAdmin(), {
       accountId,
       flowId,
@@ -131,6 +208,8 @@ export async function POST(request: Request) {
       toQuality: preview.status,
       eventTimeIso: occurrenceIso,
       actorUserId: userId,
+      payloadSnapshot: confirmedBody,
+      payloadHash: claims.payloadHash,
     });
 
     const { scheduleCrmDrainSoon } = await import("@/lib/meta-crm/trigger");

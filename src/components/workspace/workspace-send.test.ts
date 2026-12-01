@@ -22,6 +22,10 @@ import {
 
 const root = process.cwd();
 const cellSrc = readFileSync(`${root}/src/components/workspace/custom-cell.tsx`, "utf8");
+const dialogSrc = readFileSync(
+  `${root}/src/components/workspace/meta-payload-dialog.tsx`,
+  "utf8",
+);
 const settingsSrc = readFileSync(
   `${root}/src/components/settings/meta-crm-feedback-settings.tsx`,
   "utf8",
@@ -88,14 +92,16 @@ describe("Workspace dropdown is the only entry point", () => {
     expect(cellSrc).toContain("void handleActivate(o.value)");
   });
 
-  it("4. one click cannot create two submissions (guard + single POST)", () => {
+  it("4. one click cannot create two submissions (guard + single POST + exact-payload token)", () => {
     expect(cellSrc).toContain("activatingRef");
     expect(cellSrc).toContain("if (activatingRef.current");
-    // Confirmation posts exactly one replay by original_event_id.
+    // Confirmation posts exactly one replay by original_event_id,
+    // bound to the previewed bytes via the signed token.
     expect(cellSrc).toContain('"/api/integrations/meta-crm/replays"');
     expect(cellSrc).toContain("original_event_id");
-    // Buttons disabled while sending.
-    expect(cellSrc).toContain("disabled={sending}");
+    expect(cellSrc).toContain("preview_token");
+    // Buttons disabled while sending (in the payload dialog).
+    expect(dialogSrc).toContain("disabled={sending");
   });
 
   it("5. already-sent for current dataset never submits", () => {
@@ -112,25 +118,35 @@ describe("Workspace dropdown is the only entry point", () => {
     expect(lower).not.toContain("resubmit historical event");
     expect(cellSrc).toContain("Not sent");
     expect(cellSrc).toContain("✓ Sent");
-    expect(cellSrc).toContain("Sending...");
     expect(cellSrc).toContain("Failed");
-    expect(cellSrc).toContain("Send Lead Event to Meta?");
-    expect(cellSrc).toContain("Confirm and Send");
-    expect(cellSrc).toContain("Cancel");
+    // The exact-payload dialog carries the confirmation copy.
+    expect(dialogSrc).toContain("Sending...");
+    expect(dialogSrc).toContain("Send Lead Event to Meta?");
+    expect(dialogSrc).toContain("Send This Exact Payload to Meta");
+    expect(dialogSrc).toContain("Cancel");
   });
 
-  it("confirmation dialog shows lead, event, Meta name, times and both datasets", () => {
-    expect(cellSrc).toContain("Original event time");
-    expect(cellSrc).toContain("Original dataset");
-    expect(cellSrc).toContain("Destination dataset");
-    expect(cellSrc).toContain("Meta event name");
-    expect(cellSrc).toContain("Lead Quality");
+  it("confirmation dialog shows the complete payload plus lead, event, datasets and delivery type", () => {
+    // Delivery facts (dialog) + exact bytes (never truncated).
+    expect(dialogSrc).toContain("Exact JSON payload sent to Meta");
+    expect(dialogSrc).toContain("Copy entire JSON");
+    expect(dialogSrc).toContain("Delivery type");
+    expect(dialogSrc).toContain("Source dataset");
+    expect(dialogSrc).toContain("Destination dataset");
+    expect(dialogSrc).toContain("Meta event name");
+    expect(dialogSrc).toContain("Endpoint");
+    // No truncation: full scrollable JSON, hash for diagnostics.
+    expect(dialogSrc).toContain("sha256");
     expect(cellSrc).toContain("Only this event will be submitted");
   });
 
-  it("16. new transitions without history keep the normal save path", () => {
+  it("16. new transitions without history prepare the exact payload before any save", () => {
     expect(cellSrc).toContain('reason === "no_history"');
-    expect(cellSrc).toContain("await onPick(value)");
+    expect(cellSrc).toContain("handleTransitionPick");
+    expect(cellSrc).toContain("to_quality");
+    // Gated transitions save send-free; confirmed ones carry the token.
+    expect(cellSrc).toContain("withoutSend");
+    expect(cellSrc).toContain("preview_token");
   });
 
   it("17. same-value Not sent with no history offers a first-time send instead of a blocking toast", () => {
@@ -138,8 +154,20 @@ describe("Workspace dropdown is the only entry point", () => {
     expect(cellSrc).toContain('"/api/integrations/meta-crm/workspace-send"');
     expect(cellSrc).toContain("first delivery");
     // Display value travels with the request so the backend can
-    // record an honest to_quality for the new occurrence.
+    // record an honest to_quality for the new occurrence; the
+    // signed token binds the previewed bytes.
     expect(cellSrc).toContain("display_value");
+    expect(cellSrc).toContain("preview_token");
+  });
+
+  it("19. every confirm submits the exact previewed payload (no bare confirm)", () => {
+    // All three confirm paths redeem a signed preview token — the
+    // server revalidates byte-identical state before any write.
+    expect(cellSrc).toContain('mode === "first"');
+    expect(cellSrc).toContain('mode === "transition"');
+    expect(cellSrc).toContain("preview_token: confirm.previewToken");
+    expect(cellSrc).toContain("requestBodyJson");
+    expect(cellSrc).toContain("payloadError");
   });
 });
 

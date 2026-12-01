@@ -1890,8 +1890,9 @@ export default function WorkspacePage() {
         const field = customFields.find((f) => f.id === fieldId);
         if (field && isAssigneeField(field)) reloadTable();
       }
-      // A quality-status save stores the value and auto-enqueues
-      // the mapped Meta event server-side (deduped). Open the lead
+      // A quality-status save stores the value; when it carries a
+      // verified preview token the mapped Meta event is submitted
+      // with the exact previewed bytes (deduped). Open the lead
       // drawer so the delivery status is immediately visible for
       // the new status.
       const qualityField = customFields.find((f) => f.id === fieldId);
@@ -4255,9 +4256,10 @@ export default function WorkspacePage() {
                     />
                   );
                 })()}
-                {/* Meta CRM delivery status (Meta tables only): selecting
-                    a quality status auto-sends the mapped event — this
-                    section reports delivery (never the payload UI).
+                {/* Meta CRM delivery status (Meta tables only): quality
+                    statuses submit only after the exact-payload dialog
+                    is confirmed — this section reports delivery (never
+                    the payload UI).
                     Flow Tables never see it. Keyed by run + save bump
                     so a fresh mount (fresh preview) follows every
                     status save; the preview otherwise survives refresh

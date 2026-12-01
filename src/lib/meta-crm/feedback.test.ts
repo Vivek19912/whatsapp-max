@@ -618,6 +618,104 @@ describe("drainCrmEventsQueue", () => {
     expect(tables.meta_crm_events[0].status).toBe("skipped");
     expect(String(tables.meta_crm_events[0].last_error)).toContain("Meta Lead ID");
   });
+
+  it("transmits the stored confirmed snapshot byte-identically (preview == wire)", async () => {
+    const { prepareDeliveryPreview, hashRequestBody } = await import("./delivery-preview");
+    const { serializeCrmRequestBody } = await import("./lead-quality");
+    // The confirmed bytes: built at preview time with the ORIGINAL
+    // match hashes. The lead's contact is then changed — the drain
+    // must still send the previewed bytes, never the new data.
+    const prepared = prepareDeliveryPreview({
+      kind: "transition",
+      accountId: "acct-1",
+      datasetId: "1830596054845292",
+      eventName: "Qualified",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+      metaLeadId: "1176464514919762",
+      match: { em: ["orighash"], ph: [] },
+    });
+    const rawBodies: string[] = [];
+    const { db, tables } = makeDb({
+      meta_crm_events: [
+        seedEvent({
+          payload_snapshot: prepared.requestBody,
+          payload_hash: prepared.payloadHash,
+        }),
+      ],
+      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "1830596054845292", access_token: encrypt(CRM_TOKEN) }],
+      // Current contact state differs from preview time (new email).
+      flow_runs: [{ id: "run-1", account_id: "acct-1", contact_id: "c-1" }],
+      contacts: [{ id: "c-1", account_id: "acct-1", email: "newaddress@example.com", phone: null }],
+    });
+    const out = await drainCrmEventsQueue(db, {
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        rawBodies.push(String(init.body));
+        return jsonResponse({ events_received: 1 });
+      }) as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ attempted: 1, sent: 1, failed: 0, skipped: 0 });
+    expect(rawBodies).toHaveLength(1);
+    // Byte-identical to the previewed wire bytes.
+    expect(rawBodies[0]).toBe(serializeCrmRequestBody(prepared.requestBody));
+    expect(hashRequestBody(JSON.parse(rawBodies[0]) as never)).toBe(prepared.payloadHash);
+    const sent = JSON.parse(rawBodies[0]) as { data: Array<{ user_data: Record<string, unknown> }> };
+    expect(sent.data[0].user_data.em).toEqual(["orighash"]);
+    expect(JSON.stringify(sent)).not.toContain("newaddress");
+    expect(tables.meta_crm_events[0].status).toBe("sent");
+  });
+
+  it("skips rows with a corrupt snapshot instead of sending unpreviewed bytes", async () => {
+    const { db, tables } = makeDb({
+      meta_crm_events: [
+        seedEvent({
+          payload_snapshot: { data: [{ bogus: true }] },
+          payload_hash: "deadbeef",
+        }),
+      ],
+      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "1830596054845292", access_token: encrypt(CRM_TOKEN) }],
+    });
+    const out = await drainCrmEventsQueue(db, {
+      fetchImpl: (async () => {
+        throw new Error("must not call Meta");
+      }) as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ attempted: 1, sent: 0, failed: 0, skipped: 1 });
+    expect(tables.meta_crm_events[0].status).toBe("skipped");
+    expect(String(tables.meta_crm_events[0].last_error)).toContain("invalid");
+  });
+
+  it("persists the confirmed snapshot on fresh enqueue for exact drain delivery", async () => {
+    const { prepareDeliveryPreview } = await import("./delivery-preview");
+    const prepared = prepareDeliveryPreview({
+      kind: "transition",
+      accountId: "acct-1",
+      datasetId: "1830596054845292",
+      eventName: "Qualified",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+      metaLeadId: "1176464514919762",
+      match: { em: [], ph: [] },
+    });
+    const { db, tables } = makeDb({
+      meta_lead_submissions: [{ id: "sub-1", account_id: "acct-1", flow_run_id: "run-9", meta_lead_id: "1176464514919762" }],
+      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "1830596054845292", access_token: encrypt(CRM_TOKEN) }],
+    });
+    const out = await enqueueLeadQualityEvent(db, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-9",
+      fromQuality: "",
+      toQuality: "Qualified",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+      actorUserId: "u1",
+      payloadSnapshot: prepared.requestBody,
+      payloadHash: prepared.payloadHash,
+    });
+    expect(out.enqueued).toBe(true);
+    if (!out.enqueued) return;
+    const row = tables.meta_crm_events.find((r) => r.id === out.eventId);
+    expect(row?.payload_snapshot).toEqual(prepared.requestBody);
+    expect(row?.payload_hash).toBe(prepared.payloadHash);
+  });
 });
 
 describe("maybeEnqueueInitialLeadEvent", () => {

@@ -157,7 +157,7 @@ export const LEAD_QUALITY_DEFAULT_VALUE = "Lead";
  * the Workspace column heading).
  */
 export const LEAD_QUALITY_TOOLTIP =
-  "Classify each travel enquiry based on genuine customer interest and booking progress. Selecting a status automatically sends the mapped event to Meta when CRM feedback is enabled for this table.";
+  "Classify each travel enquiry based on genuine customer interest and booking progress. Picking a status shows the exact Meta event payload for confirmation — nothing is sent until you confirm.";
 
 /**
  * Stored display value → canonical CRM event name. Exact,
@@ -264,6 +264,30 @@ export interface CrmRequestBody {
 /** Build the exact outgoing request body (single shared constructor). */
 export function buildCrmRequestBody(event: CrmEventPayload): CrmRequestBody {
   return { data: [event] };
+}
+
+/**
+ * Structural guard for a stored/parsed request body (payload
+ * snapshots persisted at confirm time). Accepts the canonical
+ * event names only — legacy identifiers are never sent anew.
+ */
+export function isCrmRequestBody(value: unknown): value is CrmRequestBody {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const data = (value as { data?: unknown }).data;
+  if (!Array.isArray(data) || data.length !== 1) return false;
+  const event = data[0] as Record<string, unknown>;
+  if (!event || typeof event !== "object" || Array.isArray(event)) return false;
+  if (!isCrmEventName(event.event_name)) return false;
+  if (typeof event.event_time !== "number" || !Number.isFinite(event.event_time)) return false;
+  if (event.action_source !== CRM_ACTION_SOURCE) return false;
+  const userData = event.user_data as Record<string, unknown> | null | undefined;
+  if (!userData || typeof userData !== "object" || Array.isArray(userData)) return false;
+  if (typeof userData.lead_id !== "string" || !/^\d+$/.test(userData.lead_id)) return false;
+  const customData = event.custom_data as Record<string, unknown> | null | undefined;
+  if (!customData || typeof customData !== "object" || Array.isArray(customData)) return false;
+  if (customData.lead_event_source !== CRM_LEAD_EVENT_SOURCE) return false;
+  if (customData.event_source !== CRM_EVENT_SOURCE) return false;
+  return true;
 }
 
 /** Upper bound for Meta Lead ID digits (docs: 15–17 digits; 20 caps abuse without blocking valid ids). */
@@ -455,19 +479,29 @@ export interface SendCrmEventArgs {
   fetchImpl?: typeof fetch;
 }
 
+export interface SendCrmRequestBodyArgs {
+  datasetId: string;
+  accessToken: string;
+  /** Prebuilt exact body — e.g. a confirmed payload snapshot. Sent byte-identically. */
+  requestBody: CrmRequestBody;
+  /** Injectable fetch for tests. */
+  fetchImpl?: typeof fetch;
+}
+
 export interface SentCrmEvent {
   /** Raw Meta response (stored for monitoring, never includes secrets). */
   response: unknown;
 }
 
 /**
- * Send one CRM event to a dataset's Conversions API edge. Exactly
- * one POST; callers must not retry an uncertain response with a new
- * event — retries resend the identical stored payload (same
- * occurrence, same transition), and the ledger guarantees a row is
- * only ever delivered while pending.
+ * Send one PREBUILT request body to a dataset's Conversions API
+ * edge. Exactly one POST; the body is transmitted byte-identically
+ * (`serializeCrmRequestBody`), so a confirmed payload snapshot
+ * reaches Meta exactly as previewed. Callers must not retry an
+ * uncertain response with a new event — retries resend the
+ * identical stored payload.
  */
-export async function sendCrmEvent(args: SendCrmEventArgs): Promise<SentCrmEvent> {
+export async function sendCrmRequestBody(args: SendCrmRequestBodyArgs): Promise<SentCrmEvent> {
   const datasetId = args.datasetId.trim();
   const accessToken = args.accessToken.trim();
   const fetchImpl = args.fetchImpl ?? fetch;
@@ -486,6 +520,13 @@ export async function sendCrmEvent(args: SendCrmEventArgs): Promise<SentCrmEvent
       status: 400,
     });
   }
+  if (!isCrmRequestBody(args.requestBody)) {
+    throw new MetaCrmError({
+      code: "invalid_input",
+      message: "Refusing to send a CRM event with an invalid stored payload.",
+      status: 400,
+    });
+  }
 
   let res: Response;
   try {
@@ -497,8 +538,9 @@ export async function sendCrmEvent(args: SendCrmEventArgs): Promise<SentCrmEvent
       },
       // The exact outgoing body: event objects wrapped in the
       // documented top-level `data` array, lead_id numerically
-      // serialized only when exactly representable.
-      body: serializeCrmRequestBody(buildCrmRequestBody(args.payload)),
+      // serialized only when exactly representable. A confirmed
+      // snapshot passes through byte-identically — never rebuilt.
+      body: serializeCrmRequestBody(args.requestBody),
     });
   } catch {
     throw new MetaCrmError({
@@ -555,4 +597,23 @@ export async function sendCrmEvent(args: SendCrmEventArgs): Promise<SentCrmEvent
   }
 
   return { response: parsed };
+}
+
+/**
+ * Send one CRM event to a dataset's Conversions API edge. Exactly
+ * one POST; callers must not retry an uncertain response with a new
+ * event — retries resend the identical stored payload (same
+ * occurrence, same transition), and the ledger guarantees a row is
+ * only ever delivered while pending.
+ */
+export async function sendCrmEvent(args: SendCrmEventArgs): Promise<SentCrmEvent> {
+  // Single construction path: the prebuilt sender is the only
+  // code that touches the wire, so builder output and snapshot
+  // sends can never diverge.
+  return sendCrmRequestBody({
+    datasetId: args.datasetId,
+    accessToken: args.accessToken,
+    requestBody: buildCrmRequestBody(args.payload),
+    fetchImpl: args.fetchImpl,
+  });
 }

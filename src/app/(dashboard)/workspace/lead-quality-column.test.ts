@@ -97,18 +97,25 @@ describe("Lead Quality column wiring", () => {
     expect(leadQuality).toContain("user_data");
   });
 
-  it("the save path auto-sends ONLY on explicit dropdown selection (flag-gated)", () => {
-    // Explicit selection carries triggerCrmEvent: true → enqueue
-    // through the existing outbox (deduped, table-gated). Every
-    // other save (programmatic, clear, unchanged, non-quality)
+  it("the save path sends ONLY with a verified preview token (no silent auto-send)", () => {
+    // A mapped change with triggerCrmEvent requires preview_token:
+    // the token proves the user saw the exact payload, and the
+    // server revalidates byte-identical state BEFORE the save.
+    // Cancel/stale previews mean zero writes. Every other save
+    // (programmatic, clear, unchanged, non-quality, token-less)
     // stays send-free.
     expect(valuesRoute).toContain("isLeadQualityField(field)");
     expect(valuesRoute).toContain("triggerCrmEvent");
+    expect(valuesRoute).toContain("preview_token");
+    expect(valuesRoute).toContain("preview_token is required");
+    expect(valuesRoute).toContain("verifyTransitionTokenForSave");
     expect(valuesRoute).toContain("enqueueLeadQualityEvent");
     expect(valuesRoute).toContain("scheduleCrmDrainSoon");
     // Clearing and unchanged saves never reach the enqueue branch.
     expect(valuesRoute).toContain("storedValue !== previous");
     expect(valuesRoute).toContain("let crmEvent");
+    // Confirmed snapshots travel into the outbox for exact delivery.
+    expect(valuesRoute).toContain("payloadSnapshot");
   });
 
   it("ingestion only auto-enqueues the opted-in initial Lead — nothing else", () => {
@@ -139,15 +146,49 @@ describe("Lead Quality column wiring", () => {
     expect(preview).toContain("buildLeadQualityPreviewId");
     expect(preview).toContain("resolveLeadMatchHashes");
     expect(previewRoute).toContain("assembleLeadQualityPreview");
+    // Signed preview tokens bind the exact wire bytes (HMAC) for
+    // every user-initiated delivery; the dialog shows the bytes.
+    expect(previewRoute).toContain("previewToken");
+    expect(preview).toContain("prepareDeliveryPreview");
+    expect(preview).toContain("attachPreviewToken");
   });
 
   it("the manual-send endpoint keeps stale-preview protection (backend intact)", () => {
     expect(sendRoute).toContain("enqueueLeadQualityEvent");
     expect(sendRoute).toContain("scheduleCrmDrainSoon");
     expect(sendRoute).toContain("stale_preview");
+    expect(sendRoute).toContain("preview_token");
+    expect(sendRoute).toContain("assertPreviewFresh");
     expect(sendRoute).toContain('requireRole("agent")');
     // The delivered timestamp is the occurrence, never the click time.
     expect(sendRoute).toContain("occurrenceTimeIso");
+    // The confirmed snapshot is persisted for exact drain delivery.
+    expect(sendRoute).toContain("payloadSnapshot");
+  });
+
+  it("every user-initiated delivery shows the complete payload before submit", () => {
+    // First-time, cross-dataset, replay, transition, and retry
+    // prepares all return the backend-built request body plus a
+    // signed token; confirms redeem the token and revalidate
+    // byte-identical state; drains transmit stored snapshots.
+    expect(preview).toContain("prepareTransitionPreview");
+    expect(preview).toContain("getRetryLedgerPreview");
+    // Workspace origin (first + cross-dataset) prepares payloads.
+    const origin = read("src/lib/meta-crm/workspace-origin.ts");
+    expect(origin).toContain("payloadPreview");
+    expect(origin).toContain("prepareDeliveryPreview");
+    // Replays (new + retry) prepare payloads and persist snapshots.
+    const replays = read("src/lib/meta-crm/replays.ts");
+    expect(replays).toContain("payloadPreview");
+    expect(replays).toContain("persistReplayPayloadSnapshot");
+    // Both drains prefer the confirmed snapshot over rebuilding.
+    expect(feedback).toContain("resolveDrainRequestBody");
+    expect(feedback).toContain("persistEventPayloadSnapshot");
+    // The confirmation dialog shows the full JSON, never truncated.
+    const dialog = read("src/components/workspace/meta-payload-dialog.tsx");
+    expect(dialog).toContain("Send This Exact Payload to Meta");
+    expect(dialog).toContain("Copy entire JSON");
+    expect(dialog).toContain("requestBodyJson");
   });
 
   it("CRM Feedback never touches the Meta Lead Ads connection token", () => {
@@ -224,8 +265,9 @@ describe("Lead Quality column wiring", () => {
     expect(component).toContain("Event time");
     expect(component).toContain("Sent at");
     // The visible drawer never shows the raw payload and never
-    // offers a manual send: selection auto-sends, the drawer only
-    // reports. Backend construction stays intact behind the flag.
+    // offers a send: every delivery is confirmed from the Workspace
+    // dropdown's exact-payload dialog, the drawer only reports.
+    // Backend construction stays intact behind the flag.
     expect(component).toContain("SHOW_CRM_PAYLOAD");
     expect(component).not.toContain("Send to Meta");
     expect(component).not.toContain("Copy Payload");
@@ -234,10 +276,10 @@ describe("Lead Quality column wiring", () => {
     expect(page).toContain("setCrmPreviewBump");
   });
 
-  it("the Workspace header explains the automatic sending purpose", () => {
+  it("the Workspace header explains the confirmation purpose", () => {
     expect(page).toContain("isLeadQualityField(f)");
     expect(page).toContain("LEAD_QUALITY_TOOLTIP");
-    expect(leadQuality).toContain("automatically sends");
+    expect(leadQuality).toContain("nothing is sent until you confirm");
   });
 
   it("the existing cron sweep drains CRM events additively", () => {

@@ -41,11 +41,15 @@ import {
   buildCrmEventPayload,
   canonicalEquivalents,
   isCrmEventName,
+  isCrmRequestBody,
   leadQualityToEvent,
   sendCrmEvent,
+  sendCrmRequestBody,
   toCanonicalEventName,
   type CrmEventName,
+  type CrmRequestBody,
 } from "./lead-quality";
+import { hashRequestBody } from "./delivery-preview";
 import { resolveLeadMatchHashes } from "./matching";
 
 // ---------- config ---------------------------------------------
@@ -497,6 +501,24 @@ export const CANONICAL_EVENTS_STORAGE_MISSING_MESSAGE =
   "CRM event storage is not ready for this event name: database migration 189_meta_crm_canonical_event_names has not been applied. Apply it, then try again.";
 
 /**
+ * True when a Supabase/PostgREST error means the payload-snapshot
+ * columns do not exist — i.e. migration 190 has not been applied
+ * in this environment. Snapshot persistence is best-effort there:
+ * the drain falls back to the legacy rebuild path, so callers
+ * swallow this and keep the original outcome.
+ */
+export function isMissingPayloadSnapshotColumn(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  if (code !== "42703") return false;
+  const message = (err as { message?: unknown }).message;
+  return (
+    typeof message === "string" &&
+    (message.includes("payload_snapshot") || message.includes("payload_hash"))
+  );
+}
+
+/**
  * True when a Supabase/PostgREST error means a meta_crm CHECK
  * rejected a canonical event name (Interested, Qualified, Booked)
  * because migration 189 has not been applied in this environment
@@ -607,6 +629,15 @@ export interface CrmEventRow {
   created_by: string | null;
   created_at: string;
   updated_at: string;
+  /**
+   * Immutable confirmed request body (migration 190), stored at
+   * confirm time. The drain transmits this byte-identically
+   * instead of rebuilding. NULL on pre-190 rows (legacy rebuild
+   * path) and on rows the query did not select.
+   */
+  payload_snapshot?: unknown;
+  /** SHA-256 over the exact wire bytes of `payload_snapshot`. */
+  payload_hash?: string | null;
 }
 
 export interface EnqueueLeadQualityEventArgs {
@@ -620,6 +651,65 @@ export interface EnqueueLeadQualityEventArgs {
   actorUserId: string | null;
   /** Injectable Meta fetch for tests (verification only). */
   fetchImpl?: typeof fetch;
+  /**
+   * Confirmed exact-payload snapshot (from a verified preview
+   * token). Persisted on the fresh row so the drain transmits the
+   * previewed bytes identically. Omitted for legacy callers
+   * (drain rebuilds as before).
+   */
+  payloadSnapshot?: CrmRequestBody | null;
+  /** SHA-256 over the exact wire bytes of `payloadSnapshot`. */
+  payloadHash?: string | null;
+}
+
+/**
+ * Persist the confirmed exact-payload snapshot on a freshly
+ * created ledger row. Best-effort on pre-190 databases (missing
+ * columns → the drain uses the legacy rebuild path); any other
+ * failure throws so a confirmed delivery never silently loses its
+ * previewed bytes.
+ */
+export async function persistEventPayloadSnapshot(
+  db: SupabaseClient,
+  args: { eventId: string; accountId: string; payloadSnapshot: CrmRequestBody; payloadHash: string },
+): Promise<void> {
+  try {
+    const { error } = await db
+      .from("meta_crm_events")
+      .update({
+        payload_snapshot: args.payloadSnapshot as never,
+        payload_hash: args.payloadHash,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", args.eventId)
+      .eq("account_id", args.accountId);
+    if (error) throw error;
+  } catch (err) {
+    if (isMissingPayloadSnapshotColumn(err)) return;
+    throw err;
+  }
+}
+
+/**
+ * Resolve the exact request body a drain must transmit for one
+ * ledger row. A stored confirmed snapshot (migration 190) always
+ * wins — it is the byte-identical payload the user previewed.
+ * Legacy rows (NULL snapshot) rebuild deterministically from the
+ * stored occurrence + identity, exactly as before.
+ */
+export function resolveDrainRequestBody(
+  row: Pick<CrmEventRow, "payload_snapshot" | "payload_hash">,
+): { requestBody: CrmRequestBody; fromSnapshot: boolean; snapshotInvalid: boolean } | null {
+  const snapshot = row.payload_snapshot ?? null;
+  if (snapshot === null || snapshot === undefined) return null;
+  if (!isCrmRequestBody(snapshot)) {
+    return { requestBody: snapshot as CrmRequestBody, fromSnapshot: true, snapshotInvalid: true };
+  }
+  const storedHash = typeof row.payload_hash === "string" ? row.payload_hash : null;
+  if (storedHash !== null && storedHash !== hashRequestBody(snapshot)) {
+    return { requestBody: snapshot, fromSnapshot: true, snapshotInvalid: true };
+  }
+  return { requestBody: snapshot, fromSnapshot: true, snapshotInvalid: false };
 }
 
 /** A previously recorded event for one dataset + lead + event name. */
@@ -953,7 +1043,25 @@ export async function enqueueLeadQualityEvent(
     eventTimeIso: args.eventTimeIso,
     datasetId: config.dataset_id,
   });
-  if (viaClaim) return viaClaim;
+  if (viaClaim) {
+    // Fresh rows carry the confirmed snapshot so the drain sends
+    // the previewed bytes identically. Deduplicated repeats keep
+    // the first writer's snapshot (deterministic inputs anyway).
+    if (
+      viaClaim.enqueued &&
+      !viaClaim.deduplicated &&
+      args.payloadSnapshot &&
+      args.payloadHash
+    ) {
+      await persistEventPayloadSnapshot(db, {
+        eventId: viaClaim.eventId,
+        accountId: args.accountId,
+        payloadSnapshot: args.payloadSnapshot,
+        payloadHash: args.payloadHash,
+      });
+    }
+    return viaClaim;
+  }
 
   const { data, error } = await db
     .from("meta_crm_events")
@@ -972,7 +1080,16 @@ export async function enqueueLeadQualityEvent(
     .select("id")
     .single();
   if (!error && data) {
-    return { enqueued: true, eventId: (data as { id: string }).id, deduplicated: false };
+    const eventId = (data as { id: string }).id;
+    if (args.payloadSnapshot && args.payloadHash) {
+      await persistEventPayloadSnapshot(db, {
+        eventId,
+        accountId: args.accountId,
+        payloadSnapshot: args.payloadSnapshot,
+        payloadHash: args.payloadHash,
+      });
+    }
+    return { enqueued: true, eventId, deduplicated: false };
   }
   if (error && isUniqueViolation(error)) {
     const { data: existing } = await db
@@ -1208,6 +1325,15 @@ export async function enqueueFreshWorkspaceEvent(
     displayValue?: string;
     eventTimeIso?: string;
     actorUserId: string | null;
+    /**
+     * Confirmed exact-payload snapshot (from a verified preview
+     * token). Persisted on the fresh row so the drain transmits
+     * the previewed bytes identically. Omitted for legacy callers
+     * (drain rebuilds as before).
+     */
+    payloadSnapshot?: CrmRequestBody | null;
+    /** SHA-256 over the exact wire bytes of `payloadSnapshot`. */
+    payloadHash?: string | null;
   },
 ): Promise<FreshWorkspaceOutcome> {
   if (!isCrmEventName(args.eventName)) return { enqueued: false, reason: "unmapped" };
@@ -1286,7 +1412,22 @@ export async function enqueueFreshWorkspaceEvent(
     eventTimeIso,
     datasetId: config.dataset_id,
   });
-  if (viaClaim) return viaClaim;
+  if (viaClaim) {
+    if (
+      viaClaim.enqueued &&
+      !viaClaim.deduplicated &&
+      args.payloadSnapshot &&
+      args.payloadHash
+    ) {
+      await persistEventPayloadSnapshot(db, {
+        eventId: viaClaim.eventId,
+        accountId: args.accountId,
+        payloadSnapshot: args.payloadSnapshot,
+        payloadHash: args.payloadHash,
+      });
+    }
+    return viaClaim;
+  }
 
   const { data, error } = await db
     .from("meta_crm_events")
@@ -1305,7 +1446,16 @@ export async function enqueueFreshWorkspaceEvent(
     .select("id")
     .single();
   if (!error && data) {
-    return { enqueued: true, eventId: (data as { id: string }).id, deduplicated: false };
+    const eventId = (data as { id: string }).id;
+    if (args.payloadSnapshot && args.payloadHash) {
+      await persistEventPayloadSnapshot(db, {
+        eventId,
+        accountId: args.accountId,
+        payloadSnapshot: args.payloadSnapshot,
+        payloadHash: args.payloadHash,
+      });
+    }
+    return { enqueued: true, eventId, deduplicated: false };
   }
   if (error && isUniqueViolation(error)) {
     const dup = await findExistingCrmEvent(db, {
@@ -1481,39 +1631,62 @@ export async function drainCrmEventsQueue(
       }
       let response: unknown = null;
       try {
-        // Built inside the guarded section: a builder rejection
-        // (bad id, bad time) lands in the invalid_input branch
-        // below (skipped), never in the retry loop. Legacy rows
-        // (InterestedLead, etc.) are canonicalized here so every
-        // new Meta submission uses the exact five names above;
-        // the ledger row itself stays byte-identical.
-        const canonical =
-          toCanonicalEventName(row.event_name) ??
-          (isCrmEventName(row.event_name) ? (row.event_name as CrmEventName) : null);
-        if (!canonical) {
+        // Exact-payload delivery: a confirmed snapshot (stored at
+        // preview-confirm time) is transmitted byte-identically —
+        // never rebuilt, so post-confirm contact edits can never
+        // alter the previewed bytes. Legacy rows (NULL snapshot)
+        // rebuild deterministically from the stored occurrence +
+        // identity, exactly as before.
+        const snapshot = resolveDrainRequestBody(row);
+        if (snapshot && snapshot.snapshotInvalid) {
           throw new MetaCrmError({
             code: "invalid_input",
-            message: "Historical event has no canonical equivalent and cannot be submitted.",
+            message: "The stored confirmed payload for this event is invalid and cannot be submitted.",
             status: 400,
           });
         }
-        const payload = buildCrmEventPayload({
-          eventName: canonical,
-          eventTimeIso: row.event_time,
-          metaLeadId: row.meta_lead_id,
-          // Matching identifiers are resolved from the lead at send
-          // time (same resolver the preview uses) — the ledger row
-          // keeps the occurrence + identity, never raw PII. The
-          // row's event_uuid is intentionally NOT passed: it stays
-          // internal and never reaches Meta.
-          match: await resolveRowMatchHashes(db, row),
-        });
-        ({ response } = await sendCrmEvent({
-          datasetId: config.dataset_id,
-          accessToken: token,
-          payload,
-          fetchImpl: opts.fetchImpl ?? fetch,
-        }));
+        if (snapshot) {
+          ({ response } = await sendCrmRequestBody({
+            datasetId: config.dataset_id,
+            accessToken: token,
+            requestBody: snapshot.requestBody,
+            fetchImpl: opts.fetchImpl ?? fetch,
+          }));
+        } else {
+          // Built inside the guarded section: a builder rejection
+          // (bad id, bad time) lands in the invalid_input branch
+          // below (skipped), never in the retry loop. Legacy rows
+          // (InterestedLead, etc.) are canonicalized here so every
+          // new Meta submission uses the exact five names above;
+          // the ledger row itself stays byte-identical.
+          const canonical =
+            toCanonicalEventName(row.event_name) ??
+            (isCrmEventName(row.event_name) ? (row.event_name as CrmEventName) : null);
+          if (!canonical) {
+            throw new MetaCrmError({
+              code: "invalid_input",
+              message: "Historical event has no canonical equivalent and cannot be submitted.",
+              status: 400,
+            });
+          }
+          const payload = buildCrmEventPayload({
+            eventName: canonical,
+            eventTimeIso: row.event_time,
+            metaLeadId: row.meta_lead_id,
+            // Matching identifiers are resolved from the lead at send
+            // time (same resolver the preview uses) — the ledger row
+            // keeps the occurrence + identity, never raw PII. The
+            // row's event_uuid is intentionally NOT passed: it stays
+            // internal and never reaches Meta.
+            match: await resolveRowMatchHashes(db, row),
+          });
+          ({ response } = await sendCrmEvent({
+            datasetId: config.dataset_id,
+            accessToken: token,
+            payload,
+            fetchImpl: opts.fetchImpl ?? fetch,
+          }));
+        }
       } catch (err) {
         if (err instanceof MetaCrmError) {
           // Invalid input (bad id, bad time) can never succeed on

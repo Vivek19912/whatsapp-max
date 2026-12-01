@@ -1,27 +1,32 @@
 // POST /api/integrations/meta-crm/workspace-send
 //
-// Explicit first-time Workspace delivery for one lead + event to
-// the account's CURRENT dataset. Agent+ (same writers who may
-// save the status); agents on Meta tables are additionally
+// Explicit first-time Workspace delivery confirm for one lead +
+// event to the account's CURRENT dataset. Agent+ (same writers who
+// may save the status); agents on Meta tables are additionally
 // restricted to their own assigned leads, mirroring the save and
 // manual-send paths.
 //
-// Flow:
-//   1. planWorkspaceSend() reads live state (no writes): blocked
-//      gates return 400 with the precise reason; an existing Y
-//      delivery is reported (never duplicated); a historical sent
-//      occurrence elsewhere routes to the audited replay path so
-//      the original timestamp/transition is preserved;
-//   2. otherwise enqueueFreshWorkspaceEvent() creates exactly one
-//      new ledger row for Y (atomic claim RPC — concurrent taps
-//      collapse to one row as deduplicated);
-//   3. schedule the targeted prompt drain (Meta stays OUTSIDE the
-//      request path; the cron remains the fallback).
+// Prepare → preview → confirm → submit: the client first shows the
+// backend-generated EXACT payload (GET .../workspace-origin,
+// `firstSend.payloadPreview`), and this endpoint redeems the
+// signed `preview_token`:
+//   1. verify the token (signature, workspace, kind, expiry);
+//   2. re-run planWorkspaceSend() on live state (blocked gates
+//      return 400; an existing Y delivery is reported, never
+//      duplicated; a historical sent occurrence elsewhere routes
+//      to the audited replay path);
+//   3. require byte-identical state vs the token (409 + fresh
+//      preview on drift);
+//   4. otherwise enqueueFreshWorkspaceEvent() creates exactly one
+//      new ledger row for Y with the CONFIRMED payload snapshot
+//      (atomic claim RPC — concurrent taps collapse to one row as
+//      deduplicated);
+//   5. schedule the targeted prompt drain (Meta stays OUTSIDE the
+//      request path; the cron remains the fallback). The drain
+//      transmits the stored snapshot byte-identically.
 //
 // A missing previous delivery never blocks a first submission.
-// The drain transmits via Meta; this route never touches Meta
-// itself, so Meta rejections surface afterwards in Event History
-// (actual error preserved on the row), never as a fake sent state.
+// Cancel (no POST) writes nothing and sends nothing.
 
 import { NextResponse } from "next/server";
 
@@ -29,7 +34,13 @@ import { requireRole, toErrorResponse } from "@/lib/auth/account";
 import { supabaseAdmin } from "@/lib/flows/admin-client";
 import { isRunOwnedByUser } from "@/lib/flows/workspace-ownership";
 import { MetaCrmError } from "@/lib/meta-crm/datasets";
+import {
+  assertPreviewFresh,
+  verifyDeliveryPreviewToken,
+  type PreviewTokenClaims,
+} from "@/lib/meta-crm/delivery-preview";
 import { isCrmEventName } from "@/lib/meta-crm/lead-quality";
+import { resolveLeadMatchHashes } from "@/lib/meta-crm/matching";
 import {
   enqueueFreshWorkspaceEvent,
   planWorkspaceSend,
@@ -50,6 +61,8 @@ export async function POST(request: Request) {
       typeof body?.event_name === "string" ? body.event_name.trim() : "";
     const displayValue =
       typeof body?.display_value === "string" ? body.display_value : undefined;
+    const previewToken =
+      typeof body?.preview_token === "string" ? body.preview_token.trim() : "";
     if (!flowId || !runId) {
       return NextResponse.json(
         { error: "flow_id and run_id are required." },
@@ -62,6 +75,19 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
+    // Exact-payload confirmation requires the signed token issued
+    // with the workspace-origin preview. Without it nothing may be
+    // submitted — the user must see the payload first.
+    if (!previewToken) {
+      return NextResponse.json(
+        { error: "preview_token is required. Fetch the payload preview first." },
+        { status: 400 },
+      );
+    }
+    const claims = verifyDeliveryPreviewToken(previewToken, {
+      accountId,
+      expectedKinds: ["ledger-first", "replay"],
+    });
 
     // Same tenant + ownership rules as the status save path: the
     // run must belong to this account + flow, and agents on Meta
@@ -120,18 +146,35 @@ export async function POST(request: Request) {
     }
 
     if (plan.kind === "replay") {
-      // Historical sent occurrence elsewhere: use the audited
-      // replay path so the original timestamp/transition is
-      // preserved in a separate destination-specific record.
-      const outcome = await enqueueReplay(supabaseAdmin(), {
+      // Historical sent occurrence elsewhere: the audited replay
+      // path preserves the original timestamp/transition. The
+      // token must be the replay-kind preview for THIS original
+      // event; otherwise require a fresh preview.
+      if (
+        claims.kind !== "replay" ||
+        claims.originalEventId !== plan.originalEventId ||
+        claims.datasetId !== plan.currentDatasetId ||
+        claims.eventName !== eventNameRaw
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "The preview changed (status, dataset, or lead). Review the fresh preview and send again.",
+            reason: "stale_preview",
+          },
+          { status: 409 },
+        );
+      }
+      const outcome = await enqueueReplayFromToken(supabaseAdmin(), {
         accountId,
         originalEventId: plan.originalEventId,
         actorUserId: userId,
+        claims,
       });
-      if (!outcome.enqueued) {
+      if (!outcome.ok) {
         return NextResponse.json(
-          { ok: false, queued: false, reason: outcome.reason },
-          { status: 400 },
+          { error: outcome.error, reason: outcome.reason },
+          { status: outcome.status },
         );
       }
       scheduleReplayDrainSoon({ accountId, replayIds: [outcome.replayId] });
@@ -144,14 +187,54 @@ export async function POST(request: Request) {
       });
     }
 
-    // First-time delivery: exactly one new ledger row for Y.
+    // First-time delivery: exactly one new ledger row for Y. The
+    // token pins the occurrence + dataset + identity; any drift
+    // requires a fresh preview.
+    if (
+      claims.kind !== "ledger-first" ||
+      claims.datasetId !== plan.currentDatasetId ||
+      claims.eventName !== eventNameRaw ||
+      claims.metaLeadId !== plan.metaLeadId
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "The preview changed (status, dataset, or lead). Review the fresh preview and send again.",
+          reason: "stale_preview",
+        },
+        { status: 409 },
+      );
+    }
+    const match = await resolveLeadMatchHashes(supabase, { accountId, runId });
+    let confirmedBody;
+    try {
+      confirmedBody = assertPreviewFresh({
+        claims,
+        eventName: plan.eventName,
+        eventTimeIso: claims.eventTimeIso,
+        metaLeadId: plan.metaLeadId,
+        datasetId: plan.currentDatasetId,
+        match: { em: match.em, ph: match.ph },
+      });
+    } catch (err) {
+      if (err instanceof MetaCrmError && err.code === "stale_preview") {
+        return NextResponse.json(
+          { error: err.message, reason: "stale_preview" },
+          { status: 409 },
+        );
+      }
+      throw err;
+    }
     const outcome = await enqueueFreshWorkspaceEvent(supabaseAdmin(), {
       accountId,
       flowId,
       runId,
       eventName: plan.eventName,
       displayValue: plan.toQuality,
+      eventTimeIso: claims.eventTimeIso,
       actorUserId: userId,
+      payloadSnapshot: confirmedBody,
+      payloadHash: claims.payloadHash,
     });
     if (!outcome.enqueued) {
       if (outcome.reason === "has_history") {
@@ -207,12 +290,110 @@ export async function POST(request: Request) {
     // Classified errors (e.g. storage not migrated for canonical
     // event names) surface their own message + status; everything
     // else stays an uncategorized 500 without leaking internals.
-    if (err instanceof MetaCrmError && err.status === 400) {
+    if (err instanceof MetaCrmError && (err.status === 400 || err.status === 409 || err.status === 410)) {
       return NextResponse.json(
         { error: err.message, code: err.code },
-        { status: 400 },
+        { status: err.status },
       );
     }
     return toErrorResponse(err);
+  }
+}
+
+/**
+ * Replay confirm for the workspace-send path: re-resolves the
+ * eligibility on live state, requires the token's original event
+ * + destination to still match, and enqueues with the CONFIRMED
+ * payload snapshot. Returns a route-shaped result.
+ */
+async function enqueueReplayFromToken(
+  db: Parameters<typeof enqueueReplay>[0],
+  args: {
+    accountId: string;
+    originalEventId: string;
+    actorUserId: string | null;
+    claims: PreviewTokenClaims;
+  },
+): Promise<
+  | { ok: true; replayId: string; deduplicated: boolean }
+  | { ok: false; error: string; reason: string; status: number }
+> {
+  const { getReplayEligibility } = await import("@/lib/meta-crm/replays");
+  const { resolveLeadMatchHashes: resolveMatch } = await import("@/lib/meta-crm/matching");
+  const { assertPreviewFresh: assertFresh } = await import("@/lib/meta-crm/delivery-preview");
+  // Re-resolve on live state so a dataset switch or table change
+  // between preview and confirm fails closed with a fresh state.
+  const check = await getReplayEligibility(db, {
+    accountId: args.accountId,
+    originalEventId: args.originalEventId,
+  });
+  if (!check.eligible || !check.info || !check.payloadPreview) {
+    return {
+      ok: false,
+      error: check.message,
+      reason: check.reason ?? "missing_original",
+      status: 400,
+    };
+  }
+  if (
+    check.info.destinationDatasetId !== args.claims.datasetId ||
+    check.payloadPreview.payloadHash !== args.claims.payloadHash
+  ) {
+    return {
+      ok: false,
+      error:
+        "The preview changed (status, dataset, or lead). Review the fresh preview and send again.",
+      reason: "stale_preview",
+      status: 409,
+    };
+  }
+  // Byte-identical guarantee on current match data.
+  const runId = await readOriginalRunId(db, args.accountId, args.originalEventId);
+  const match = await resolveMatch(db, { accountId: args.accountId, runId: runId ?? "" });
+  let confirmedBody;
+  try {
+    confirmedBody = assertFresh({
+      claims: args.claims,
+      eventName: check.info.eventName as never,
+      eventTimeIso: args.claims.eventTimeIso,
+      metaLeadId: args.claims.metaLeadId,
+      datasetId: args.claims.datasetId,
+      match: { em: match.em, ph: match.ph },
+    });
+  } catch (err) {
+    if (err instanceof MetaCrmError && err.code === "stale_preview") {
+      return { ok: false, error: err.message, reason: "stale_preview", status: 409 };
+    }
+    throw err;
+  }
+  const outcome = await enqueueReplay(db, {
+    accountId: args.accountId,
+    originalEventId: args.originalEventId,
+    actorUserId: args.actorUserId,
+    payloadSnapshot: confirmedBody,
+    payloadHash: args.claims.payloadHash,
+  });
+  if (!outcome.enqueued) {
+    return { ok: false, error: "Could not queue the replay.", reason: outcome.reason, status: 400 };
+  }
+  return { ok: true, replayId: outcome.replayId, deduplicated: outcome.deduplicated };
+}
+
+async function readOriginalRunId(
+  db: Parameters<typeof enqueueReplay>[0],
+  accountId: string,
+  originalEventId: string,
+): Promise<string | null> {
+  try {
+    const { data } = await db
+      .from("meta_crm_events")
+      .select("flow_run_id")
+      .eq("id", originalEventId)
+      .eq("account_id", accountId)
+      .maybeSingle();
+    const runId = (data as { flow_run_id?: unknown } | null)?.flow_run_id;
+    return typeof runId === "string" ? runId : null;
+  } catch {
+    return null;
   }
 }

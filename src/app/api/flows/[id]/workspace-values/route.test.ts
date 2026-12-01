@@ -33,6 +33,8 @@ const h = vi.hoisted(() => ({
   crmEnqueueThrows: false,
   crmEventRows: [] as Array<Record<string, unknown>>,
   crmDrainSoon: 0,
+  verifyCalls: [] as Array<Record<string, unknown>>,
+  verifyResult: null as null | { claims: Record<string, unknown>; confirmedBody: unknown; eventName: string; datasetId: string } | Error,
 }));
 
 function statusError(status: number, message: string) {
@@ -109,6 +111,21 @@ vi.mock("@/lib/meta-crm/feedback", () => ({
 vi.mock("@/lib/meta-crm/trigger", () => ({
   scheduleCrmDrainSoon: () => {
     h.crmDrainSoon += 1;
+  },
+}));
+
+vi.mock("@/lib/meta-crm/preview", () => ({
+  verifyTransitionTokenForSave: async (db: unknown, args: Record<string, unknown>) => {
+    void db;
+    h.verifyCalls.push(args);
+    if (h.verifyResult instanceof Error) throw h.verifyResult;
+    if (h.verifyResult) return h.verifyResult;
+    return {
+      claims: { eventTimeIso: "2026-11-30T10:00:00.000Z", payloadHash: "hash-stub" },
+      confirmedBody: { data: [{ event_name: "stub" }] },
+      eventName: "stub",
+      datasetId: "DS-stub",
+    };
   },
 }));
 
@@ -221,6 +238,8 @@ beforeEach(() => {
   h.crmEnqueueResult = { enqueued: true, eventId: "evt-1", deduplicated: false };
   h.crmEnqueueThrows = false;
   h.crmDrainSoon = 0;
+  h.verifyCalls = [];
+  h.verifyResult = null;
   h.field = {
     id: "field-1",
     account_id: "acct-1",
@@ -632,7 +651,7 @@ describe("agent ownership on Meta Lead Ads Tables", () => {
   });
 });
 
-describe("PUT Lead Quality → manual-send only (never auto-enqueues)", () => {
+describe("PUT Lead Quality → plain saves stay send-free (no token, no send)", () => {
   const LEAD_QUALITY_FIELD = {
     id: "f-quality",
     account_id: "acct-1",
@@ -737,7 +756,7 @@ describe("PUT Lead Quality → manual-send only (never auto-enqueues)", () => {
   });
 });
 
-describe("PUT Lead Quality → explicit selection auto-sends (deduped)", () => {
+describe("PUT Lead Quality → confirmed selection sends the exact previewed payload (deduped)", () => {
   const LEAD_QUALITY_FIELD = {
     id: "f-quality",
     account_id: "acct-1",
@@ -760,14 +779,26 @@ describe("PUT Lead Quality → explicit selection auto-sends (deduped)", () => {
         : { id: "run-1", account_id: "acct-1", flow_id: "flow-1", value_text: previous };
   }
 
-  function triggered(value: string) {
-    return put({ field_id: "f-quality", flow_run_id: "run-1", value, triggerCrmEvent: true });
+  function triggered(value: string, previewToken: string | null = "tok-test") {
+    return put({
+      field_id: "f-quality",
+      flow_run_id: "run-1",
+      value,
+      triggerCrmEvent: true,
+      ...(previewToken === null ? {} : { preview_token: previewToken }),
+    });
   }
 
   it("enqueues on explicit selection and reports queued (no duplicate Meta call)", async () => {
     seedQuality("Qualified Lead");
     const res = await PUT(triggered("Booking Confirmed"), params);
     expect(res.status).toBe(200);
+    expect(h.verifyCalls).toHaveLength(1);
+    expect(h.verifyCalls[0]).toMatchObject({
+      stored: "Booking Confirmed",
+      previous: "Qualified Lead",
+      previewToken: "tok-test",
+    });
     expect(h.crmEnqueues).toHaveLength(1);
     expect(h.crmEnqueues[0]).toMatchObject({
       accountId: "acct-1",
@@ -775,7 +806,11 @@ describe("PUT Lead Quality → explicit selection auto-sends (deduped)", () => {
       runId: "run-1",
       fromQuality: "Qualified Lead",
       toQuality: "Booking Confirmed",
+      // The token-pinned occurrence + confirmed snapshot travel through.
+      eventTimeIso: "2026-11-30T10:00:00.000Z",
+      payloadHash: "hash-stub",
     });
+    expect(h.crmEnqueues[0].payloadSnapshot).toBeDefined();
     expect(h.crmDrainSoon).toBe(1);
     const json = (await res.json()) as {
       value: string;
@@ -784,6 +819,34 @@ describe("PUT Lead Quality → explicit selection auto-sends (deduped)", () => {
     expect(json.value).toBe("Booking Confirmed");
     expect(json.crmEvent.state).toBe("queued");
     expect(json.crmEvent.eventName).toBe("Booking Confirmed");
+  });
+
+  it("refuses a mapped change without a preview token (nothing saved, nothing sent)", async () => {
+    seedQuality("Qualified Lead");
+    const res = await PUT(triggered("Booking Confirmed", null), params);
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error: string; reason: string };
+    expect(json.error).toContain("preview_token");
+    expect(json.reason).toBe("preview_required");
+    expect(h.upserts).toHaveLength(0);
+    expect(h.crmEnqueues).toHaveLength(0);
+    expect(h.verifyCalls).toHaveLength(0);
+  });
+
+  it("maps a stale preview token to 409 without writing", async () => {
+    const { MetaCrmError } = await import("@/lib/meta-crm/datasets");
+    seedQuality("Qualified Lead");
+    h.verifyResult = new MetaCrmError({
+      code: "stale_preview",
+      message: "The preview changed (status, dataset, or lead). Review the fresh preview and send again.",
+      status: 409,
+    });
+    const res = await PUT(triggered("Booking Confirmed"), params);
+    expect(res.status).toBe(409);
+    const json = (await res.json()) as { error: string; reason: string };
+    expect(json.reason).toBe("stale_preview");
+    expect(h.upserts).toHaveLength(0);
+    expect(h.crmEnqueues).toHaveLength(0);
   });
 
   it("reports already-sent instead of a new event on duplicate transitions", async () => {
