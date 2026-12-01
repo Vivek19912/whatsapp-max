@@ -52,6 +52,7 @@ import type {
   TemplateSampleValues,
 } from '@/types';
 import { templateStatusConfig } from '@/lib/template-status';
+import { normalizeSupabaseStorageUrl } from '@/lib/supabase/storage-host';
 import {
   extractVariableIndices,
   TEMPLATE_LIMITS,
@@ -132,10 +133,13 @@ function emptyButton(type: TemplateButton['type']): TemplateButton {
  * Read-only template preview body: name badges plus a
  * WhatsApp-style message bubble with the stored header, body,
  * footer, and buttons rendered verbatim (variables like {{1}}
- * untouched — never substituted, never saved). No inputs, no
- * handlers that write; the only action is Close.
+ * untouched — never substituted, never saved). Image headers show
+ * the template's own stored header image (never another
+ * template's); a missing or unloadable image shows an explicit
+ * placeholder instead of a broken image. No inputs, no handlers
+ * that write; the only action is Close.
  */
-function TemplatePreviewBody({
+export function TemplatePreviewBody({
   template,
   onClose,
 }: {
@@ -145,6 +149,14 @@ function TemplatePreviewBody({
   const statusKey = template.status || 'DRAFT';
   const status = templateStatusConfig[statusKey];
   const buttons = Array.isArray(template.buttons) ? template.buttons : [];
+  const headerMediaUrl =
+    typeof template.header_media_url === 'string'
+      ? template.header_media_url.trim()
+      : '';
+  // Per-dialog load failure flag: a broken/unreachable image swaps
+  // to the placeholder instead of showing a broken-image icon.
+  // Never falls back to another template's image.
+  const [imgFailed, setImgFailed] = useState(false);
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -164,13 +176,24 @@ function TemplatePreviewBody({
           <p className="text-sm font-semibold text-foreground whitespace-pre-wrap break-words">
             {template.header_content}
           </p>
+        ) : template.header_type === 'image' && headerMediaUrl && !imgFailed ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={normalizeSupabaseStorageUrl(headerMediaUrl)}
+            alt={`${template.name} header image`}
+            className="mx-auto h-auto max-h-72 w-full rounded-lg object-contain"
+            loading="lazy"
+            onError={() => setImgFailed(true)}
+          />
+        ) : template.header_type === 'image' ? (
+          <p className="text-xs text-muted-foreground">
+            Image unavailable
+          </p>
         ) : template.header_type && template.header_type !== 'text' ? (
           <p className="text-xs text-muted-foreground">
-            {template.header_type === 'image'
-              ? 'Image header'
-              : template.header_type === 'video'
-                ? 'Video header'
-                : 'Document header'}
+            {template.header_type === 'video'
+              ? 'Video header'
+              : 'Document header'}
           </p>
         ) : null}
         <p className="mt-1 text-sm text-foreground whitespace-pre-wrap break-words">

@@ -28,7 +28,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { SettingsPanelHead } from "./settings-panel-head";
-import { MetaLeadSheetsSettings } from "./meta-lead-sheets-settings";
 
 interface PageInfo {
   pageId: string;
@@ -932,7 +931,6 @@ export function MetaLeadAdsSettings({
                 </CardContent>
               </Card>
 
-              <MetaLeadSheetsSettings />
             </>
           ) : null}
 

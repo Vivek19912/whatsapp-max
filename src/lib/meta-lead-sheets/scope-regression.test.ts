@@ -204,17 +204,24 @@ describe('migration scope', () => {
 });
 
 describe('settings UI separation', () => {
-  it('adds Sheets as a separate card without replacing CAPI sections', () => {
+  it('keeps the Sheets connection card off the Meta tab without replacing CAPI sections', () => {
+    // The Google Sheets connection card lives on its own
+    // `google-sheets-meta` settings tab (and per-table "Configure
+    // Sheet" in Workspace) — not on Settings → Meta — while the
+    // CAPI sections stay exactly where they are.
     const settings = src('src/components/settings/meta-lead-ads-settings.tsx');
-    expect(settings).toContain('MetaLeadSheetsSettings');
+    expect(settings).not.toContain('MetaLeadSheetsSettings');
     expect(settings).toContain('Conversions API');
+    const page = src('src/app/(dashboard)/settings/page.tsx');
+    expect(page).toContain('MetaLeadSheetsSettings');
   });
 
   it('no longer renders the legacy New-lead email notifications section', () => {
     // Recipient authority moved to the per-assignee Assignment
     // settings; the account-level email section (toggle, templates,
-    // test email, deliveries) is gone from Settings → Meta while
-    // Sheets and CAPI stay.
+    // test email, deliveries) is gone from Settings → Meta. The
+    // Sheets connection card lives on its own tab (see above) and
+    // the CAPI sections remain untouched.
     const settings = src('src/components/settings/meta-lead-ads-settings.tsx');
     expect(settings).not.toContain('New-lead email notifications');
     expect(settings).not.toContain('Save notification settings');
@@ -226,7 +233,9 @@ describe('settings UI separation', () => {
     expect(settings).not.toContain('/notifications/settings');
     expect(settings).not.toContain('/notifications/test');
     expect(settings).not.toContain('/notifications/deliveries');
-    expect(settings).toContain('MetaLeadSheetsSettings');
+    // The Sheets connection card is not embedded in the Meta tab
+    // (it has its own settings tab); the CAPI sections remain.
+    expect(settings).not.toContain('MetaLeadSheetsSettings');
     expect(settings).toContain('Conversions API');
   });
 
