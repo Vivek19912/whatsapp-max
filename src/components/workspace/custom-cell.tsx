@@ -756,6 +756,20 @@ function LeadQualitySelect({
       );
       return;
     }
+    // A stale/expired preview (409/410) never submits: refresh the
+    // dialog in place with a fresh backend preview instead.
+    async function refreshAfterStale(): Promise<void> {
+      toast.info("The preview changed — preparing a fresh payload preview.");
+      const { value, eventName, mode } = confirm as NonNullable<typeof confirm>;
+      prepareSeqRef.current += 1;
+      setConfirm(null);
+      activatingRef.current = false;
+      if (mode === "transition") {
+        await handleTransitionPick(value, eventName);
+      } else {
+        await handleActivate(value);
+      }
+    }
     setSending(true);
     try {
       if (confirm.mode === "first") {
@@ -784,6 +798,11 @@ function LeadQualitySelect({
           error?: string;
         };
         if (!res.ok || !json.ok) {
+          const reason = typeof json.reason === "string" ? json.reason : "";
+          if (res.status === 409 || res.status === 410 || reason === "stale_preview") {
+            await refreshAfterStale();
+            return;
+          }
           throw new Error(
             typeof json.error === "string" && json.error
               ? json.error
@@ -840,6 +859,11 @@ function LeadQualitySelect({
         error?: string;
       };
       if (!res.ok || !json.ok) {
+        const reason = typeof json.reason === "string" ? json.reason : "";
+        if (res.status === 409 || res.status === 410 || reason === "stale_preview") {
+          await refreshAfterStale();
+          return;
+        }
         throw new Error(
           typeof json.error === "string" && json.error
             ? json.error
@@ -1261,8 +1285,10 @@ export function CustomCell({
           throw new Error(json?.error ?? "Could not save the value.");
         }
         stored = json?.value ?? null;
-        // Surface the auto-send outcome (status itself is already
-        // saved above; these toasts never block it).
+        // Surface the send outcome (status itself is already
+        // saved above; these toasts never block it). A blocked
+        // preview_required send is guidance, not a failure: the
+        // edit is preserved and the payload dialog completes it.
         const crm = json?.crmEvent ?? null;
         if (crm?.state === "queued") {
           toast.success(crm.message || "Event queued for delivery to Meta.");
@@ -1270,7 +1296,8 @@ export function CustomCell({
           if (crm.deliveryStatus === "sent") toast.warning(crm.message || "Already sent to Meta.");
           else toast.info(crm.message || "Already recorded — no duplicate event was created.");
         } else if (crm?.state === "blocked" && crm.message) {
-          toast.error(crm.message);
+          if (crm.reason === "preview_required") toast.info(crm.message);
+          else toast.error(crm.message);
         }
       }
       onSaved(field.id, runId, stored);

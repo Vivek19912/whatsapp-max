@@ -98,16 +98,16 @@ describe("Lead Quality column wiring", () => {
   });
 
   it("the save path sends ONLY with a verified preview token (no silent auto-send)", () => {
-    // A mapped change with triggerCrmEvent requires preview_token:
-    // the token proves the user saw the exact payload, and the
-    // server revalidates byte-identical state BEFORE the save.
-    // Cancel/stale previews mean zero writes. Every other save
-    // (programmatic, clear, unchanged, non-quality, token-less)
-    // stays send-free.
+    // A mapped change with triggerCrmEvent and a presented token
+    // verifies byte-identical state BEFORE the save (fail closed);
+    // without a token the status still saves but NOTHING is ever
+    // enqueued — the send stays blocked with preview_required.
+    // Cancel (no request) means zero writes. Every other save
+    // (programmatic, clear, unchanged, non-quality) stays send-free.
     expect(valuesRoute).toContain("isLeadQualityField(field)");
     expect(valuesRoute).toContain("triggerCrmEvent");
     expect(valuesRoute).toContain("preview_token");
-    expect(valuesRoute).toContain("preview_token is required");
+    expect(valuesRoute).toContain("preview_required");
     expect(valuesRoute).toContain("verifyTransitionTokenForSave");
     expect(valuesRoute).toContain("enqueueLeadQualityEvent");
     expect(valuesRoute).toContain("scheduleCrmDrainSoon");

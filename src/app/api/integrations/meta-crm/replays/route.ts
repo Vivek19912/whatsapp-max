@@ -60,7 +60,7 @@ export async function POST(request: Request) {
     // submitted — the user must see the payload first.
     if (!previewToken) {
       return NextResponse.json(
-        { error: "preview_token is required. Fetch the payload preview first." },
+        { error: "preview_token is required. Fetch the payload preview first.", reason: "preview_required" },
         { status: 400 },
       );
     }
@@ -154,6 +154,16 @@ export async function POST(request: Request) {
       deduplicated: outcome.deduplicated,
     });
   } catch (err) {
+    // Classified preview/validation errors surface their own
+    // status (missing token, tampered token, expired preview,
+    // stale state); everything else stays an uncategorized 500
+    // without leaking internals.
+    if (err instanceof MetaCrmError && (err.status === 400 || err.status === 409 || err.status === 410)) {
+      return NextResponse.json(
+        { error: err.message, code: err.code, reason: err.code },
+        { status: err.status },
+      );
+    }
     return toErrorResponse(err);
   }
 }

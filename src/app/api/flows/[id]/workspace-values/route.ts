@@ -283,28 +283,27 @@ export async function PUT(
       return NextResponse.json({ value: null, sheetsSync });
     }
 
-    // Exact-payload gate: a mapped Lead Quality change that would
-    // submit a Meta event requires the signed preview token BEFORE
-    // any write. The token proves the user saw the complete
-    // payload; verification rebuilds from live state and requires
-    // byte-identical bytes. Cancel/stale/expired previews never
-    // reach the save below — zero writes, zero sends.
-    let confirmedTransition: ConfirmedTransition | null = null;
-    if (
+    // Exact-payload gate for a mapped Lead Quality change that
+    // would submit a Meta event.
+    //   * Token presented → verify BEFORE any write (fail closed:
+    //     tampered/stale/expired previews never reach the save).
+    //   * No token (older client, or a dropped handoff) → the
+    //     status still saves (the user's explicit edit is
+    //     preserved) but NOTHING is ever enqueued: the send stays
+    //     blocked with a preview_required reason until the user
+    //     confirms the exact payload. Cancel (no request at all)
+    //     still means zero writes.
+    const mappedTransition =
       isLeadQualityField(field) &&
       triggerCrmEvent &&
       stored !== previous &&
-      leadQualityToEvent(stored) !== null
+      leadQualityToEvent(stored) !== null;
+    let confirmedTransition: ConfirmedTransition | null = null;
+    if (
+      mappedTransition &&
+      typeof previewToken === "string" &&
+      previewToken.trim() !== ""
     ) {
-      if (typeof previewToken !== "string" || previewToken.trim() === "") {
-        return NextResponse.json(
-          {
-            error: "preview_token is required. Fetch the payload preview first.",
-            reason: "preview_required",
-          },
-          { status: 400 },
-        );
-      }
       try {
         const { verifyTransitionTokenForSave } = await import(
           "@/lib/meta-crm/preview"
@@ -387,11 +386,20 @@ export async function PUT(
       storedValue !== previous &&
       triggerCrmEvent
     ) {
-      try {
-        // A mapped change always carries a verified token (gated
-        // above before the save); unmapped values keep the legacy
-        // save-only path. The token pins the exact occurrence —
-        // never the save moment — and the exact previewed bytes.
+      // No verified token (older client, or a dropped handoff):
+      // the status above is already saved, but NOTHING is ever
+      // enqueued — the send stays blocked until the user confirms
+      // the exact payload through the preview flow.
+      if (!confirmedTransition) {
+        crmEvent = {
+          state: "blocked",
+          reason: "preview_required",
+          message: "Status saved. Fetch the payload preview and confirm to send this event to Meta.",
+        };
+      } else try {
+        // A mapped change with a verified token: the token pins
+        // the exact occurrence (never the save moment) and the
+        // exact previewed bytes for the outbox snapshot.
         const confirmed = confirmedTransition;
         const { enqueueLeadQualityEvent } = await import("@/lib/meta-crm/feedback");
         const outcome = await enqueueLeadQualityEvent(supabaseAdmin(), {

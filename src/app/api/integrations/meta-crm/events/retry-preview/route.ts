@@ -12,6 +12,7 @@
 import { NextResponse } from "next/server";
 
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
+import { MetaCrmError } from "@/lib/meta-crm/datasets";
 import { getRetryLedgerPreview } from "@/lib/meta-crm/preview";
 import { getRetryReplayPreview } from "@/lib/meta-crm/replays";
 import { previewEndpointFor } from "@/lib/meta-crm/delivery-preview";
@@ -57,6 +58,12 @@ export async function GET(request: Request) {
       endpoint: previewEndpointFor(preview.destinationDatasetId),
     });
   } catch (err) {
+    if (err instanceof MetaCrmError && (err.status === 400 || err.status === 409 || err.status === 410)) {
+      return NextResponse.json(
+        { error: err.message, code: err.code, reason: err.code },
+        { status: err.status },
+      );
+    }
     return toErrorResponse(err);
   }
 }

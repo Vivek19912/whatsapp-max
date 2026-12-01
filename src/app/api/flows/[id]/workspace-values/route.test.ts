@@ -821,16 +821,24 @@ describe("PUT Lead Quality → confirmed selection sends the exact previewed pay
     expect(json.crmEvent.eventName).toBe("Booking Confirmed");
   });
 
-  it("refuses a mapped change without a preview token (nothing saved, nothing sent)", async () => {
+  it("saves but never sends a mapped change without a preview token (older client safe mode)", async () => {
     seedQuality("Qualified Lead");
     const res = await PUT(triggered("Booking Confirmed", null), params);
-    expect(res.status).toBe(400);
-    const json = (await res.json()) as { error: string; reason: string };
-    expect(json.error).toContain("preview_token");
-    expect(json.reason).toBe("preview_required");
-    expect(h.upserts).toHaveLength(0);
+    // The user's explicit edit is preserved; the send stays
+    // blocked until the exact payload is previewed + confirmed.
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      value: string;
+      crmEvent: { state: string; reason: string; message: string };
+    };
+    expect(json.value).toBe("Booking Confirmed");
+    expect(json.crmEvent.state).toBe("blocked");
+    expect(json.crmEvent.reason).toBe("preview_required");
+    expect(json.crmEvent.message).toContain("payload preview");
+    expect(h.upserts).toHaveLength(1);
     expect(h.crmEnqueues).toHaveLength(0);
     expect(h.verifyCalls).toHaveLength(0);
+    expect(h.crmDrainSoon).toBe(0);
   });
 
   it("maps a stale preview token to 409 without writing", async () => {

@@ -19,6 +19,7 @@
 import { NextResponse } from "next/server";
 
 import { getCurrentAccount, toErrorResponse } from "@/lib/auth/account";
+import { MetaCrmError } from "@/lib/meta-crm/datasets";
 import {
   assembleLeadQualityPreview,
   attachPreviewToken,
@@ -102,6 +103,12 @@ export async function GET(request: Request) {
       },
     });
   } catch (err) {
+    if (err instanceof MetaCrmError && (err.status === 400 || err.status === 409 || err.status === 410)) {
+      return NextResponse.json(
+        { error: err.message, code: err.code, reason: err.code },
+        { status: err.status },
+      );
+    }
     return toErrorResponse(err);
   }
 }

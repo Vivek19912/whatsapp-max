@@ -80,7 +80,7 @@ export async function POST(request: Request) {
     // submitted — the user must see the payload first.
     if (!previewToken) {
       return NextResponse.json(
-        { error: "preview_token is required. Fetch the payload preview first." },
+        { error: "preview_token is required. Fetch the payload preview first.", reason: "preview_required" },
         { status: 400 },
       );
     }
