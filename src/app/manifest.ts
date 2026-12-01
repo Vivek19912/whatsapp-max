@@ -10,9 +10,9 @@ import type { MetadataRoute } from 'next';
  */
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'WhatsApp Max',
-    short_name: 'WhatsApp Max',
-    description: 'WhatsApp Max by Interscale Marketing',
+    name: 'LeadFix',
+    short_name: 'LeadFix',
+    description: 'LeadFix by Interscale Marketing',
     start_url: '/inbox',
     scope: '/',
     display: 'standalone',

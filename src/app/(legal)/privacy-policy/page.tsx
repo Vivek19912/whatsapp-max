@@ -14,9 +14,9 @@ import {
 } from "../_constants";
 
 export const metadata: Metadata = {
-  title: "Privacy Policy | WhatsApp Max",
+  title: "Privacy Policy | LeadFix",
   description:
-    "How WhatsApp Max collects, uses, protects and shares personal information, including data accessed through Google APIs.",
+    "How LeadFix collects, uses, protects and shares personal information, including data accessed through Google APIs.",
 };
 
 export default function PrivacyPolicyPage() {

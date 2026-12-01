@@ -334,7 +334,7 @@ export function MetaCrmDatasetSettings() {
             : `Could not remove the dataset (${res.status}).`,
         );
       }
-      toast.success("Dataset removed from WhatsApp Max. It still exists in Meta Events Manager.");
+      toast.success("Dataset removed from LeadFix. It still exists in Meta Events Manager.");
       setRemoveTarget(null);
       setRemoveBlocked(false);
       await loadDatasets();
@@ -518,7 +518,7 @@ export function MetaCrmDatasetSettings() {
               CRM Dataset Created Successfully
             </CardTitle>
             <CardDescription className="text-muted-foreground">
-              Saved to WhatsApp Max — it persists across refreshes and logins.
+              Saved to LeadFix — it persists across refreshes and logins.
               Event transmission is not connected yet.
             </CardDescription>
           </CardHeader>
@@ -563,7 +563,7 @@ export function MetaCrmDatasetSettings() {
             <div>
               <CardTitle className="text-foreground">Created CRM Datasets</CardTitle>
               <CardDescription className="text-muted-foreground">
-                Datasets saved in WhatsApp Max for this account. This list reflects
+                Datasets saved in LeadFix for this account. This list reflects
                 saved records — not a live sync of everything in Meta.
               </CardDescription>
             </div>
@@ -735,7 +735,7 @@ export function MetaCrmDatasetSettings() {
           <DialogHeader>
             <DialogTitle className="text-foreground">Remove CRM Dataset</DialogTitle>
             <DialogDescription>
-              Are you sure you want to remove this CRM dataset from WhatsApp Max?
+              Are you sure you want to remove this CRM dataset from LeadFix?
             </DialogDescription>
           </DialogHeader>
           {removeTarget ? (
@@ -755,7 +755,7 @@ export function MetaCrmDatasetSettings() {
             </dl>
           ) : null}
           <p className="rounded-lg bg-muted px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-            This will only remove the dataset registration from WhatsApp Max.
+            This will only remove the dataset registration from LeadFix.
             Your dataset and its events will remain unchanged in Meta Events Manager.
           </p>
           {removeBlocked ? (
@@ -778,7 +778,7 @@ export function MetaCrmDatasetSettings() {
                   <Loader2 className="size-4 animate-spin" /> Removing…
                 </>
               ) : (
-                "Remove from WhatsApp Max"
+                "Remove from LeadFix"
               )}
             </Button>
           </DialogFooter>

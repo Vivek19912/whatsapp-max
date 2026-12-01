@@ -3,7 +3,7 @@ import { execSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
 // ---------------------------------------------------------------------------
-// WhatsApp Max branding — public/logo.png is the single source of truth.
+// LeadFix branding — public/logo.png is the single source of truth.
 // ---------------------------------------------------------------------------
 
 const root = process.cwd();

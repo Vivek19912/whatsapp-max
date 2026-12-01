@@ -949,7 +949,7 @@ export function MetaTableSheetsDialog({
     if (
       !window.confirm(
         `Delete ${n} spreadsheet row${n === 1 ? '' : 's'} synced from “${payload?.form.form_name ?? 'this table'}”? ` +
-          'Only rows WhatsApp Max previously wrote (verified by stable lead ID) are removed. ' +
+          'Only rows LeadFix previously wrote (verified by stable lead ID) are removed. ' +
           'Your own content is never touched.'
       )
     ) {
@@ -1655,7 +1655,7 @@ export function MetaTableSheetsDialog({
           {managedRows > 0 ? (
             <ConfigSection
               title="Danger zone"
-              hint="Delete spreadsheet rows previously synced from this table. Only rows WhatsApp Max wrote are removed — your own content is never touched."
+              hint="Delete spreadsheet rows previously synced from this table. Only rows LeadFix wrote are removed — your own content is never touched."
             >
               <div>
                 <Button

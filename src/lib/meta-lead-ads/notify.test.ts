@@ -380,7 +380,7 @@ describe("drainMetaLeadNotifications", () => {
     expect(input.subject).toContain("Asha Rao");
     expect(input.text).toContain("Diwali Campaign");
     expect(input.text).toContain("/workspace?contact=contact-1");
-    expect(input.html).toContain("WhatsApp Max");
+    expect(input.html).toContain("LeadFix");
     const sent = db.updates.find((u) => u.patch.status === "sent");
     expect(sent?.patch.sent_message_id).toBe("smtp-1");
   });
@@ -506,7 +506,7 @@ describe("template rendering", () => {
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
     expect(html).toContain("https://x/w?a=1&amp;b=2");
-    expect(html).toContain("WhatsApp Max");
+    expect(html).toContain("LeadFix");
   });
 
   it("escapeHtml covers quotes and ampersands", () => {

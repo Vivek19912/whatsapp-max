@@ -30,14 +30,14 @@ describe("MetaCrmDatasetSettings — remove registration (local only)", () => {
 
   it("confirms with dataset identity and local-only wording", () => {
     expect(src).toContain("Remove CRM Dataset");
-    expect(src).toContain("Are you sure you want to remove this CRM dataset from WhatsApp Max?");
+    expect(src).toContain("Are you sure you want to remove this CRM dataset from LeadFix?");
     expect(src).toContain("Dataset Name");
     expect(src).toContain("Meta Dataset ID");
     expect(src).toContain("Business Portfolio ID");
-    expect(src).toContain("will only remove the dataset registration from WhatsApp Max");
+    expect(src).toContain("will only remove the dataset registration from LeadFix");
     expect(src).toContain("remain unchanged in Meta Events Manager");
     expect(src).toContain("Cancel");
-    expect(src).toContain("Remove from WhatsApp Max");
+    expect(src).toContain("Remove from LeadFix");
   });
 
   it("warns when the dataset is currently used by CRM Feedback", () => {
@@ -51,7 +51,7 @@ describe("MetaCrmDatasetSettings — remove registration (local only)", () => {
   it("removes via account-scoped DELETE and refreshes without reload", () => {
     expect(src).toContain("method: \"DELETE\"");
     expect(src).toContain("/api/integrations/meta-crm/datasets/${encodeURIComponent(");
-    expect(src).toContain("Dataset removed from WhatsApp Max");
+    expect(src).toContain("Dataset removed from LeadFix");
     expect(src).toContain("await loadDatasets()");
     // Cancel leaves everything untouched.
     expect(src).toContain("closeRemove");

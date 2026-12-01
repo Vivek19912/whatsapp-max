@@ -33,7 +33,7 @@ export function MetaIntegrationSettings() {
     <section className="space-y-5">
       <SettingsPanelHead
         title="Meta"
-        description="Connect Meta to WhatsApp Max. Capture leads from Facebook & Instagram Instant Forms, and create CRM datasets for future optimization."
+        description="Connect Meta to LeadFix. Capture leads from Facebook & Instagram Instant Forms, and create CRM datasets for future optimization."
       />
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList variant="line">

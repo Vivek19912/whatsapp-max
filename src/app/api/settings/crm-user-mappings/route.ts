@@ -82,7 +82,7 @@ export async function POST(request: Request) {
     if (memberError) {
       console.error("[crm-user-mappings] member lookup failed:", memberError);
       return NextResponse.json(
-        { success: false, code: "LOAD_FAILED", error: "Failed to verify the WhatsApp Max user." },
+        { success: false, code: "LOAD_FAILED", error: "Failed to verify the LeadFix user." },
         { status: 500 },
       );
     }
@@ -91,7 +91,7 @@ export async function POST(request: Request) {
         {
           success: false,
           code: "WACRM_USER_NOT_FOUND",
-          error: "That WhatsApp Max user is not a member of this workspace.",
+          error: "That LeadFix user is not a member of this workspace.",
         },
         { status: 400 },
       );

@@ -32,7 +32,7 @@ import { decrypt } from "@/lib/whatsapp/encryption";
 const ID_PATTERN = /^\d{5,32}$/;
 
 const PAGE_TAKEN_MESSAGE =
-  "This Facebook Page is already connected to another WhatsApp Max workspace. " +
+  "This Facebook Page is already connected to another LeadFix workspace. " +
   "Disconnect it there first, or choose a different Page.";
 
 interface PageRow {

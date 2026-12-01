@@ -92,8 +92,8 @@ const FONT_VARIABLE_CLASSES = [
 
 export const metadata: Metadata = {
   title: {
-    default: "WhatsApp Max",
-    template: "%s — WhatsApp Max"
+    default: "LeadFix",
+    template: "%s — LeadFix"
     
   },
   icons: {
@@ -101,12 +101,12 @@ export const metadata: Metadata = {
     shortcut: "/logo.png",
     apple: "/logo.png",
   },
-  description: "WhatsApp Max by Interscale Marketing",
+  description: "LeadFix by Interscale Marketing",
   // Lets iOS treat the installed shortcut as a standalone app (required
   // for Web Push on iOS 16.4+). Next links the manifest.ts automatically.
   appleWebApp: {
     capable: true,
-    title: "WhatsApp Max",
+    title: "LeadFix",
     statusBarStyle: "black-translucent",
   },
   robots: {

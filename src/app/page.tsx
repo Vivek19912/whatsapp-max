@@ -30,9 +30,9 @@ import {
 } from '@/lib/site';
 
 const TITLE =
-  'WhatsApp Max | WhatsApp Conversations, Automation and Google Sheets Sync';
+  'LeadFix | WhatsApp Conversations, Automation and Google Sheets Sync';
 const DESCRIPTION =
-  'WhatsApp Max helps businesses manage WhatsApp conversations, contacts, pipelines, broadcasts and automation flows, with optional Google Sheets synchronisation.';
+  'LeadFix helps businesses manage WhatsApp conversations, contacts, pipelines, broadcasts and automation flows, with optional Google Sheets synchronisation.';
 
 // The homepage must be publicly indexable — the root layout marks the
 // whole app `robots: index:false`, so we override that here (the same
@@ -631,7 +631,7 @@ function Pricing() {
             Included with Interscale Marketing
           </span>
           <h2 className="text-foreground mt-5 text-4xl font-bold tracking-tight sm:text-5xl">
-            Powerful WhatsApp Max.
+            Powerful LeadFix.
             <span className="text-primary block">Zero software bill.</span>
           </h2>
           <p className="text-muted-foreground mx-auto mt-5 max-w-2xl text-base leading-relaxed">
@@ -744,7 +744,7 @@ function Pricing() {
               </span>
               <div>
                 <p className="text-foreground text-sm font-semibold">
-                  With WhatsApp Max, your CRM cost stays at ₹0.
+                  With LeadFix, your CRM cost stays at ₹0.
                 </p>
                 <p className="text-muted-foreground mt-0.5 text-xs">
                   No platform fee and no additional Meta messaging charge.

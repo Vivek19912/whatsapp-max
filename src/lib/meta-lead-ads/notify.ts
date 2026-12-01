@@ -55,7 +55,7 @@ export const DEFAULT_NOTIFY_SUBJECT = "New Lead Assigned to You — {{lead_name}
 export const DEFAULT_NOTIFY_BODY = [
   "Hi {{assignee_name}},",
   "",
-  "A new lead was assigned to you in WhatsApp Max.",
+  "A new lead was assigned to you in LeadFix.",
   "",
   "Name: {{lead_name}}",
   "Phone: {{lead_phone}}",
@@ -229,11 +229,11 @@ export function buildNotifyHtml(renderedBody: string, leadLink: string): string 
   const safeLink = escapeHtml(leadLink);
   return [
     '<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;color:#1a1a1a;">',
-    '<div style="background:#075E54;padding:16px 20px;color:#ffffff;font-size:18px;font-weight:bold;">WhatsApp Max — New Lead</div>',
+    '<div style="background:#075E54;padding:16px 20px;color:#ffffff;font-size:18px;font-weight:bold;">LeadFix — New Lead</div>',
     `<div style="padding:20px;border:1px solid #e5e5e5;border-top:none;">${paras.join("")}`,
     `<p style="margin:16px 0 0;"><a href="${safeLink}" style="display:inline-block;background:#25D366;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:6px;font-weight:bold;">Open the lead</a></p>`,
     "</div>",
-    '<div style="padding:12px 20px;font-size:12px;color:#777;">This is an automated notification from WhatsApp Max.</div>',
+    '<div style="padding:12px 20px;font-size:12px;color:#777;">This is an automated notification from LeadFix.</div>',
     "</div>",
   ].join("");
 }
@@ -698,7 +698,7 @@ export async function sendTestNotificationEmail(
   };
   const settings = await getNotificationSettings(db, args.accountId);
   const subject = `[Test] ${sanitizeHeaderLine(renderNotifyTemplate(settings.subjectTemplate, values))}`;
-  const text = `This is a test of WhatsApp Max new-lead email notifications. No real lead was involved.\n\n${renderNotifyTemplate(settings.bodyTemplate, values)}`;
+  const text = `This is a test of LeadFix new-lead email notifications. No real lead was involved.\n\n${renderNotifyTemplate(settings.bodyTemplate, values)}`;
   const html = buildNotifyHtml(text, values.lead_link);
   const sent = await sendEmailViaSmtp({ to, subject, text, html });
   return { to, messageId: sent.messageId };

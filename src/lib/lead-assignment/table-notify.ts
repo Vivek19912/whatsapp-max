@@ -579,7 +579,7 @@ async function sendAssignmentEmail(
   const body =
     typeof row.body === "string" && row.body !== ""
       ? row.body
-      : "A new lead was assigned to you in WhatsApp Max.";
+      : "A new lead was assigned to you in LeadFix.";
   await sendEmailViaSmtp({ to, subject, text: body, html: `<pre>${escapeHtml(body)}</pre>` });
   void nowIso;
 }

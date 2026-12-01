@@ -24,7 +24,7 @@ export function CallRecordingPanel() {
     <section className="max-w-3xl animate-in fade-in-50 duration-200">
       <SettingsPanelHead
         title="Call Recording"
-        description="Connect CallVault to your WhatsApp Max account."
+        description="Connect CallVault to your LeadFix account."
       />
 
       <div className="rounded-xl border border-border bg-card p-5">
@@ -34,28 +34,28 @@ export function CallRecordingPanel() {
           </span>
           <div>
             <h3 className="text-sm font-semibold text-foreground">
-              WhatsApp Max
+              LeadFix
             </h3>
             <p className="mt-1 text-sm text-muted-foreground">
               Your CallVault devices can upload finished recordings to
-              this WhatsApp Max account
+              this LeadFix account
               {account?.name ? (
                 <>
                   {" "}(<span className="font-medium text-foreground">{account.name}</span>)
                 </>
               ) : null}
-              . On the phone, open CallVault → WhatsApp Max, enter
-              the server URL and sign in with your own WhatsApp Max
+              . On the phone, open CallVault → LeadFix, enter
+              the server URL and sign in with your own LeadFix
               email and password — no API keys to copy.
             </p>
             <ol className="mt-3 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
               <li>Install CallVault on the Android phone.</li>
               <li>
-                In CallVault, open the WhatsApp Max section and enter
+                In CallVault, open the LeadFix section and enter
                 this server&apos;s URL.
               </li>
               <li>
-                Sign in with your WhatsApp Max email and password,
+                Sign in with your LeadFix email and password,
                 then tap Connect.
               </li>
               <li>

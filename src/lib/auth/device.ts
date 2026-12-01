@@ -168,7 +168,7 @@ export async function requireDeviceIdentity(
   }
 
   if (!hasMinRole(role, 'agent')) {
-    throw forbidden('Your WhatsApp Max account does not have permission to upload recordings.');
+    throw forbidden('Your LeadFix account does not have permission to upload recordings.');
   }
 
   const limit = checkRateLimit(`device:${userId}`, RATE_LIMITS.publicApi);

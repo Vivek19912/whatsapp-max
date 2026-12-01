@@ -115,7 +115,7 @@ export interface LeadQualityPreview {
 export const LEAD_QUALITY_EVENT_TIME_NOTE =
   "event_time is the stage-change (occurrence) time — the moment the status was saved, or the lead creation time for the initial Lead stage — not the moment you press Send. Retries reuse the same occurrence time.";
 export const LEAD_QUALITY_EVENT_ID_NOTE =
-  "WhatsApp Max intentionally omits event_id from the Meta payload; duplicates are prevented before sending by the delivery ledger (one row per status transition), and retries resend the stored occurrence unchanged.";
+  "LeadFix intentionally omits event_id from the Meta payload; duplicates are prevented before sending by the delivery ledger (one row per status transition), and retries resend the stored occurrence unchanged.";
 
 /**
  * Assemble the send preview from live DB state. Pure reads — never

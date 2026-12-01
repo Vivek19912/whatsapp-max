@@ -274,7 +274,7 @@ export function CrmUserMappingSection() {
           CRM User Mapping
         </CardTitle>
         <CardDescription className="text-muted-foreground">
-          Map each WhatsApp Max user to the Travel Agency CRM salesperson their
+          Map each LeadFix user to the Travel Agency CRM salesperson their
           Workspace-created leads are assigned to. Users without a mapping fall back to the
           workspace owner. Mappings are stored by internal user IDs — matching emails or
           names are not required, and different emails work fine.
@@ -293,7 +293,7 @@ export function CrmUserMappingSection() {
         ) : (
           <div className="grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
             <div className="grid gap-2">
-              <Label htmlFor="wacrm-user">WhatsApp Max user</Label>
+              <Label htmlFor="wacrm-user">LeadFix user</Label>
               <Select value={selectedWacrm} onValueChange={(v) => setSelectedWacrm(v ?? "")}>
                 <SelectTrigger id="wacrm-user">
                   <SelectValue placeholder="Select user">
@@ -362,7 +362,7 @@ export function CrmUserMappingSection() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>WhatsApp Max user</TableHead>
+                <TableHead>LeadFix user</TableHead>
                 <TableHead>CRM salesperson</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Created</TableHead>

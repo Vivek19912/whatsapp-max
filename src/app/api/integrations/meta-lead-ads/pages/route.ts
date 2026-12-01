@@ -38,7 +38,7 @@ const PAGE_ID_PATTERN = /^\d{5,32}$/;
 // Deliberately generic: never leak the other account's identity or
 // details — only that the Page is already taken somewhere else.
 const PAGE_TAKEN_MESSAGE =
-  "This Facebook Page is already connected to another WhatsApp Max workspace. " +
+  "This Facebook Page is already connected to another LeadFix workspace. " +
   "Disconnect it there first, or choose a different Page.";
 
 function serialize(row: StoredPage) {

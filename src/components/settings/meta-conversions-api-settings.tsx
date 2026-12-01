@@ -410,7 +410,7 @@ export function MetaConversionsApiSettings({
       {embedded ? null : (
         <SettingsPanelHead
           title="Conversions API"
-          description="Send conversion events (like Lead or Purchase) from WhatsApp Max to your own Meta dataset, so Meta can optimise your ads. This is separate from lead capture — nothing here changes how leads arrive."
+          description="Send conversion events (like Lead or Purchase) from LeadFix to your own Meta dataset, so Meta can optimise your ads. This is separate from lead capture — nothing here changes how leads arrive."
         />
       )}
 
@@ -626,7 +626,7 @@ export function MetaConversionsApiSettings({
             <CardHeader>
               <CardTitle className="text-foreground">4 · Events to send</CardTitle>
               <CardDescription className="text-muted-foreground">
-                Choose what happens in WhatsApp Max and which Meta event it sends.
+                Choose what happens in LeadFix and which Meta event it sends.
                 Only the triggers that actually exist here are offered.
               </CardDescription>
             </CardHeader>
