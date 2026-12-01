@@ -489,7 +489,7 @@ setAppSecretEdited(false);
             </div>
 
             <div className="space-y-2">
-              <Label className="text-muted-foreground">WhatsApp Business Account ID</Label>
+              <Label className="text-muted-foreground">Messaging Account ID</Label>
               <Input
                 placeholder="e.g. 100234567890456"
                 value={wabaId}
