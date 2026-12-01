@@ -26,15 +26,19 @@ describe("MetaCrmFeedbackSettings", () => {
     expect(src).toContain("/api/integrations/meta-crm/config");
   });
 
-  it("renders event history with status filters and retry", () => {
+  it("renders read-only event history with status filters (no sending actions)", () => {
     expect(src).toContain("Event History");
     expect(src).toContain("/api/integrations/meta-crm/events");
-    expect(src).toContain("/api/integrations/meta-crm/events/retry");
     expect(src).toContain("Pending");
     expect(src).toContain("Sent");
     expect(src).toContain("Failed");
     expect(src).toContain("Skipped");
-    expect(src).toContain("Retry delivery");
+    // Workspace dropdown is the only entry point — no submission
+    // actions remain in Settings.
+    expect(src).not.toContain("/api/integrations/meta-crm/events/retry");
+    expect(src).not.toContain("Retry delivery");
+    expect(src).not.toContain("Send to Current Dataset");
+    expect(src).not.toContain("/api/integrations/meta-crm/replays");
   });
 
   it("uses honest status language — never claims optimization or coverage", () => {

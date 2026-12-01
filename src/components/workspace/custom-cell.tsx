@@ -4,6 +4,15 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "re
 import { toast } from "sonner";
 import { Check, ExternalLink, Loader2 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -244,13 +253,22 @@ export const CRM_TABLE_READONLY_OPTION_HINT =
   "Enable this Workspace table in CRM Integration settings to edit Lead Quality.";
 
 /**
- * Lead Quality dropdown with per-option delivery states. Fetches
- * the lead's recorded event states when opened (never on table
- * render), refreshes after each save, and re-polls while open if
- * anything is still queued — so Sent/Queued badges track the real
- * ledger across refreshes, tabs, and salespeople. Selecting an
- * already-recorded option still saves the status; the save path
- * dedups against the ledger and reports instead of sending.
+ * Lead Quality dropdown with per-option delivery states for the
+ * CURRENT configured Meta dataset. Fetches the lead's recorded
+ * event states when opened (never on table render), refreshes
+ * after each save, and re-polls while open if anything is still
+ * queued — so Sent/Queued badges track the real ledger across
+ * refreshes, tabs, and salespeople.
+ *
+ * Workspace is the only user-facing entry point for submitting a
+ * historical event to a new dataset: clicking an option whose
+ * current-dataset status is Not sent looks up the historical sent
+ * occurrence (if any) and offers a confirmation dialog. Confirming
+ * submits ONLY that occurrence to the current dataset via the
+ * audited destination-specific delivery path. The original ledger
+ * row is never modified. Selecting an already-sent option never
+ * submits. New transitions with no history keep the normal
+ * status-save + auto-send path.
  */
 function LeadQualitySelect({
   field,
@@ -279,6 +297,22 @@ function LeadQualitySelect({
   const [open, setOpen] = useState(false);
   const [states, setStates] = useState<Record<string, string>>({});
   const [optionQuery, setOptionQuery] = useState("");
+  const [confirm, setConfirm] = useState<null | {
+    value: string;
+    eventName: string;
+    originalEventId: string;
+    fromQuality: string;
+    toQuality: string;
+    eventTime: string;
+    metaLeadId: string;
+    leadName: string | null;
+    tableName: string | null;
+    originalDatasetId: string;
+    destinationDatasetId: string;
+  }>(null);
+  const [activating, setActivating] = useState(false);
+  const [sending, setSending] = useState(false);
+  const activatingRef = useRef(false);
 
   const fetchStates = useCallback(async () => {
     try {
@@ -324,7 +358,6 @@ function LeadQualitySelect({
     // Intentional mount fetch (mirrors the open-trigger fetch
     // below): locked cells never opened before, so badges would
     // otherwise never load.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     void fetchStates();
   }, [readOnly, fetchStates]);
 
@@ -347,6 +380,180 @@ function LeadQualitySelect({
         optionQuery,
       )
     : fieldOptions.map((o) => ({ value: o, label: o }));
+
+  function formatDialogTime(iso: string): string {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString(undefined, {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  /**
+   * Single entry point for every Lead Quality activation — mouse,
+   * touch, or keyboard. Uses an explicit click/item handler (not
+   * onValueChange alone) so clicking the already-selected Not sent
+   * option still initiates submission. Guarded so one click can
+   * never create two submissions.
+   */
+  async function handleActivate(value: string): Promise<void> {
+    if (activatingRef.current || sending || saving) return;
+    if (confirm) return;
+    if (value === "__clear__") {
+      await onPick(null);
+      void fetchStates();
+      return;
+    }
+    const eventName = leadQualityToEvent(value);
+    if (!eventName) {
+      await onPick(value);
+      void fetchStates();
+      return;
+    }
+    const current = states[eventName];
+    if (current === "sent") {
+      toast.info("Already sent to the current dataset.");
+      return;
+    }
+    if (current === "pending") {
+      toast.info("Already queued for the current dataset.");
+      return;
+    }
+    activatingRef.current = true;
+    setActivating(true);
+    try {
+      const res = await fetch(
+        `/api/integrations/meta-crm/workspace-origin?flow_id=${encodeURIComponent(flowId)}&run_id=${encodeURIComponent(runId)}&event_name=${encodeURIComponent(eventName)}`,
+        { cache: "no-store" },
+      );
+      const body = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        eligible?: boolean;
+        reason?: string | null;
+        message?: string;
+        info?: {
+          originalEventId: string;
+          eventName: string;
+          fromQuality: string;
+          toQuality: string;
+          eventTime: string;
+          metaLeadId: string;
+          leadName: string | null;
+          tableName: string | null;
+          originalDatasetId: string;
+          destinationDatasetId: string;
+        } | null;
+        error?: string;
+      } | null;
+      if (!res.ok || !body?.ok) {
+        throw new Error(
+          typeof body?.error === "string" && body.error
+            ? body.error
+            : `Could not check delivery status (${res.status}).`,
+        );
+      }
+      if (body.eligible && body.info) {
+        setConfirm({
+          value,
+          eventName,
+          originalEventId: body.info.originalEventId,
+          fromQuality: body.info.fromQuality,
+          toQuality: body.info.toQuality,
+          eventTime: body.info.eventTime,
+          metaLeadId: body.info.metaLeadId,
+          leadName: body.info.leadName,
+          tableName: body.info.tableName,
+          originalDatasetId: body.info.originalDatasetId,
+          destinationDatasetId: body.info.destinationDatasetId,
+        });
+        return;
+      }
+      const reason = body.reason ?? null;
+      if (reason === "already_sent") {
+        toast.info("Already sent to the current dataset.");
+        void fetchStates();
+        return;
+      }
+      if (reason === "already_queued") {
+        toast.info("Already queued for the current dataset.");
+        void fetchStates();
+        return;
+      }
+      if (reason === "no_history") {
+        // No previous occurrence for this event: preserve the
+        // existing normal transition path. Same-value picks have
+        // no transition to save.
+        if (value === shown) {
+          toast.info("No previous delivery exists for this event.");
+          return;
+        }
+        await onPick(value);
+        void fetchStates();
+        return;
+      }
+      // Gated states (disabled, table not selected, no token, no
+      // Meta lead, …): preserve the existing save behavior for
+      // genuine transitions so the status still saves and the
+      // server reports the gate; same-value picks do nothing.
+      if (value !== shown) {
+        await onPick(value);
+        void fetchStates();
+      } else {
+        toast.info(
+          typeof body.message === "string" && body.message
+            ? body.message
+            : "This event cannot be sent right now.",
+        );
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not check delivery status.");
+    } finally {
+      activatingRef.current = false;
+      setActivating(false);
+    }
+  }
+
+  async function handleConfirmSend(): Promise<void> {
+    if (!confirm || sending) return;
+    setSending(true);
+    try {
+      const res = await fetch("/api/integrations/meta-crm/replays", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ original_event_id: confirm.originalEventId }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        queued?: boolean;
+        deduplicated?: boolean;
+        reason?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.ok) {
+        throw new Error(
+          typeof json.error === "string" && json.error
+            ? json.error
+            : `Submission failed (${res.status}).`,
+        );
+      }
+      toast.success(
+        json.deduplicated
+          ? "Already queued for the current dataset."
+          : "Event queued for delivery to Meta.",
+      );
+      setConfirm(null);
+      void fetchStates();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Submission failed.");
+    } finally {
+      setSending(false);
+    }
+  }
 
   if (readOnly) {
     // View-only dropdown: badge stays visible and clicking it
@@ -437,62 +644,140 @@ function LeadQualitySelect({
   }
 
   return (
-    <span onClick={(e) => e.stopPropagation()}>
-      <Select
-        value={shown ?? ""}
-        disabled={saving}
-        onValueChange={(v) => {
-          void (async () => {
-            await onPick(v === "__clear__" ? null : v);
-            void fetchStates();
-          })();
-        }}
+    <>
+      <span onClick={(e) => e.stopPropagation()}>
+        <Select
+          value={shown ?? ""}
+          disabled={saving || activating || sending}
+          onValueChange={(v) => {
+            void handleActivate(typeof v === "string" ? v : "__clear__");
+          }}
+          onOpenChange={(o) => {
+            setOpen(o);
+            if (o) {
+              // Fetch on open (event-driven): the popup is unmounted
+              // while closed, so there is nothing to badge otherwise.
+              void fetchStates();
+            } else {
+              setOptionQuery("");
+            }
+          }}
+        >
+          <SelectTrigger className={SELECT_CELL_TRIGGER_CLASS}>
+            <SelectValue placeholder="">
+              {shown == null || shown === "" ? undefined : selectedChip ? (
+                <SelectChipView chip={selectedChip}>{shown}</SelectChipView>
+              ) : (
+                shown
+              )}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent
+            className="w-max min-w-56 max-w-[min(22rem,calc(100vw-2rem))] [&_[data-slot=select-item-text]]:break-words [&_[data-slot=select-item-text]]:whitespace-normal [&_[data-slot=select-item-text]]:flex-wrap"
+          >
+            <SelectItem
+              value="__clear__"
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleActivate("__clear__");
+              }}
+            >
+              <span className="text-muted-foreground">Clear</span>
+            </SelectItem>
+            {showOptionSearch && (
+              <OptionSearchBox
+                query={optionQuery}
+                onQuery={setOptionQuery}
+                fieldName={field.name}
+              />
+            )}
+            {visibleOptions.map((o) => {
+              const chip = getSelectChip(field.name, o.value);
+              const eventName = leadQualityToEvent(o.value);
+              return (
+                <SelectItem
+                  key={o.value}
+                  value={o.value}
+                  onClick={(e) => {
+                    // Item-level activation so the already-selected
+                    // Not sent option still submits (onValueChange
+                    // does not fire for the current value).
+                    // Guarded by handleActivate — one click, one
+                    // submission even when both handlers fire.
+                    e.stopPropagation();
+                    void handleActivate(o.value);
+                  }}
+                >
+                  {chip ? <SelectChipView chip={chip}>{o.label}</SelectChipView> : o.label}
+                  {eventName ? deliverySuffix(states[eventName]) : null}
+                </SelectItem>
+              );
+            })}
+          </SelectContent>
+        </Select>
+      </span>
+
+      <Dialog
+        open={confirm !== null}
         onOpenChange={(o) => {
-          setOpen(o);
-          if (o) {
-            // Fetch on open (event-driven): the popup is unmounted
-            // while closed, so there is nothing to badge otherwise.
-            void fetchStates();
-          } else {
-            setOptionQuery("");
-          }
+          if (!o && !sending) setConfirm(null);
         }}
       >
-        <SelectTrigger className={SELECT_CELL_TRIGGER_CLASS}>
-          <SelectValue placeholder="">
-            {shown == null || shown === "" ? undefined : selectedChip ? (
-              <SelectChipView chip={selectedChip}>{shown}</SelectChipView>
-            ) : (
-              shown
-            )}
-          </SelectValue>
-        </SelectTrigger>
-        <SelectContent
-          className="w-max min-w-56 max-w-[min(22rem,calc(100vw-2rem))] [&_[data-slot=select-item-text]]:break-words [&_[data-slot=select-item-text]]:whitespace-normal [&_[data-slot=select-item-text]]:flex-wrap"
-        >
-          <SelectItem value="__clear__">
-            <span className="text-muted-foreground">Clear</span>
-          </SelectItem>
-          {showOptionSearch && (
-            <OptionSearchBox
-              query={optionQuery}
-              onQuery={setOptionQuery}
-              fieldName={field.name}
-            />
-          )}
-          {visibleOptions.map((o) => {
-            const chip = getSelectChip(field.name, o.value);
-            const eventName = leadQualityToEvent(o.value);
-            return (
-              <SelectItem key={o.value} value={o.value}>
-                {chip ? <SelectChipView chip={chip}>{o.label}</SelectChipView> : o.label}
-                {eventName ? deliverySuffix(states[eventName]) : null}
-              </SelectItem>
-            );
-          })}
-        </SelectContent>
-      </Select>
-    </span>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Send Lead Event to Meta?</DialogTitle>
+            <DialogDescription>
+              This event has not yet been sent to the currently selected dataset.
+            </DialogDescription>
+          </DialogHeader>
+          {confirm ? (
+            <dl className="grid gap-2 text-sm">
+              <div>
+                <dt className="text-muted-foreground">Lead</dt>
+                <dd className="font-medium text-foreground">
+                  {confirm.leadName ?? "Lead"}
+                  {confirm.tableName ? ` · ${confirm.tableName}` : ""}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Selected event</dt>
+                <dd className="font-medium text-foreground">{confirm.value}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Original event time</dt>
+                <dd className="font-medium text-foreground">{formatDialogTime(confirm.eventTime)}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Original dataset</dt>
+                <dd className="font-mono break-all text-foreground">{confirm.originalDatasetId}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Destination dataset</dt>
+                <dd className="font-mono break-all text-foreground">{confirm.destinationDatasetId}</dd>
+              </div>
+            </dl>
+          ) : null}
+          <p className="rounded-lg bg-muted px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+            Only this event will be submitted to the destination dataset. The original delivery
+            record stays unchanged.
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirm(null)} disabled={sending}>
+              Cancel
+            </Button>
+            <Button onClick={() => void handleConfirmSend()} disabled={sending}>
+              {sending ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" /> Sending...
+                </>
+              ) : (
+                "Confirm and Send"
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
