@@ -210,13 +210,13 @@ export function Sidebar({ open = false, onClose, collapsed = false, onToggleColl
           >
   <Image
     src="/logo.png"
-    alt="LeadFix CRM"
+    alt="LEADFIX CRM"
     width={32}
     height={32}
     className="h-8 w-8 rounded-lg"
   />
   <span className={cn("text-sm font-semibold text-foreground", collapsed && "lg:hidden")}>
-  <p className="text-[15.6px] leading-tight">LeadFix CRM</p>
+  <p className="text-[15.6px] leading-tight">LEADFIX CRM</p>
   <p className="text-[9.8px] leading-tight text-muted-foreground">By Interscale Marketing</p>
 </span>
 </Link>
