@@ -950,6 +950,333 @@ export async function enqueueLeadQualityEvent(
   throw error ?? new Error("Failed to enqueue CRM event.");
 }
 
+// ---------- first-time workspace send -------------------------
+
+/**
+ * First-time Workspace send plan for one lead + canonical event to
+ * the account's CURRENT dataset. Read-only: never writes, never
+ * touches Meta. Used by the Workspace dropdown's explicit send
+ * path so a missing previous delivery can never block a first
+ * submission.
+ *
+ * Outcomes:
+ *   * blocked — misconfiguration (disabled, unmapped, no Meta
+ *     lead, table not selected, no token, run not found). Nothing
+ *     may be enqueued; the caller must surface `reason`/`message`.
+ *   * ledger-exists — a row already tracks this identity for Y.
+ *     Never creates another row; the caller reports the recorded
+ *     `deliveryStatus` (sent/pending/failed/skipped) instead.
+ *   * replay — a SENT occurrence exists under another dataset.
+ *     The caller must use the audited replay path
+ *     (`enqueueReplay`) so the original timestamp/transition is
+ *     preserved and the new delivery gets its own record.
+ *   * fresh — no Y delivery and no historical sent occurrence.
+ *     The caller may create one new ledger row for Y via
+ *     `enqueueFreshWorkspaceEvent`.
+ */
+export type WorkspaceSendPlan =
+  | { kind: "blocked"; reason: "missing_params" | "unmapped" | "run_not_found" | "no_meta_lead" | "disabled" | "table_not_selected" | "no_token"; message: string; currentDatasetId: string | null; metaLeadId: string | null }
+  | { kind: "ledger-exists"; eventId: string; deliveryStatus: "sent" | "pending" | "failed" | "skipped"; currentDatasetId: string; metaLeadId: string }
+  | { kind: "replay"; originalEventId: string; currentDatasetId: string; metaLeadId: string }
+  | {
+      kind: "fresh";
+      currentDatasetId: string;
+      metaLeadId: string;
+      submissionId: string;
+      eventName: CrmEventName;
+      fromQuality: string;
+      toQuality: string;
+    };
+
+/**
+ * Resolve the Meta lead id + submission id for one run. Returns
+ * null when the run has no Instant Form submission (non-Meta
+ * lead) — never fabricates an identifier.
+ */
+async function resolveWorkspaceSubmission(
+  db: SupabaseClient,
+  args: { accountId: string; flowId: string; runId: string },
+): Promise<{ ok: true; submissionId: string; metaLeadId: string } | { ok: false; reason: "run_not_found" | "no_meta_lead" }> {
+  const { data: run, error: runErr } = await db
+    .from("flow_runs")
+    .select("id")
+    .eq("id", args.runId)
+    .eq("account_id", args.accountId)
+    .eq("flow_id", args.flowId)
+    .maybeSingle();
+  if (runErr) throw runErr;
+  if (!run) return { ok: false, reason: "run_not_found" };
+  const { data: sub, error: subErr } = await db
+    .from("meta_lead_submissions")
+    .select("id, meta_lead_id")
+    .eq("account_id", args.accountId)
+    .eq("flow_run_id", args.runId)
+    .maybeSingle();
+  if (subErr) throw subErr;
+  const submission = sub as { id: string; meta_lead_id: string } | null;
+  if (!submission || !submission.meta_lead_id.trim()) {
+    return { ok: false, reason: "no_meta_lead" };
+  }
+  return { ok: true, submissionId: submission.id, metaLeadId: submission.meta_lead_id.trim() };
+}
+
+/**
+ * Latest recorded `to_quality` for one lead (any dataset, any
+ * status, newest first). Used as the honest `from_quality` when
+ * creating a first-time row — the lead's own history, never an
+ * invented transition. Falls back to "" (implicit initial) when
+ * the lead has no recorded quality yet.
+ */
+async function resolveLatestLeadQuality(
+  db: SupabaseClient,
+  args: { accountId: string; metaLeadId: string },
+): Promise<string> {
+  const { data, error } = await db
+    .from("meta_crm_events")
+    .select("to_quality, created_at")
+    .eq("account_id", args.accountId)
+    .eq("meta_lead_id", args.metaLeadId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw error;
+  const to = (data as { to_quality?: unknown } | null)?.to_quality;
+  return typeof to === "string" ? to : "";
+}
+
+export async function planWorkspaceSend(
+  db: SupabaseClient,
+  args: { accountId: string; flowId: string; runId: string; eventName: string; displayValue?: string },
+): Promise<WorkspaceSendPlan> {
+  const flowId = args.flowId.trim();
+  const runId = args.runId.trim();
+  if (!flowId || !runId) {
+    return { kind: "blocked", reason: "missing_params", message: "Lead reference is missing.", currentDatasetId: null, metaLeadId: null };
+  }
+  if (!isCrmEventName(args.eventName)) {
+    return { kind: "blocked", reason: "unmapped", message: "This status does not map to a Meta event.", currentDatasetId: null, metaLeadId: null };
+  }
+  const eventName = args.eventName as CrmEventName;
+
+  const resolved = await resolveWorkspaceSubmission(db, { accountId: args.accountId, flowId, runId });
+  if (!resolved.ok) {
+    return {
+      kind: "blocked",
+      reason: resolved.reason,
+      message:
+        resolved.reason === "run_not_found"
+          ? "Lead not found for this workspace."
+          : "This lead has no Meta Lead ID and cannot be sent to Meta.",
+      currentDatasetId: null,
+      metaLeadId: null,
+    };
+  }
+  const { metaLeadId, submissionId } = resolved;
+
+  const config = await getCrmFeedbackConfig(db, args.accountId);
+  const datasetY =
+    config && typeof config.dataset_id === "string" && config.dataset_id !== ""
+      ? config.dataset_id
+      : null;
+  if (!config || !config.enabled || !datasetY) {
+    return { kind: "blocked", reason: "disabled", message: "CRM feedback is disabled or has no dataset configured.", currentDatasetId: datasetY, metaLeadId };
+  }
+  if (!(await isFlowAllowedForCrm(db, args.accountId, flowId))) {
+    return { kind: "blocked", reason: "table_not_selected", message: TABLE_NOT_SELECTED_MESSAGE, currentDatasetId: datasetY, metaLeadId };
+  }
+  try {
+    await getCrmAccessToken(db, args.accountId);
+  } catch {
+    return { kind: "blocked", reason: "no_token", message: "No Meta CRM access token is configured for this workspace.", currentDatasetId: datasetY, metaLeadId };
+  }
+
+  // An existing Y delivery (any status) always wins over a new
+  // row — report it so the caller never duplicates it.
+  const existing = await findExistingCrmEvent(db, {
+    accountId: args.accountId,
+    datasetId: datasetY,
+    metaLeadId,
+    eventName,
+  });
+  if (existing) {
+    const status = (["sent", "pending", "failed", "skipped"] as const).includes(existing.status as "sent")
+      ? (existing.status as "sent" | "pending" | "failed" | "skipped")
+      : "pending";
+    return { kind: "ledger-exists", eventId: existing.id, deliveryStatus: status, currentDatasetId: datasetY, metaLeadId };
+  }
+
+  // A SENT occurrence under another dataset makes this a replay,
+  // preserving the original timestamp and transition.
+  const names = canonicalEquivalents(eventName);
+  const { data: hist, error: histErr } = await db
+    .from("meta_crm_events")
+    .select("id, dataset_id")
+    .eq("account_id", args.accountId)
+    .eq("meta_lead_id", metaLeadId)
+    .in("event_name", names)
+    .eq("status", "sent")
+    .order("created_at", { ascending: false })
+    .limit(10);
+  if (histErr) throw histErr;
+  const other = (((hist ?? []) as Array<Record<string, unknown>>).find(
+    (r) => typeof r.id === "string" && r.id !== "" && typeof r.dataset_id === "string" && r.dataset_id !== datasetY,
+  ) as { id: string } | undefined);
+  if (other) {
+    return { kind: "replay", originalEventId: other.id, currentDatasetId: datasetY, metaLeadId };
+  }
+
+  // First-time delivery: no Y row and no historical sent row.
+  // Chain from_quality off the lead's own recorded history so the
+  // new row stays honest without inventing a transition.
+  const fromQuality = await resolveLatestLeadQuality(db, { accountId: args.accountId, metaLeadId });
+  const toQuality = (args.displayValue ?? "").trim() || eventName;
+  return {
+    kind: "fresh",
+    currentDatasetId: datasetY,
+    metaLeadId,
+    submissionId,
+    eventName,
+    fromQuality,
+    toQuality,
+  };
+}
+
+export type FreshWorkspaceOutcome =
+  | { enqueued: true; eventId: string; deduplicated: boolean }
+  | { enqueued: false; reason: "has_history"; originalEventId: string }
+  | { enqueued: false; reason: "unchanged" | "unmapped" | "disabled" | "no_meta_lead" | "table_not_selected" | "run_not_found" };
+
+/**
+ * Create one new ledger row for a first-time Workspace delivery
+ * to the current dataset. Re-checks every gate (submission,
+ * config, table, existing Y delivery) so concurrent callers
+ * cannot duplicate: the atomic claim RPC is the final arbiter
+ * and repeats collapse to the canonical row as deduplicated.
+ * When a historical sent occurrence appears meanwhile, refuses
+ * with `has_history` so the caller takes the replay path
+ * instead of fabricating a parallel history.
+ */
+export async function enqueueFreshWorkspaceEvent(
+  db: SupabaseClient,
+  args: {
+    accountId: string;
+    flowId: string | null;
+    runId: string;
+    eventName: string;
+    displayValue?: string;
+    eventTimeIso?: string;
+    actorUserId: string | null;
+  },
+): Promise<FreshWorkspaceOutcome> {
+  if (!isCrmEventName(args.eventName)) return { enqueued: false, reason: "unmapped" };
+  const eventName = args.eventName as CrmEventName;
+  const flowId = typeof args.flowId === "string" ? args.flowId : null;
+
+  const { data: sub, error: subErr } = await db
+    .from("meta_lead_submissions")
+    .select("id, meta_lead_id, flow_run_id")
+    .eq("account_id", args.accountId)
+    .eq("flow_run_id", args.runId)
+    .maybeSingle();
+  if (subErr) throw subErr;
+  const submission = sub as { id: string; meta_lead_id: string } | null;
+  if (!submission || !submission.meta_lead_id.trim()) {
+    return { enqueued: false, reason: "no_meta_lead" };
+  }
+  const metaLeadId = submission.meta_lead_id.trim();
+
+  const config = await getCrmFeedbackConfig(db, args.accountId);
+  if (!config || !config.enabled || !config.dataset_id) {
+    return { enqueued: false, reason: "disabled" };
+  }
+  if (!(await isFlowAllowedForCrm(db, args.accountId, flowId))) {
+    return { enqueued: false, reason: "table_not_selected" };
+  }
+
+  const existing = await findExistingCrmEvent(db, {
+    accountId: args.accountId,
+    datasetId: config.dataset_id,
+    metaLeadId,
+    eventName,
+  });
+  if (existing) {
+    return { enqueued: true, eventId: existing.id, deduplicated: true };
+  }
+
+  // A historical sent row appearing now means the replay path
+  // owns this delivery — do not fabricate a parallel history.
+  const names = canonicalEquivalents(eventName);
+  const { data: hist, error: histErr } = await db
+    .from("meta_crm_events")
+    .select("id, dataset_id")
+    .eq("account_id", args.accountId)
+    .eq("meta_lead_id", metaLeadId)
+    .in("event_name", names)
+    .eq("status", "sent")
+    .order("created_at", { ascending: false })
+    .limit(10);
+  if (histErr) throw histErr;
+  const other = ((hist ?? []) as Array<Record<string, unknown>>).find(
+    (r) =>
+      typeof r.id === "string" &&
+      r.id !== "" &&
+      typeof r.dataset_id === "string" &&
+      r.dataset_id !== config.dataset_id,
+  ) as { id: string } | undefined;
+  if (other) return { enqueued: false, reason: "has_history", originalEventId: other.id };
+
+  const fromQuality = await resolveLatestLeadQuality(db, { accountId: args.accountId, metaLeadId });
+  const toQuality = (args.displayValue ?? "").trim() || eventName;
+  if (fromQuality.toLowerCase() === toQuality.toLowerCase()) {
+    return { enqueued: false, reason: "unchanged" };
+  }
+  const eventTimeIso = args.eventTimeIso ?? new Date().toISOString();
+
+  const viaClaim = await tryEnqueueViaClaimRpc(db, {
+    accountId: args.accountId,
+    flowId,
+    runId: args.runId,
+    submissionId: submission.id,
+    metaLeadId,
+    eventName,
+    fromQuality,
+    toQuality,
+    eventTimeIso,
+    datasetId: config.dataset_id,
+  });
+  if (viaClaim) return viaClaim;
+
+  const { data, error } = await db
+    .from("meta_crm_events")
+    .insert({
+      account_id: args.accountId,
+      flow_id: flowId,
+      flow_run_id: args.runId,
+      submission_id: submission.id,
+      meta_lead_id: metaLeadId,
+      event_name: eventName,
+      from_quality: fromQuality,
+      to_quality: toQuality,
+      event_time: eventTimeIso,
+      dataset_id: config.dataset_id,
+    })
+    .select("id")
+    .single();
+  if (!error && data) {
+    return { enqueued: true, eventId: (data as { id: string }).id, deduplicated: false };
+  }
+  if (error && isUniqueViolation(error)) {
+    const dup = await findExistingCrmEvent(db, {
+      accountId: args.accountId,
+      datasetId: config.dataset_id,
+      metaLeadId,
+      eventName,
+    });
+    if (dup) return { enqueued: true, eventId: dup.id, deduplicated: true };
+  }
+  throw error ?? new Error("Failed to enqueue CRM event.");
+}
+
 /** Bounded exponential backoff: 1m, 2m, 4m … capped at 30m. */
 export function crmRetryDelayMs(attempt: number): number {
   const step = Math.max(0, attempt - 1);

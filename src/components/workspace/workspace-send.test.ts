@@ -132,6 +132,15 @@ describe("Workspace dropdown is the only entry point", () => {
     expect(cellSrc).toContain('reason === "no_history"');
     expect(cellSrc).toContain("await onPick(value)");
   });
+
+  it("17. same-value Not sent with no history offers a first-time send instead of a blocking toast", () => {
+    expect(cellSrc).toContain("firstSend");
+    expect(cellSrc).toContain('"/api/integrations/meta-crm/workspace-send"');
+    expect(cellSrc).toContain("first delivery");
+    // Display value travels with the request so the backend can
+    // record an honest to_quality for the new occurrence.
+    expect(cellSrc).toContain("display_value");
+  });
 });
 
 describe("Settings Event History is read-only", () => {

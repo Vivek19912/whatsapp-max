@@ -173,7 +173,7 @@ describe("getWorkspaceOrigin — dataset-specific delivery", () => {
     expect(out.reason).toBe("already_sent");
   });
 
-  it("no_history when no sent occurrence exists (new transition path)", async () => {
+  it("no_history carries a first-send preview instead of blocking", async () => {
     const db = baseDb({ meta_crm_events: [] });
     const out = await getWorkspaceOrigin(db, {
       accountId: "acct-1",
@@ -183,6 +183,11 @@ describe("getWorkspaceOrigin — dataset-specific delivery", () => {
     });
     expect(out.eligible).toBe(false);
     expect(out.reason).toBe("no_history");
+    expect(out.firstSend).toMatchObject({
+      eventName: "Lead",
+      metaLeadId: "111",
+      destinationDatasetId: "1184374750942020",
+    });
   });
 
   it("10. different leads have independent delivery states", async () => {

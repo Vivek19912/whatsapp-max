@@ -62,6 +62,15 @@ export type WorkspaceOriginReason =
   | "already_queued"
   | "no_history";
 
+export interface WorkspaceOriginFirstSend {
+  eventName: CrmEventName;
+  displayValue: string;
+  metaLeadId: string;
+  leadName: string | null;
+  tableName: string | null;
+  destinationDatasetId: string;
+}
+
 export interface WorkspaceOriginResult {
   eligible: boolean;
   reason: WorkspaceOriginReason | null;
@@ -69,6 +78,13 @@ export interface WorkspaceOriginResult {
   info: WorkspaceOriginInfo | null;
   currentDatasetId: string | null;
   metaLeadId: string | null;
+  /**
+   * First-time send preview, present only when `reason` is
+   * `no_history`. Carries the read-only confirmation details
+   * (lead identity + current destination) so the dropdown can
+   * offer a first delivery without a historical occurrence.
+   */
+  firstSend?: WorkspaceOriginFirstSend | null;
 }
 
 function rankStatus(s: unknown): number {
@@ -289,6 +305,49 @@ export async function getWorkspaceOrigin(
     };
   }
 
+  // Lead + table display names for the confirmation dialog.
+  // Shared by the replay path (historical occurrence) and the
+  // first-time path (no history): both need the lead identity
+  // and the current destination before asking for confirmation.
+  async function resolveLeadDisplayNames(): Promise<{ leadName: string | null; tableName: string | null }> {
+    let leadName: string | null = null;
+    let tableName: string | null = null;
+    try {
+      const { data: runRow } = await db
+        .from("flow_runs")
+        .select("contact_id")
+        .eq("id", runId)
+        .eq("account_id", args.accountId)
+        .maybeSingle();
+      const contactId = (runRow as { contact_id?: unknown } | null)?.contact_id;
+      if (typeof contactId === "string" && contactId !== "") {
+        const { data: contact } = await db
+          .from("contacts")
+          .select("name")
+          .eq("id", contactId)
+          .eq("account_id", args.accountId)
+          .maybeSingle();
+        const nm = (contact as { name?: unknown } | null)?.name;
+        if (typeof nm === "string" && nm.trim() !== "") leadName = nm.trim();
+      }
+    } catch {
+      leadName = null;
+    }
+    try {
+      const { data: flowRow } = await db
+        .from("flows")
+        .select("name")
+        .eq("id", flowId)
+        .eq("account_id", args.accountId)
+        .maybeSingle();
+      const fn = (flowRow as { name?: unknown } | null)?.name;
+      if (typeof fn === "string" && fn.trim() !== "") tableName = fn.trim();
+    } catch {
+      tableName = null;
+    }
+    return { leadName, tableName };
+  }
+
   // Historical sent occurrence (any dataset), newest first.
   // Includes legacy variants so an X-sent legacy row can seed a
   // canonical Y submission without rewriting history.
@@ -308,14 +367,29 @@ export async function getWorkspaceOrigin(
     (r) => typeof r.id === "string" && r.id !== "",
   );
   if (histRows.length === 0) {
+    // No historical sent row for this lead + event. This no
+    // longer blocks a first delivery: the caller can create one
+    // new ledger row for Y. Include the read-only confirmation
+    // details (lead identity + current destination) so the
+    // dropdown can ask for confirmation first.
+    const { leadName: firstLeadName, tableName: firstTableName } =
+      await resolveLeadDisplayNames();
     return {
       eligible: false,
       reason: "no_history",
       message:
-        "No previous delivery exists for this event. Change the status to create a new event.",
+        "No previous delivery exists for this event. Confirm to send it to the current dataset for the first time.",
       info: null,
       currentDatasetId: datasetY,
       metaLeadId: leadId,
+      firstSend: {
+        eventName: args.eventName,
+        displayValue: "",
+        metaLeadId: leadId,
+        leadName: firstLeadName,
+        tableName: firstTableName,
+        destinationDatasetId: datasetY,
+      },
     };
   }
   // Prefer a row from another dataset; if all are for Y (should
@@ -335,42 +409,8 @@ export async function getWorkspaceOrigin(
     };
   }
 
-  // Lead + table display names for the confirmation dialog.
-  let leadName: string | null = null;
-  let tableName: string | null = null;
-  try {
-    const { data: runRow } = await db
-      .from("flow_runs")
-      .select("contact_id")
-      .eq("id", runId)
-      .eq("account_id", args.accountId)
-      .maybeSingle();
-    const contactId = (runRow as { contact_id?: unknown } | null)?.contact_id;
-    if (typeof contactId === "string" && contactId !== "") {
-      const { data: contact } = await db
-        .from("contacts")
-        .select("name")
-        .eq("id", contactId)
-        .eq("account_id", args.accountId)
-        .maybeSingle();
-      const nm = (contact as { name?: unknown } | null)?.name;
-      if (typeof nm === "string" && nm.trim() !== "") leadName = nm.trim();
-    }
-  } catch {
-    leadName = null;
-  }
-  try {
-    const { data: flowRow } = await db
-      .from("flows")
-      .select("name")
-      .eq("id", flowId)
-      .eq("account_id", args.accountId)
-      .maybeSingle();
-    const fn = (flowRow as { name?: unknown } | null)?.name;
-    if (typeof fn === "string" && fn.trim() !== "") tableName = fn.trim();
-  } catch {
-    tableName = null;
-  }
+  // Lead + table display names for the replay confirmation dialog.
+  const { leadName, tableName } = await resolveLeadDisplayNames();
 
   return {
     eligible: true,

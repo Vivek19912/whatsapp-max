@@ -298,16 +298,18 @@ function LeadQualitySelect({
   const [states, setStates] = useState<Record<string, string>>({});
   const [optionQuery, setOptionQuery] = useState("");
   const [confirm, setConfirm] = useState<null | {
+    /** replay: submit a historical occurrence to a new dataset. first: create the first delivery (no history). */
+    mode: "replay" | "first";
     value: string;
     eventName: string;
-    originalEventId: string;
-    fromQuality: string;
-    toQuality: string;
-    eventTime: string;
-    metaLeadId: string;
+    originalEventId: string | null;
+    fromQuality: string | null;
+    toQuality: string | null;
+    eventTime: string | null;
+    metaLeadId: string | null;
     leadName: string | null;
     tableName: string | null;
-    originalDatasetId: string;
+    originalDatasetId: string | null;
     destinationDatasetId: string;
   }>(null);
   const [activating, setActivating] = useState(false);
@@ -445,6 +447,13 @@ function LeadQualitySelect({
           originalDatasetId: string;
           destinationDatasetId: string;
         } | null;
+        firstSend?: {
+          eventName: string;
+          metaLeadId: string;
+          leadName: string | null;
+          tableName: string | null;
+          destinationDatasetId: string;
+        } | null;
         error?: string;
       } | null;
       if (!res.ok || !body?.ok) {
@@ -456,6 +465,7 @@ function LeadQualitySelect({
       }
       if (body.eligible && body.info) {
         setConfirm({
+          mode: "replay",
           value,
           eventName,
           originalEventId: body.info.originalEventId,
@@ -482,9 +492,28 @@ function LeadQualitySelect({
         return;
       }
       if (reason === "no_history") {
-        // No previous occurrence for this event: preserve the
-        // existing normal transition path. Same-value picks have
-        // no transition to save.
+        // No previous occurrence for this event. A different
+        // option keeps the normal transition path (the save
+        // creates the first record). The already-selected option
+        // has no transition to save, so offer an explicit
+        // first-time delivery instead of blocking with a toast.
+        if (value === shown && body.firstSend) {
+          setConfirm({
+            mode: "first",
+            value,
+            eventName,
+            originalEventId: null,
+            fromQuality: null,
+            toQuality: null,
+            eventTime: null,
+            metaLeadId: body.firstSend.metaLeadId,
+            leadName: body.firstSend.leadName,
+            tableName: body.firstSend.tableName,
+            originalDatasetId: null,
+            destinationDatasetId: body.firstSend.destinationDatasetId,
+          });
+          return;
+        }
         if (value === shown) {
           toast.info("No previous delivery exists for this event.");
           return;
@@ -519,6 +548,51 @@ function LeadQualitySelect({
     if (!confirm || sending) return;
     setSending(true);
     try {
+      if (confirm.mode === "first") {
+        // First-time delivery (no previous record anywhere): one
+        // new ledger row for the current dataset. The backend
+        // re-checks duplicates atomically; Meta stays async.
+        const res = await fetch("/api/integrations/meta-crm/workspace-send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            flow_id: flowId,
+            run_id: runId,
+            event_name: confirm.eventName,
+            display_value: confirm.value,
+          }),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          queued?: boolean;
+          already?: boolean;
+          deliveryStatus?: string;
+          kind?: string;
+          deduplicated?: boolean;
+          reason?: string;
+          error?: string;
+        };
+        if (!res.ok || !json.ok) {
+          throw new Error(
+            typeof json.error === "string" && json.error
+              ? json.error
+              : `Submission failed (${res.status}).`,
+          );
+        }
+        if (json.already) {
+          const status = typeof json.deliveryStatus === "string" ? json.deliveryStatus : "";
+          if (status === "sent") toast.info("Already sent to the current dataset.");
+          else if (status === "pending") toast.info("Already queued for the current dataset.");
+          else toast.info(`Already recorded for the current dataset (${status || "recorded"}).`);
+        } else if (json.deduplicated) {
+          toast.success("Already queued for the current dataset.");
+        } else {
+          toast.success("Event queued for delivery to Meta.");
+        }
+        setConfirm(null);
+        void fetchStates();
+        return;
+      }
       const res = await fetch("/api/integrations/meta-crm/replays", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -724,7 +798,9 @@ function LeadQualitySelect({
           <DialogHeader>
             <DialogTitle>Send Lead Event to Meta?</DialogTitle>
             <DialogDescription>
-              This event has not yet been sent to the currently selected dataset.
+              {confirm?.mode === "first"
+                ? "This will be the first delivery of this event to the currently selected dataset."
+                : "This event has not yet been sent to the currently selected dataset."}
             </DialogDescription>
           </DialogHeader>
           {confirm ? (
@@ -744,14 +820,23 @@ function LeadQualitySelect({
                 <dt className="text-muted-foreground">Meta event name</dt>
                 <dd className="font-mono break-all text-foreground">{confirm.eventName}</dd>
               </div>
-              <div>
-                <dt className="text-muted-foreground">Original event time</dt>
-                <dd className="font-medium text-foreground">{formatDialogTime(confirm.eventTime)}</dd>
-              </div>
-              <div>
-                <dt className="text-muted-foreground">Original dataset</dt>
-                <dd className="font-mono break-all text-foreground">{confirm.originalDatasetId}</dd>
-              </div>
+              {confirm.mode === "replay" ? (
+                <>
+                  <div>
+                    <dt className="text-muted-foreground">Original event time</dt>
+                    <dd className="font-medium text-foreground">{confirm.eventTime ? formatDialogTime(confirm.eventTime) : "—"}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Original dataset</dt>
+                    <dd className="font-mono break-all text-foreground">{confirm.originalDatasetId}</dd>
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <dt className="text-muted-foreground">Original event time</dt>
+                  <dd className="font-medium text-foreground">At send time (first delivery)</dd>
+                </div>
+              )}
               <div>
                 <dt className="text-muted-foreground">Destination dataset</dt>
                 <dd className="font-mono break-all text-foreground">{confirm.destinationDatasetId}</dd>
@@ -759,8 +844,9 @@ function LeadQualitySelect({
             </dl>
           ) : null}
           <p className="rounded-lg bg-muted px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-            Only this event will be submitted to the destination dataset. The original delivery
-            record stays unchanged.
+            {confirm?.mode === "first"
+              ? "Only this event will be submitted to the destination dataset as a new delivery."
+              : "Only this event will be submitted to the destination dataset. The original delivery record stays unchanged."}
           </p>
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirm(null)} disabled={sending}>

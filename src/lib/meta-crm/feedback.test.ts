@@ -43,12 +43,14 @@ vi.mock("./datasets", async (importOriginal) => {
 
 import {
   drainCrmEventsQueue,
+  enqueueFreshWorkspaceEvent,
   enqueueLeadQualityEvent,
   type EnqueueOutcome,
   getCrmAccessToken,
   getCrmFeedbackConfig,
   isFlowAllowedForCrm,
   maybeEnqueueInitialLeadEvent,
+  planWorkspaceSend,
   saveCrmFeedbackConfig,
   TABLE_NOT_SELECTED_MESSAGE,
 } from "./feedback";
@@ -1862,5 +1864,268 @@ describe("event-identity claims (migration 185) — production duplicates preser
     expect(tables.meta_crm_events).toHaveLength(1);
     expect(tables.meta_crm_events[0].event_name).toBe("Junk");
     expect((tables.meta_crm_event_claims ?? [])).toHaveLength(1);
+  });
+});
+
+describe("planWorkspaceSend — first-time delivery planning (read-only)", () => {
+  function seedPlan(extra: Record<string, Row[]> = {}) {
+    return makeDb({
+      flow_runs: [{ id: "run-1", account_id: "acct-1", flow_id: "flow-1" }],
+      meta_lead_submissions: [
+        { id: "sub-1", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "LEAD1" },
+      ],
+      meta_crm_config: [
+        { account_id: "acct-1", enabled: true, dataset_id: "DS-Y", access_token: encrypt(CRM_TOKEN) },
+      ],
+      ...extra,
+    });
+  }
+
+  it("plans fresh when no Y delivery and no history exists", async () => {
+    const { db } = seedPlan();
+    const out = await planWorkspaceSend(db as never, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      eventName: "Qualified",
+      displayValue: "Qualified",
+    });
+    expect(out.kind).toBe("fresh");
+    if (out.kind !== "fresh") throw new Error("expected fresh");
+    expect(out.currentDatasetId).toBe("DS-Y");
+    expect(out.metaLeadId).toBe("LEAD1");
+    expect(out.eventName).toBe("Qualified");
+    expect(out.submissionId).toBe("sub-1");
+  });
+
+  it("reports ledger-exists instead of planning a duplicate for Y", async () => {
+    const { db } = seedPlan({
+      meta_crm_events: [
+        {
+          id: "evt-y",
+          account_id: "acct-1",
+          flow_id: "flow-1",
+          flow_run_id: "run-1",
+          submission_id: "sub-1",
+          meta_lead_id: "LEAD1",
+          event_name: "Qualified",
+          from_quality: "Lead",
+          to_quality: "Qualified",
+          event_time: "2026-11-22T10:00:00.000Z",
+          dataset_id: "DS-Y",
+          status: "sent",
+          created_at: "2026-11-22T10:00:00.000Z",
+        },
+      ],
+    });
+    const out = await planWorkspaceSend(db as never, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      eventName: "Qualified",
+      displayValue: "Qualified",
+    });
+    expect(out).toMatchObject({ kind: "ledger-exists", deliveryStatus: "sent", eventId: "evt-y" });
+  });
+
+  it("routes to the replay path when X holds a sent occurrence", async () => {
+    const { db } = seedPlan({
+      meta_crm_events: [
+        {
+          id: "evt-x",
+          account_id: "acct-1",
+          flow_id: "flow-1",
+          flow_run_id: "run-1",
+          submission_id: "sub-1",
+          meta_lead_id: "LEAD1",
+          event_name: "Qualified",
+          from_quality: "Lead",
+          to_quality: "Qualified",
+          event_time: "2026-11-22T10:00:00.000Z",
+          dataset_id: "DS-X",
+          status: "sent",
+          sent_at: "2026-11-22T10:01:00.000Z",
+          created_at: "2026-11-22T10:00:00.000Z",
+        },
+      ],
+    });
+    const out = await planWorkspaceSend(db as never, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      eventName: "Qualified",
+      displayValue: "Qualified",
+    });
+    expect(out).toMatchObject({ kind: "replay", originalEventId: "evt-x", currentDatasetId: "DS-Y" });
+  });
+
+  it("blocks with precise reasons and writes nothing", async () => {
+    const { db, tables } = seedPlan({ meta_crm_config: [] });
+    const disabled = await planWorkspaceSend(db as never, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      eventName: "Qualified",
+    });
+    expect(disabled.kind).toBe("blocked");
+    const { db: db2 } = makeDb({ flow_runs: [], meta_lead_submissions: [] });
+    const noLead = await planWorkspaceSend(db2 as never, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-9",
+      eventName: "Qualified",
+    });
+    expect(noLead).toMatchObject({ kind: "blocked", reason: "run_not_found" });
+    expect(tables.meta_crm_events ?? []).toHaveLength(0);
+  });
+});
+
+describe("enqueueFreshWorkspaceEvent — first-time ledger insert", () => {
+  function seedFresh(extra: Record<string, Row[]> = {}) {
+    return makeDb({
+      flow_runs: [{ id: "run-1", account_id: "acct-1", flow_id: "flow-1" }],
+      meta_lead_submissions: [
+        { id: "sub-1", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "LEAD1" },
+      ],
+      meta_crm_config: [
+        { account_id: "acct-1", enabled: true, dataset_id: "DS-Y", access_token: encrypt(CRM_TOKEN) },
+      ],
+      ...extra,
+    });
+  }
+
+  it("creates one pending row for Y with a chained from_quality", async () => {
+    const { db, tables } = seedFresh({
+      meta_crm_events: [
+        {
+          id: "evt-old",
+          account_id: "acct-1",
+          flow_run_id: "run-1",
+          meta_lead_id: "LEAD1",
+          event_name: "Lead",
+          from_quality: "",
+          to_quality: "Lead",
+          event_time: "2026-11-20T10:00:00.000Z",
+          dataset_id: "DS-X",
+          status: "sent",
+          created_at: "2026-11-20T10:00:00.000Z",
+        },
+      ],
+    });
+    const out = await enqueueFreshWorkspaceEvent(db as never, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      eventName: "Qualified",
+      displayValue: "Qualified",
+      eventTimeIso: "2026-12-01T10:00:00.000Z",
+      actorUserId: "u1",
+    });
+    expect(out.enqueued).toBe(true);
+    if (!out.enqueued) throw new Error("expected enqueue");
+    expect(out.deduplicated).toBe(false);
+    const rows = tables.meta_crm_events ?? [];
+    // One new row only; the historical X row is untouched.
+    expect(rows).toHaveLength(2);
+    const created = rows.find((r) => (r as Row).id === out.eventId) as Row;
+    expect(created.dataset_id).toBe("DS-Y");
+    expect(created.event_name).toBe("Qualified");
+    expect(created.meta_lead_id).toBe("LEAD1");
+    expect(created.status).toBe("pending");
+    expect(created.from_quality).toBe("Lead");
+    expect(created.to_quality).toBe("Qualified");
+  });
+
+  it("deduplicates a repeat first-time send to the same row", async () => {
+    const { db, tables } = seedFresh();
+    const args = {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      eventName: "Qualified",
+      displayValue: "Qualified",
+      eventTimeIso: "2026-12-01T10:00:00.000Z",
+      actorUserId: "u1",
+    };
+    const first = await enqueueFreshWorkspaceEvent(db as never, args);
+    const second = await enqueueFreshWorkspaceEvent(db as never, args);
+    expect(first.enqueued && second.enqueued).toBe(true);
+    if (!first.enqueued || !second.enqueued) throw new Error("expected enqueue");
+    expect(second.deduplicated).toBe(true);
+    expect(second.eventId).toBe(first.eventId);
+    expect(tables.meta_crm_events).toHaveLength(1);
+  });
+
+  it("returns has_history instead of fabricating when X sent appears", async () => {
+    const { db, tables } = seedFresh({
+      meta_crm_events: [
+        {
+          id: "evt-x",
+          account_id: "acct-1",
+          flow_run_id: "run-1",
+          meta_lead_id: "LEAD1",
+          event_name: "Qualified",
+          from_quality: "Lead",
+          to_quality: "Qualified",
+          event_time: "2026-11-22T10:00:00.000Z",
+          dataset_id: "DS-X",
+          status: "sent",
+          created_at: "2026-11-22T10:00:00.000Z",
+        },
+      ],
+    });
+    const out = await enqueueFreshWorkspaceEvent(db as never, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      eventName: "Qualified",
+      displayValue: "Qualified",
+      eventTimeIso: "2026-12-01T10:00:00.000Z",
+      actorUserId: "u1",
+    });
+    expect(out).toMatchObject({ enqueued: false, reason: "has_history", originalEventId: "evt-x" });
+    expect(tables.meta_crm_events).toHaveLength(1);
+  });
+
+  it("refuses unchanged and unmapped first-time sends without writing", async () => {
+    const { db, tables } = seedFresh({
+      meta_crm_events: [
+        {
+          id: "evt-q",
+          account_id: "acct-1",
+          flow_run_id: "run-1",
+          meta_lead_id: "LEAD1",
+          event_name: "Qualified",
+          from_quality: "Lead",
+          to_quality: "Qualified",
+          event_time: "2026-11-22T10:00:00.000Z",
+          dataset_id: "DS-OTHER",
+          status: "failed",
+          created_at: "2026-11-22T10:00:00.000Z",
+        },
+      ],
+    });
+    const unchanged = await enqueueFreshWorkspaceEvent(db as never, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      eventName: "Qualified",
+      displayValue: "Qualified",
+      eventTimeIso: "2026-12-01T10:00:00.000Z",
+      actorUserId: "u1",
+    });
+    // Latest recorded quality is already Qualified: nothing new to send.
+    expect(unchanged).toEqual({ enqueued: false, reason: "unchanged" });
+    const unmapped = await enqueueFreshWorkspaceEvent(db as never, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      eventName: "NotAnEvent",
+      displayValue: "Hot",
+      eventTimeIso: "2026-12-01T10:00:00.000Z",
+      actorUserId: "u1",
+    });
+    expect(unmapped).toEqual({ enqueued: false, reason: "unmapped" });
+    expect((tables.meta_crm_events ?? []).filter((r) => (r as Row).event_name === "NotAnEvent")).toHaveLength(0);
   });
 });
