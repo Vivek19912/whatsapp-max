@@ -2,40 +2,49 @@
 // Meta Instant Form → WhatsApp Max CRM → Meta Conversions API
 // lead-quality feedback (Feature: CRM event delivery).
 //
-// Six standardized CRM event names, mapped from the Workspace
-// "Lead Quality" column's stored display values. This module is
-// pure (mapping + payload) plus one thin Meta sender; persistence
-// and scheduling live in `./feedback` (durable outbox + cron
-// drain), so unit tests never touch Supabase or the network.
+// Canonical Lead Quality options (exact order):
+//   Lead, Interested, Qualified, Booked, Junk
+// Canonical Meta event_names are identical to the labels.
+// Historical ledger rows may contain legacy identifiers
+// (InterestedLead, QualifiedLead, BookingConfirmed,
+// DisqualifiedLead) — preserved byte-identical in the database
+// and normalized only at the presentation layer. New Meta
+// submissions always use the five canonical names above.
 //
-// "Junk" is the current selectable outcome; "DisqualifiedLead"
-// stays a first-class event name so historical ledger rows and
-// previously saved "Disqualified Lead" statuses keep their exact
-// meaning (preview, drain, and re-send paths unchanged).
+// Meta Conversions API for CRM accepts free-form stage names
+// (docs: "Your stage name, for example 'qualified'"; example
+// payload uses "my lead stage"). The five canonical names are
+// therefore compatible — no silent substitution.
 //
-// This is a NEW, independent integration. It does NOT inspect,
-// reuse, or depend on the retired Conversions API (`meta-capi`)
-// implementation, which remains untouched and hidden.
-//
-// Privacy: tokens never appear in errors, logs, or return values.
+// This module is pure (mapping + payload) plus one thin Meta
+// sender; persistence and scheduling live in `./feedback`
+// (durable outbox + cron drain), so unit tests never touch
+// Supabase or the network.
 // ============================================================
 
 import { MetaCrmError } from "./datasets";
 
-/** The standardized CRM event names (Meta + Workspace shared).
- * "Junk" is the current selectable outcome; "DisqualifiedLead"
- * is retained for historical ledger rows and previously saved
- * statuses (never created by new selections). */
+/** Canonical CRM event names — exact Meta `event_name` values for new submissions. */
 export const CRM_EVENT_NAMES = [
   "Lead",
-  "InterestedLead",
-  "QualifiedLead",
-  "BookingConfirmed",
-  "DisqualifiedLead",
+  "Interested",
+  "Qualified",
+  "Booked",
   "Junk",
 ] as const;
 
 export type CrmEventName = (typeof CRM_EVENT_NAMES)[number];
+
+/** Legacy identifiers retained in historical ledger rows (read-only). */
+export const LEGACY_CRM_EVENT_NAMES = [
+  "InterestedLead",
+  "QualifiedLead",
+  "BookingConfirmed",
+  "DisqualifiedLead",
+] as const;
+
+export type LegacyCrmEventName =
+  (typeof LEGACY_CRM_EVENT_NAMES)[number];
 
 export function isCrmEventName(value: unknown): value is CrmEventName {
   return (
@@ -44,20 +53,99 @@ export function isCrmEventName(value: unknown): value is CrmEventName {
   );
 }
 
+/** True for any known identifier, canonical or legacy (historical reads). */
+export function isKnownCrmEventName(
+  value: unknown,
+): value is CrmEventName | LegacyCrmEventName {
+  if (isCrmEventName(value)) return true;
+  return (
+    typeof value === "string" &&
+    (LEGACY_CRM_EVENT_NAMES as readonly string[]).includes(value)
+  );
+}
+
 /**
- * Stored "Lead Quality" display values, in dropdown order. All five
- * current CRM states are user-selectable, including the initial
- * "Lead" — every send is manual (an explicit Send to Meta action),
+ * Legacy event_name → canonical display label (presentation only,
+ * never written back to the database).
+ */
+export function legacyEventToDisplay(eventName: string): string {
+  switch (eventName) {
+    case "InterestedLead":
+      return "Interested";
+    case "QualifiedLead":
+      return "Qualified";
+    case "BookingConfirmed":
+      return "Booked";
+    case "DisqualifiedLead":
+      return "Disqualified Lead";
+    default:
+      return eventName;
+  }
+}
+
+/**
+ * Legacy or historical event_name → canonical event for new
+ * destination submissions. Returns null when no canonical
+ * equivalent exists without verified business semantics
+ * (DisqualifiedLead is never equated with Junk).
+ */
+export function toCanonicalEventName(
+  eventName: string | null | undefined,
+): CrmEventName | null {
+  if (typeof eventName !== "string") return null;
+  const v = eventName.trim();
+  if ((CRM_EVENT_NAMES as readonly string[]).includes(v)) {
+    return v as CrmEventName;
+  }
+  switch (v) {
+    case "InterestedLead":
+      return "Interested";
+    case "QualifiedLead":
+      return "Qualified";
+    case "BookingConfirmed":
+      return "Booked";
+    case "Lead":
+      return "Lead";
+    case "Junk":
+      return "Junk";
+    default:
+      return null;
+  }
+}
+
+/**
+ * All stored event_name variants that represent the same business
+ * occurrence as the canonical name (canonical + legacy). Used for
+ * dataset-specific delivery lookups so an X-sent legacy row counts
+ * toward Y status without rewriting history.
+ */
+export function canonicalEquivalents(canonical: CrmEventName): string[] {
+  switch (canonical) {
+    case "Interested":
+      return ["Interested", "InterestedLead"];
+    case "Qualified":
+      return ["Qualified", "QualifiedLead"];
+    case "Booked":
+      return ["Booked", "BookingConfirmed"];
+    case "Lead":
+      return ["Lead"];
+    case "Junk":
+      return ["Junk"];
+  }
+}
+
+/**
+ * Stored "Lead Quality" display values, in dropdown order. Exactly
+ * five canonical states, all user-selectable, including the
+ * initial "Lead" — every send is manual (an explicit Send action),
  * so an explicitly saved "Lead" can never duplicate an automatic
- * event. The retired "Disqualified Lead" is intentionally absent
- * (existing columns are rewritten by migration 182); it remains a
- * valid event name for historical rows only.
+ * event.
  */
 export const LEAD_QUALITY_OPTIONS: readonly string[] = [
   "Lead",
-  "Interested Lead",
-  "Qualified Lead",
-  "Booking Confirmed",
+  "Interested",
+  "Qualified",
+  "Booked",
   "Junk",
 ];
 
@@ -72,26 +160,29 @@ export const LEAD_QUALITY_TOOLTIP =
   "Classify each travel enquiry based on genuine customer interest and booking progress. Selecting a status automatically sends the mapped event to Meta when CRM feedback is enabled for this table.";
 
 /**
- * Stored display value → CRM event name. Exact, case-insensitive
- * match on the known values (storage validates exact option
- * equality; tolerance here is display-only). "Junk" is the current
- * selectable outcome; "Disqualified Lead" still maps for
- * historical statuses. Legacy or custom values (Hot/Warm/Cold/
- * Fake, …) map to null → no event is ever sent for them.
+ * Stored display value → canonical CRM event name. Exact,
+ * case-insensitive match on the five canonical values. Legacy
+ * display values ("Interested Lead", "Qualified Lead",
+ * "Booking Confirmed") map forward to their canonical successors
+ * so old saved rows can still submit without a database rewrite.
+ * "Disqualified Lead" maps to null — never equated with Junk
+ * without verified business semantics. Legacy or custom values
+ * (Hot/Warm/Cold/Fake, …) map to null → no event is ever sent.
  */
 export function leadQualityToEvent(value: string | null | undefined): CrmEventName | null {
   if (typeof value !== "string") return null;
   switch (value.trim().toLowerCase()) {
     case "lead":
       return "Lead";
+    case "interested":
     case "interested lead":
-      return "InterestedLead";
+      return "Interested";
+    case "qualified":
     case "qualified lead":
-      return "QualifiedLead";
+      return "Qualified";
+    case "booked":
     case "booking confirmed":
-      return "BookingConfirmed";
-    case "disqualified lead":
-      return "DisqualifiedLead";
+      return "Booked";
     case "junk":
       return "Junk";
     default:

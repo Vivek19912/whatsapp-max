@@ -39,24 +39,27 @@ describe("Lead Quality column wiring", () => {
     expect(defaults).toContain("isLeadQualityField");
   });
 
-  it("offers Lead as an explicit option (new specs and legacy columns)", () => {
+  it("offers Lead as an explicit option (canonical five)", () => {
     expect(defaults).toContain('"Lead",');
     expect(leadQuality).toContain('"Lead",');
-    // Legacy four-option columns gain Lead at render + validation
-    // time (no migration, no option rewrite).
-    expect(customCell).toContain("LEAD_QUALITY_DEFAULT_VALUE");
+    expect(leadQuality).toContain('"Interested",');
+    expect(leadQuality).toContain('"Qualified",');
+    expect(leadQuality).toContain('"Booked",');
+    // Canonical dropdown enforced in presentation (no DB rewrite).
+    expect(customCell).toContain("LEAD_QUALITY_OPTIONS");
     expect(valuesRoute).toContain("allowLeadDefault");
   });
 
-  it("offers Junk with the retired red badge, never Disqualified Lead", () => {
+  it("offers Junk with the retired red badge, never Disqualified Lead as selectable", () => {
     // Dropdown + mapper expose Junk; the chip reuses the retired red.
     expect(defaults).toContain('"Junk",');
     expect(leadQuality).toContain('case "junk":');
     expect(chips).toContain('junk: RED_STRONG');
     // History stays renderable: old values keep their red chip and
-    // their exact event mapping (never remapped, never resent).
+    // legacy compatibility mapping (never remapped, never resent).
     expect(chips).toContain('"disqualified lead": RED_STRONG');
     expect(leadQuality).toContain('"DisqualifiedLead"');
+    expect(leadQuality).not.toContain('case "disqualified lead":');
   });
 
   it("migration 182 swaps the stored option and admits the Junk event", () => {
@@ -70,9 +73,11 @@ describe("Lead Quality column wiring", () => {
     expect(migration182).toContain("DisqualifiedLead");
   });
 
-  it("the settings event labels cover Junk for history + preview display", () => {
+  it("the settings event labels use canonical names with legacy compat", () => {
     expect(settings).toContain('Junk: "Junk",');
     expect(settings).toContain('DisqualifiedLead: "Disqualified Lead",');
+    expect(settings).toContain('InterestedLead: "Interested",');
+    expect(settings).toContain('BookingConfirmed: "Booked",');
   });
   it("paints status chips without touching legacy Hot/Warm/Cold/Fake", () => {
     expect(chips).toContain('"lead quality"');
@@ -80,10 +85,14 @@ describe("Lead Quality column wiring", () => {
     expect(chips).toContain("hot:");
   });
 
-  it("maps the CRM events (current + historical) and never invents others", () => {
+  it("maps the five canonical CRM events and preserves legacy compat", () => {
     expect(leadQuality).toContain('"Lead"');
-    expect(leadQuality).toContain('"BookingConfirmed"');
-    expect(leadQuality).toContain('"DisqualifiedLead"');
+    expect(leadQuality).toContain('"Interested"');
+    expect(leadQuality).toContain('"Qualified"');
+    expect(leadQuality).toContain('"Booked"');
+    expect(leadQuality).toContain('"Junk"');
+    expect(leadQuality).toContain("LEGACY_CRM_EVENT_NAMES");
+    expect(leadQuality).toContain("toCanonicalEventName");
     expect(leadQuality).toContain("system_generated");
     expect(leadQuality).toContain("user_data");
   });

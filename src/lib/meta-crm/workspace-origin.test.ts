@@ -13,16 +13,27 @@ function makeDb(seed: Record<string, Row[]> = {}) {
   const tables: Record<string, Row[]> = {};
   for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
 
-  function matches(rows: Row[], filters: Array<[string, unknown]>): Row[] {
-    return rows.filter((r) => filters.every(([c, v]) => r[c] === v));
+  type Filter = [string, unknown] | ["__in", [string, unknown[]]];
+  function matches(rows: Row[], filters: Filter[]): Row[] {
+    return rows.filter((r) =>
+      filters.every((f) => {
+        if (f[0] === "__in") {
+          const [col, vals] = (f as ["__in", [string, unknown[]]])[1];
+          return (vals as unknown[]).includes(r[col]);
+        }
+        const [c, v] = f as [string, unknown];
+        return r[c] === v;
+      }),
+    );
   }
 
   type ChainApi = Record<string, (...args: never[]) => unknown>;
 
-  function chain(table: string, filters: Array<[string, unknown]> = []): ChainApi {
+  function chain(table: string, filters: Filter[] = []): ChainApi {
     const api: ChainApi = {
       select: (() => chain(table, filters)) as (...args: never[]) => unknown,
       eq: ((c: string, v: unknown) => chain(table, [...filters, [c, v]])) as (...args: never[]) => unknown,
+      in: ((c: string, vals: unknown) => chain(table, [...filters, ["__in", [c, vals]] as Filter])) as (...args: never[]) => unknown,
       order: (() => chain(table, filters)) as (...args: never[]) => unknown,
       limit: (() => chain(table, filters)) as (...args: never[]) => unknown,
       maybeSingle: (async () => {
@@ -202,7 +213,7 @@ describe("getWorkspaceOrigin — dataset-specific delivery", () => {
       accountId: "acct-1",
       flowId: "flow-1",
       runId: "run-1",
-      eventName: "QualifiedLead",
+      eventName: "Qualified",
     });
     expect(out.eligible).toBe(false);
     expect(out.reason).toBe("no_history");
@@ -290,9 +301,9 @@ describe("getWorkspaceOrigin — dataset-specific delivery", () => {
     const db = baseDb({
       meta_crm_events: [
         sentEvent({
-          from_quality: "Interested Lead",
-          to_quality: "Qualified Lead",
-          event_name: "QualifiedLead",
+          from_quality: "Interested",
+          to_quality: "Qualified",
+          event_name: "Qualified",
           event_time: "2026-03-04T05:06:07.000Z",
         }),
       ],
@@ -301,10 +312,30 @@ describe("getWorkspaceOrigin — dataset-specific delivery", () => {
       accountId: "acct-1",
       flowId: "flow-1",
       runId: "run-1",
-      eventName: "QualifiedLead",
+      eventName: "Qualified",
     });
     expect(out.info?.eventTime).toBe("2026-03-04T05:06:07.000Z");
-    expect(out.info?.fromQuality).toBe("Interested Lead");
-    expect(out.info?.toQuality).toBe("Qualified Lead");
+    expect(out.info?.fromQuality).toBe("Interested");
+    expect(out.info?.toQuality).toBe("Qualified");
+  });
+
+  it("legacy InterestedLead history seeds canonical Interested for Y", async () => {
+    const db = baseDb({
+      meta_crm_events: [
+        sentEvent({
+          event_name: "InterestedLead",
+          from_quality: "Lead",
+          to_quality: "Interested Lead",
+        }),
+      ],
+    });
+    const out = await getWorkspaceOrigin(db, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      eventName: "Interested",
+    });
+    expect(out.eligible).toBe(true);
+    expect(out.info?.originalEventId).toBe("evt-1");
   });
 });

@@ -40,6 +40,10 @@ function applyFilters(rows: Row[], filters: Array<[string, unknown]>): Row[] {
         const [col, val] = v as [string, string];
         return String(r[col] ?? "").toLowerCase() === String(val).toLowerCase();
       }
+      if (c === "__in") {
+        const [col, vals] = v as [string, unknown[]];
+        return (vals as unknown[]).includes(r[col]);
+      }
       return r[c] === v;
     }),
   );
@@ -49,6 +53,7 @@ function chain(table: string, filters: Array<[string, unknown]> = [], sort: { co
   const api: Record<string, (...a: never[]) => unknown> = {
     select: () => chain(table, filters, sort),
     eq: (c: string, v: unknown) => chain(table, [...filters, [c, v]], sort),
+    in: (c: string, vals: unknown) => chain(table, [...filters, ["__in", [c, vals]]], sort),
     ilike: (c: string, v: unknown) => chain(table, [...filters, ["__ilike", [c, v]]], sort),
     order: (c: string, opts?: { ascending?: boolean }) =>
       chain(table, filters, { col: c, asc: opts?.ascending ?? true }),
@@ -259,7 +264,7 @@ function seed(o: {
   allowedFlowIds?: string[] | null;
 } = {}) {
   const {
-    stored = "Qualified Lead",
+    stored = "Qualified",
     // Relative instants: the stored status changed 2h ago; the Meta
     // lead was created 4h ago. Fixed dates would rot into the
     // future-gate as wall-clock time moves on.
@@ -289,8 +294,8 @@ function seed(o: {
         flow_id: FLOW,
         name: "Lead Quality",
         options: legacy
-          ? ["Interested Lead", "Qualified Lead", "Booking Confirmed", "Disqualified Lead"]
-          : ["Lead", "Interested Lead", "Qualified Lead", "Booking Confirmed", "Disqualified Lead"],
+          ? ["Interested", "Qualified", "Booked", "Disqualified Lead"]
+          : ["Lead", "Interested", "Qualified", "Booked", "Disqualified Lead"],
       },
     ],
     workspace_values:
@@ -368,9 +373,9 @@ describe("GET preview", () => {
       lastEvent: null;
     };
     expect(p.sendable).toBe(true);
-    expect(p.status).toBe("Qualified Lead");
-    expect(p.stored).toBe("Qualified Lead");
-    expect(p.eventName).toBe("QualifiedLead");
+    expect(p.status).toBe("Qualified");
+    expect(p.stored).toBe("Qualified");
+    expect(p.eventName).toBe("Qualified");
     expect(p.datasetId).toBe("DS1");
     expect(p.metaLeadId).toBe("1176464514919762");
     // Occurrence = the stored status-change moment, not the send moment.
@@ -379,7 +384,7 @@ describe("GET preview", () => {
     expect(typeof p.previewId).toBe("string");
     // Same builder fields as the send path: official shape, real ids.
     expect(p.payload).toMatchObject({
-      event_name: "QualifiedLead",
+      event_name: "Qualified",
       action_source: "system_generated",
       user_data: { lead_id: "1176464514919762" },
       custom_data: { lead_event_source: "Leadfix", event_source: "crm" },
@@ -500,7 +505,7 @@ describe("GET preview", () => {
         id: "evt-9",
         account_id: "acct-1",
         flow_run_id: RUN,
-        event_name: "QualifiedLead",
+        event_name: "Qualified",
         status: "failed",
         last_error: "Meta rejected the CRM event (400).",
         sent_at: null,
@@ -544,9 +549,9 @@ describe("POST manual-send", () => {
     expect(h.tables.meta_crm_events[0]).toMatchObject({
       account_id: "acct-1",
       flow_run_id: RUN,
-      event_name: "QualifiedLead",
+      event_name: "Qualified",
       from_quality: "",
-      to_quality: "Qualified Lead",
+      to_quality: "Qualified",
       dataset_id: "DS1",
       meta_lead_id: "1176464514919762",
     });
@@ -561,13 +566,13 @@ describe("POST manual-send", () => {
     };
     // The status changed after the preview was taken.
     h.tables.workspace_values = [
-      { account_id: "acct-1", field_id: "f-q", flow_run_id: RUN, value_text: "Booking Confirmed" },
+      { account_id: "acct-1", field_id: "f-q", flow_run_id: RUN, value_text: "Booked" },
     ];
     const res = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: preview.preview.previewId }));
     expect(res.status).toBe(409);
     const json = (await res.json()) as { reason: string; preview: { eventName: string; previewId: string } };
     expect(json.reason).toBe("stale_preview");
-    expect(json.preview.eventName).toBe("BookingConfirmed");
+    expect(json.preview.eventName).toBe("Booked");
     expect(h.tables.meta_crm_events).toHaveLength(0);
   });
 
@@ -582,7 +587,7 @@ describe("POST manual-send", () => {
         account_id: "acct-1",
         field_id: "f-q",
         flow_run_id: RUN,
-        value_text: "Qualified Lead",
+        value_text: "Qualified",
         updated_at: new Date().toISOString(),
       },
     ];
@@ -620,7 +625,7 @@ describe("POST manual-send", () => {
     const again = (await (await previewGet(new Request(previewUrl))).json()) as {
       preview: { lastEvent: { eventName: string; status: string } | null };
     };
-    expect(again.preview.lastEvent?.eventName).toBe("QualifiedLead");
+    expect(again.preview.lastEvent?.eventName).toBe("Qualified");
     expect(again.preview.lastEvent?.status).toBe("pending");
   });
 
@@ -693,6 +698,6 @@ describe("table allowlist enforcement (preview + manual send)", () => {
     const res = await sendPost(post({ flow_id: FLOW, run_id: RUN, preview_id: preview.preview.previewId }));
     expect(res.status).toBe(200);
     expect(h.tables.meta_crm_events).toHaveLength(1);
-    expect(h.tables.meta_crm_events[0].event_name).toBe("QualifiedLead");
+    expect(h.tables.meta_crm_events[0].event_name).toBe("Qualified");
   });
 });

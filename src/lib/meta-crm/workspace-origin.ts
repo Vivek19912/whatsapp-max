@@ -27,7 +27,11 @@ import {
   getCrmFeedbackConfig,
   isFlowAllowedForCrm,
 } from "./feedback";
-import { isCrmEventName, type CrmEventName } from "./lead-quality";
+import {
+  canonicalEquivalents,
+  isCrmEventName,
+  type CrmEventName,
+} from "./lead-quality";
 
 export interface WorkspaceOriginInfo {
   originalEventId: string;
@@ -204,15 +208,18 @@ export async function getWorkspaceOrigin(
   }
 
   // Current delivery for Y: ledger rows for Y + replays to Y.
-  // Sent or pending for Y blocks a new submission.
+  // Sent or pending for Y blocks a new submission. Canonical and
+  // legacy variants are equivalent (an X-sent legacy row counts
+  // toward Y status without rewriting history).
+  const equivalents = canonicalEquivalents(args.eventName);
   let currentStatus: WorkspaceOriginInfo["currentStatus"] = null;
   try {
     const { data: ledgerY } = await db
       .from("meta_crm_events")
-      .select("status, created_at")
+      .select("status, created_at, event_name")
       .eq("account_id", args.accountId)
       .eq("meta_lead_id", leadId)
-      .eq("event_name", args.eventName)
+      .in("event_name", equivalents)
       .eq("dataset_id", datasetY)
       .order("created_at", { ascending: false })
       .limit(25);
@@ -235,10 +242,10 @@ export async function getWorkspaceOrigin(
   try {
     const { data: replayY } = await db
       .from("meta_crm_replays")
-      .select("status, created_at")
+      .select("status, created_at, event_name")
       .eq("account_id", args.accountId)
       .eq("meta_lead_id", leadId)
-      .eq("event_name", args.eventName)
+      .in("event_name", equivalents)
       .eq("destination_dataset_id", datasetY)
       .order("created_at", { ascending: false })
       .limit(25);
@@ -283,14 +290,16 @@ export async function getWorkspaceOrigin(
   }
 
   // Historical sent occurrence (any dataset), newest first.
+  // Includes legacy variants so an X-sent legacy row can seed a
+  // canonical Y submission without rewriting history.
   const { data: hist, error: histErr } = await db
     .from("meta_crm_events")
     .select(
-      "id, from_quality, to_quality, event_time, dataset_id, status, sent_at",
+      "id, from_quality, to_quality, event_time, event_name, dataset_id, status, sent_at",
     )
     .eq("account_id", args.accountId)
     .eq("meta_lead_id", leadId)
-    .eq("event_name", args.eventName)
+    .in("event_name", equivalents)
     .eq("status", "sent")
     .order("created_at", { ascending: false })
     .limit(10);

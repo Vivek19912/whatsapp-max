@@ -86,11 +86,11 @@ beforeEach(() => {
   h.config = { account_id: "acct-1", enabled: true, dataset_id: "DS1" };
   h.events = [
     { id: "e1", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "M1", dataset_id: "DS1", event_name: "Lead", status: "sent", sent_at: "2026-11-22T10:00:00.000Z", created_at: "2026-11-22T10:00:00.000Z" },
-    { id: "e2", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "M1", dataset_id: "DS1", event_name: "InterestedLead", status: "pending", sent_at: null, created_at: "2026-11-22T11:00:00.000Z" },
-    { id: "e3-old", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "M1", dataset_id: "DS1", event_name: "InterestedLead", status: "failed", sent_at: null, created_at: "2026-11-21T10:00:00.000Z" },
-    { id: "e4-foreign", account_id: "acct-2", flow_run_id: "run-1", meta_lead_id: "M1", dataset_id: "DS1", event_name: "QualifiedLead", status: "sent", sent_at: "2026-11-22T10:00:00.000Z", created_at: "2026-11-22T10:00:00.000Z" },
-    { id: "e5-table-b", account_id: "acct-1", flow_run_id: "run-2", meta_lead_id: "M1", dataset_id: "DS1", event_name: "InterestedLead", status: "sent", sent_at: "2026-11-22T12:00:00.000Z", created_at: "2026-11-22T12:00:00.000Z" },
-    { id: "e6-other-dataset", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "M1", dataset_id: "DS2", event_name: "QualifiedLead", status: "sent", sent_at: "2026-11-22T10:00:00.000Z", created_at: "2026-11-22T10:00:00.000Z" },
+    { id: "e2", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "M1", dataset_id: "DS1", event_name: "Interested", status: "pending", sent_at: null, created_at: "2026-11-22T11:00:00.000Z" },
+    { id: "e3-old", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "M1", dataset_id: "DS1", event_name: "Interested", status: "failed", sent_at: null, created_at: "2026-11-21T10:00:00.000Z" },
+    { id: "e4-foreign", account_id: "acct-2", flow_run_id: "run-1", meta_lead_id: "M1", dataset_id: "DS1", event_name: "Qualified", status: "sent", sent_at: "2026-11-22T10:00:00.000Z", created_at: "2026-11-22T10:00:00.000Z" },
+    { id: "e5-table-b", account_id: "acct-1", flow_run_id: "run-2", meta_lead_id: "M1", dataset_id: "DS1", event_name: "Interested", status: "sent", sent_at: "2026-11-22T12:00:00.000Z", created_at: "2026-11-22T12:00:00.000Z" },
+    { id: "e6-other-dataset", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "M1", dataset_id: "DS2", event_name: "Qualified", status: "sent", sent_at: "2026-11-22T10:00:00.000Z", created_at: "2026-11-22T10:00:00.000Z" },
     { id: "e7-other-lead", account_id: "acct-1", flow_run_id: "run-9", meta_lead_id: "M9", dataset_id: "DS1", event_name: "Junk", status: "sent", sent_at: "2026-11-22T10:00:00.000Z", created_at: "2026-11-22T10:00:00.000Z" },
   ];
 });
@@ -104,7 +104,7 @@ describe("GET /api/integrations/meta-crm/lead-events", () => {
     const json = (await res.json()) as { ok: boolean; events: Array<{ eventName: string; status: string }> };
     expect(json.ok).toBe(true);
     expect(json.events).toEqual([
-      { eventName: "InterestedLead", status: "sent", sentAt: "2026-11-22T12:00:00.000Z", updatedAt: expect.any(String) },
+      { eventName: "Interested", status: "sent", sentAt: "2026-11-22T12:00:00.000Z", updatedAt: expect.any(String) },
       { eventName: "Lead", status: "sent", sentAt: "2026-11-22T10:00:00.000Z", updatedAt: expect.any(String) },
     ]);
   });
@@ -127,7 +127,7 @@ describe("GET /api/integrations/meta-crm/lead-events", () => {
     h.config = { account_id: "acct-1", enabled: true, dataset_id: "DS2" };
     const res = await GET(url("flow_id=flow-1&run_id=run-1"));
     const json = (await res.json()) as { events: Array<{ eventName: string }> };
-    expect(json.events.map((e) => e.eventName)).toEqual(["QualifiedLead"]);
+    expect(json.events.map((e) => e.eventName)).toEqual(["Qualified"]);
   });
 
   it("falls back to run rows when no submission or config exists", async () => {
@@ -135,7 +135,17 @@ describe("GET /api/integrations/meta-crm/lead-events", () => {
     h.config = null;
     const res = await GET(url("flow_id=flow-1&run_id=run-1"));
     const json = (await res.json()) as { events: Array<{ eventName: string; status: string }> };
-    expect(json.events.map((e) => e.eventName).sort()).toEqual(["InterestedLead", "Lead", "QualifiedLead"]);
+    expect(json.events.map((e) => e.eventName).sort()).toEqual(["Interested", "Lead", "Qualified"]);
+  });
+
+  it("normalizes legacy identifiers to canonical names", async () => {
+    h.events = [
+      { id: "e-legacy", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "M1", dataset_id: "DS1", event_name: "InterestedLead", status: "sent", sent_at: "2026-11-22T10:00:00.000Z", created_at: "2026-11-22T10:00:00.000Z", updated_at: "2026-11-22T10:00:00.000Z" },
+    ];
+    h.replays = [];
+    const res = await GET(url("flow_id=flow-1&run_id=run-1"));
+    const json = (await res.json()) as { events: Array<{ eventName: string }> };
+    expect(json.events.map((e) => e.eventName)).toEqual(["Interested"]);
   });
 
   it("shows a replay sent to the current dataset as Sent for that event", async () => {
@@ -147,7 +157,7 @@ describe("GET /api/integrations/meta-crm/lead-events", () => {
         meta_lead_id: "M1",
         destination_dataset_id: "DS1",
         flow_run_id: "run-1",
-        event_name: "QualifiedLead",
+        event_name: "Qualified",
         status: "sent",
         sent_at: "2026-12-01T10:00:00.000Z",
         updated_at: "2026-12-01T10:00:00.000Z",
@@ -156,16 +166,16 @@ describe("GET /api/integrations/meta-crm/lead-events", () => {
     ];
     const res = await GET(url("flow_id=flow-1&run_id=run-1"));
     const json = (await res.json()) as { events: Array<{ eventName: string; status: string }> };
-    const qualified = json.events.find((e) => e.eventName === "QualifiedLead");
+    const qualified = json.events.find((e) => e.eventName === "Qualified");
     expect(qualified?.status).toBe("sent");
   });
 
   it("shows Not sent for the current dataset when only the old dataset has the event", async () => {
-    // e6 is QualifiedLead sent to DS2; with no replay it must not
+    // e6 is Qualified sent to DS2; with no replay it must not
     // leak into the DS1 badge set.
     h.replays = [];
     const res = await GET(url("flow_id=flow-1&run_id=run-1"));
     const json = (await res.json()) as { events: Array<{ eventName: string; status: string }> };
-    expect(json.events.find((e) => e.eventName === "QualifiedLead")).toBeUndefined();
+    expect(json.events.find((e) => e.eventName === "Qualified")).toBeUndefined();
   });
 });

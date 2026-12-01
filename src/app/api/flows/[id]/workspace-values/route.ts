@@ -13,6 +13,7 @@ import {
   validateAssigneeValue,
 } from "@/lib/flows/workspace-assignee";
 import { isLeadQualityField } from "@/lib/flows/workspace-defaults";
+import { LEAD_QUALITY_OPTIONS } from "@/lib/meta-crm/lead-quality";
 import { recordWorkspaceStatusChanged } from "@/lib/meta-capi/triggers";
 
 /**
@@ -168,18 +169,26 @@ export async function PUT(
         );
         stored = validateAssigneeValue(value, memberIds);
       } else {
-        // Lead Quality columns provisioned before "Lead" became an
-        // explicit option still carry the four-outcome option set.
-        // Accept the canonical "Lead" display default for them (no
-        // migration, no option rewrite): chips already cover it and
-        // the CRM mapper accepts it. Every other value still
-        // validates exactly against the stored options.
+        // Lead Quality always accepts the five canonical options
+        // (presentation normalization, no DB rewrite): existing
+        // columns may still carry legacy option sets ("Interested
+        // Lead", …), but new selections always store the canonical
+        // form. Every other value still validates exactly against
+        // the stored options.
         const rawValue = typeof value === "string" ? value.trim() : value;
-        const allowLeadDefault =
-          isLeadQualityField(field) && rawValue === "Lead";
-        stored = allowLeadDefault
-          ? "Lead"
-          : validateWorkspaceValue(field.field_type, field.options, value);
+        if (
+          isLeadQualityField(field) &&
+          typeof rawValue === "string" &&
+          (LEAD_QUALITY_OPTIONS as readonly string[]).includes(rawValue)
+        ) {
+          stored = rawValue;
+        } else {
+          const allowLeadDefault =
+            isLeadQualityField(field) && rawValue === "Lead";
+          stored = allowLeadDefault
+            ? "Lead"
+            : validateWorkspaceValue(field.field_type, field.options, value);
+        }
       }
     } catch (err) {
       return NextResponse.json(

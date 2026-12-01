@@ -10,6 +10,7 @@ import { NextResponse } from "next/server";
 
 import { getCurrentAccount, toErrorResponse } from "@/lib/auth/account";
 import { getCrmFeedbackConfig } from "@/lib/meta-crm/feedback";
+import { toCanonicalEventName } from "@/lib/meta-crm/lead-quality";
 
 export async function GET(request: Request) {
   try {
@@ -110,7 +111,17 @@ export async function GET(request: Request) {
 
     const rankStatus = (s: unknown): number =>
       s === "sent" ? 0 : s === "pending" ? 1 : s === "failed" ? 2 : 3;
-    const combined = [...ledgerRows, ...replayRows].sort((a, b) => {
+    // Normalize legacy identifiers to canonical names for badge
+    // lookup (presentation only — database rows stay untouched).
+    // A legacy X-sent row counts toward the canonical Y badge.
+    const normalized = [...ledgerRows, ...replayRows]
+      .map((r) => {
+        const raw = r.event_name as string;
+        const canonical = toCanonicalEventName(raw) ?? raw;
+        return { ...r, event_name: canonical };
+      })
+      .filter((r) => typeof r.event_name === "string" && r.event_name !== "");
+    const combined = normalized.sort((a, b) => {
       const byStatus = rankStatus(a.status) - rankStatus(b.status);
       if (byStatus !== 0) return byStatus;
       return String(b.created_at ?? "") < String(a.created_at ?? "") ? -1 : 1;

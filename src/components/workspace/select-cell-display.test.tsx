@@ -251,7 +251,7 @@ function leadQualityField(): WorkspaceField {
     name: "Lead Quality",
     field_type: "single_select",
     position: 3,
-    options: ["Lead", "Interested Lead", "Qualified Lead", "Booking Confirmed", "Junk"],
+    options: ["Lead", "Interested", "Qualified", "Booked", "Junk"],
     default_value: "Lead",
     currency_code: null,
     created_at: "2026-01-01T00:00:00Z",

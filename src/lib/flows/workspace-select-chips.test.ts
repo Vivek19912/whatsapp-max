@@ -179,8 +179,21 @@ describe("5. Lead Quality uses the defined colors", () => {
     });
   });
 
-  it("maps CRM states: green positives, red junk, neutral Lead", () => {
-    // Green family for positive outcomes.
+  it("maps canonical CRM states plus legacy history: green positives, red junk, neutral Lead", () => {
+    // Canonical five (new selections).
+    expect(getSelectChip("Lead Quality", "Interested")).toEqual({
+      background: "#dcfce7",
+      color: "#166534",
+    });
+    expect(getSelectChip("Lead Quality", "Qualified")).toEqual({
+      background: "#15803d",
+      color: "#ffffff",
+    });
+    expect(getSelectChip("Lead Quality", "Booked")).toEqual({
+      background: "#052e16",
+      color: "#ffffff",
+    });
+    // Legacy display values keep identical chips for history.
     expect(getSelectChip("Lead Quality", "Interested Lead")).toEqual({
       background: "#dcfce7",
       color: "#166534",

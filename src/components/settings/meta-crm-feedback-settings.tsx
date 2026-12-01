@@ -137,11 +137,15 @@ function formatDateTime(iso: string | null): string {
 
 const EVENT_LABEL: Record<string, string> = {
   Lead: "Lead",
-  InterestedLead: "Interested Lead",
-  QualifiedLead: "Qualified Lead",
-  BookingConfirmed: "Booking Confirmed",
-  DisqualifiedLead: "Disqualified Lead",
+  Interested: "Interested",
+  Qualified: "Qualified",
+  Booked: "Booked",
   Junk: "Junk",
+  // Legacy identifiers (historical records only, never created anew).
+  InterestedLead: "Interested",
+  QualifiedLead: "Qualified",
+  BookingConfirmed: "Booked",
+  DisqualifiedLead: "Disqualified Lead",
 };
 
 export function MetaCrmFeedbackSettings() {

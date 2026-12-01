@@ -172,14 +172,14 @@ describe("default business column spec", () => {
     expect(byName.get("Lead Quality")?.field_type).toBe("single_select");
   });
 
-  it("defines Lead Quality as the five current CRM outcomes with a Lead display default", () => {
+  it("defines Lead Quality as the five canonical CRM outcomes with a Lead display default", () => {
     const byName = new Map(WORKSPACE_DEFAULT_FIELDS.map((f) => [f.name, f]));
     const spec = byName.get("Lead Quality");
     expect(spec?.options).toEqual([
       "Lead",
-      "Interested Lead",
-      "Qualified Lead",
-      "Booking Confirmed",
+      "Interested",
+      "Qualified",
+      "Booked",
       "Junk",
     ]);
     // Every send is manual, so the initial state doubles as the

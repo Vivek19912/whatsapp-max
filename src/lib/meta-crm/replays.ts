@@ -40,6 +40,7 @@ import {
   buildCrmEventPayload,
   isCrmEventName,
   sendCrmEvent,
+  toCanonicalEventName,
   type CrmEventName,
 } from "./lead-quality";
 import { resolveLeadMatchHashes } from "./matching";
@@ -171,7 +172,11 @@ export async function getReplayEligibility(
       info: null,
     };
   }
-  if (!isCrmEventName(row.event_name)) {
+  if (!isCrmEventName(row.event_name) && toCanonicalEventName(row.event_name as string) === null) {
+    return { eligible: false, reason: "unmapped", message: "This historical event has no mappable event name.", info: null };
+  }
+  const canonicalEvent = toCanonicalEventName(row.event_name as string);
+  if (!canonicalEvent) {
     return { eligible: false, reason: "unmapped", message: "This historical event has no mappable event name.", info: null };
   }
   if (!row.meta_lead_id.trim()) {
@@ -217,7 +222,7 @@ export async function getReplayEligibility(
       info: {
         replayId: prior.id,
         originalEventId: row.id,
-        eventName: row.event_name as CrmEventName,
+        eventName: canonicalEvent,
         fromQuality: typeof row.from_quality === "string" ? row.from_quality : "",
         toQuality: typeof row.to_quality === "string" ? row.to_quality : "",
         eventTime: typeof row.event_time === "string" ? row.event_time : "",
@@ -239,7 +244,7 @@ export async function getReplayEligibility(
     info: {
       replayId: prior && typeof prior.id === "string" ? prior.id : null,
       originalEventId: row.id,
-      eventName: row.event_name as CrmEventName,
+      eventName: canonicalEvent,
       fromQuality: typeof row.from_quality === "string" ? row.from_quality : "",
       toQuality: typeof row.to_quality === "string" ? row.to_quality : "",
       eventTime: typeof row.event_time === "string" ? row.event_time : "",
@@ -494,8 +499,21 @@ export async function drainReplayQueue(
 
       let response: unknown = null;
       try {
+        const canonical = toCanonicalEventName(row.event_name);
+        if (!canonical) {
+          await db
+            .from("meta_crm_replays")
+            .update({
+              status: "skipped",
+              last_error: "Historical event has no canonical equivalent and cannot be submitted.",
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", row.id);
+          out.skipped += 1;
+          continue;
+        }
         const payload = buildCrmEventPayload({
-          eventName: row.event_name as CrmEventName,
+          eventName: canonical,
           eventTimeIso: row.event_time,
           metaLeadId: row.meta_lead_id,
           match,

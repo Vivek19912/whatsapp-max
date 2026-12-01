@@ -158,9 +158,9 @@ function sentRow(over: Partial<Row> = {}): Row {
     flow_run_id: "run-1",
     submission_id: "sub-1",
     meta_lead_id: "123456789012345",
-    event_name: "QualifiedLead",
-    from_quality: "Interested Lead",
-    to_quality: "Qualified Lead",
+    event_name: "Qualified",
+    from_quality: "Qualified",
+    to_quality: "Qualified",
     event_time: "2026-11-22T10:00:00.000Z",
     dataset_id: X,
     status: "sent",
@@ -190,15 +190,25 @@ describe("replay eligibility (Y-specific delivery state)", () => {
     expect(out.eligible).toBe(true);
     expect(out.info).toMatchObject({
       originalEventId: "evt-x1",
-      eventName: "QualifiedLead",
-      fromQuality: "Interested Lead",
-      toQuality: "Qualified Lead",
+      eventName: "Qualified",
+      fromQuality: "Qualified",
+      toQuality: "Qualified",
       eventTime: "2026-11-22T10:00:00.000Z",
       originalDatasetId: X,
       destinationDatasetId: Y,
       originalStatus: "sent",
     });
     expect(out.info?.status).toBeNull();
+  });
+
+  it("legacy QualifiedLead history maps to canonical Qualified for Y", async () => {
+    const db = makeDb({
+      meta_crm_events: [sentRow({ event_name: "QualifiedLead", from_quality: "Qualified Lead", to_quality: "Qualified Lead" })],
+      meta_crm_config: [configRow()],
+    });
+    const out = await getReplayEligibility(db, { accountId: "acct-1", originalEventId: "evt-x1" });
+    expect(out.eligible).toBe(true);
+    expect(out.info?.eventName).toBe("Qualified");
   });
 
   it("blocks when the event was never sent, when the dataset matches, and when the config is off", async () => {
@@ -261,9 +271,9 @@ describe("enqueueReplay", () => {
       original_event_id: "evt-x1",
       account_id: "acct-1",
       meta_lead_id: "123456789012345",
-      event_name: "QualifiedLead",
-      from_quality: "Interested Lead",
-      to_quality: "Qualified Lead",
+      event_name: "Qualified",
+      from_quality: "Qualified",
+      to_quality: "Qualified",
       event_time: "2026-11-22T10:00:00.000Z",
       original_dataset_id: X,
       destination_dataset_id: Y,
@@ -313,9 +323,9 @@ describe("drainReplayQueue", () => {
       flow_run_id: "run-1",
       submission_id: "sub-1",
       meta_lead_id: "123456789012345",
-      event_name: "QualifiedLead",
-      from_quality: "Interested Lead",
-      to_quality: "Qualified Lead",
+      event_name: "Qualified",
+      from_quality: "Qualified",
+      to_quality: "Qualified",
       event_time: "2026-11-22T10:00:00.000Z",
       original_dataset_id: X,
       destination_dataset_id: Y,
@@ -353,7 +363,7 @@ describe("drainReplayQueue", () => {
     expect(body).toEqual({
       data: [
         expect.objectContaining({
-          event_name: "QualifiedLead",
+          event_name: "Qualified",
           event_time: Math.floor(Date.parse("2026-11-22T10:00:00.000Z") / 1000),
           action_source: "system_generated",
           user_data: expect.objectContaining({ lead_id: expect.anything() }),

@@ -141,16 +141,14 @@ export const STAGE_OPTIONS: readonly string[] = [
 ];
 
 /** Exact dropdown options for "Lead Quality" (CRM feedback), in order.
- *  All five current states are user-selectable, including the
- *  initial "Lead" — every send is manual (explicit Send to Meta),
- *  so saving "Lead" can never duplicate an automatic event.
- *  ("Disqualified Lead" retired in favor of "Junk"; existing
- *  columns are rewritten by migration 182.) */
+ *  Exactly five canonical states, all user-selectable, including
+ *  the initial "Lead" — every send is manual (explicit Send), so
+ *  saving "Lead" can never duplicate an automatic event. */
 export const LEAD_QUALITY_OPTIONS: readonly string[] = [
   "Lead",
-  "Interested Lead",
-  "Qualified Lead",
-  "Booking Confirmed",
+  "Interested",
+  "Qualified",
+  "Booked",
   "Junk",
 ];
 

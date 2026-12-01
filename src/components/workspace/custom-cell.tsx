@@ -50,7 +50,7 @@ import {
   type SelectChip,
 } from "@/lib/flows/workspace-select-chips";
 import { defaultBusinessValue, isLeadQualityField } from "@/lib/flows/workspace-defaults";
-import { LEAD_QUALITY_DEFAULT_VALUE, leadQualityToEvent } from "@/lib/meta-crm/lead-quality";
+import { LEAD_QUALITY_DEFAULT_VALUE, LEAD_QUALITY_OPTIONS, leadQualityToEvent } from "@/lib/meta-crm/lead-quality";
 import { TextCellPopover } from "./text-cell-popover";
 
 /**
@@ -361,18 +361,15 @@ function LeadQualitySelect({
     void fetchStates();
   }, [readOnly, fetchStates]);
 
-  // Legacy columns provisioned before "Lead" became an explicit
-  // option still carry the four-outcome option set — offer the
-  // canonical default there too (no migration, no option
-  // rewrite), first like the current spec order. Newly
-  // provisioned columns already include it; never duplicated.
-  // Shared by the editable dropdown and the locked view-only
-  // dropdown below so both surfaces list identical options.
-  const fieldOptions =
-    isLeadQualityField(field) &&
-    !(field.options ?? []).some((o) => o === LEAD_QUALITY_DEFAULT_VALUE)
-      ? [LEAD_QUALITY_DEFAULT_VALUE, ...(field.options ?? [])]
-      : (field.options ?? []);
+  // Lead Quality dropdown contains exactly the five canonical
+  // options (Lead, Interested, Qualified, Booked, Junk) in order,
+  // regardless of stored column options — presentation-layer
+  // normalization, no database rewrite. Historical stored values
+  // (e.g. "Interested Lead") still render via chips but are not
+  // offered as selectable options.
+  const fieldOptions = isLeadQualityField(field)
+    ? [...LEAD_QUALITY_OPTIONS]
+    : (field.options ?? []);
   const showOptionSearch = fieldOptions.length > OPTION_SEARCH_THRESHOLD;
   const visibleOptions = showOptionSearch
     ? filterCellOptions(
@@ -740,8 +737,12 @@ function LeadQualitySelect({
                 </dd>
               </div>
               <div>
-                <dt className="text-muted-foreground">Selected event</dt>
+                <dt className="text-muted-foreground">Lead Quality</dt>
                 <dd className="font-medium text-foreground">{confirm.value}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Meta event name</dt>
+                <dd className="font-mono break-all text-foreground">{confirm.eventName}</dd>
               </div>
               <div>
                 <dt className="text-muted-foreground">Original event time</dt>
@@ -1169,16 +1170,11 @@ export function CustomCell({
     // two can never disagree). Unknown/legacy values render as
     // plain text; empty cells render blank.
     const selectedChip = shown ? getSelectChip(field.name, shown) : null;
-    // Lead Quality columns provisioned before "Lead" became an
-    // explicit option still carry the four-outcome option set —
-    // offer the canonical default there too (no migration, no
-    // option rewrite), first like the current spec order. Newly
-    // provisioned columns already include it; never duplicated.
-    const fieldOptions =
-      isLeadQualityField(field) &&
-      !(field.options ?? []).some((o) => o === LEAD_QUALITY_DEFAULT_VALUE)
-        ? [LEAD_QUALITY_DEFAULT_VALUE, ...(field.options ?? [])]
-        : (field.options ?? []);
+    // Lead Quality single-selects always offer the five canonical
+    // options (presentation normalization, no DB rewrite).
+    const fieldOptions = isLeadQualityField(field)
+      ? [...LEAD_QUALITY_OPTIONS]
+      : (field.options ?? []);
     const showOptionSearch = fieldOptions.length > OPTION_SEARCH_THRESHOLD;
     const visibleOptions = showOptionSearch
       ? filterCellOptions(

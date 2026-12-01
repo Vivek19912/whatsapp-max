@@ -541,17 +541,34 @@ describe("migration 185 event-identity claims (atomic, history-preserving)", () 
     expect(text).toContain("canonical_event_id");
   });
 
-  it("accepts every event name the ledger accepts (incl. historical Junk)", async () => {
+  it("accepts every canonical event name plus legacy history (incl. Junk)", async () => {
     // Derived from the authoritative definition — any future
-    // CRM_EVENT_NAMES addition without a matching claims CHECK
+    // CRM_EVENT_NAMES addition without a matching CHECK in 189
     // fails here instead of in production with a 23514.
-    const { CRM_EVENT_NAMES } = await import("@/lib/meta-crm/lead-quality");
-    const text = await sql();
-    expect(CRM_EVENT_NAMES).toContain("Junk");
-    expect(CRM_EVENT_NAMES).toContain("DisqualifiedLead");
+    // Legacy identifiers remain in 185/188 for historical reads.
+    const { CRM_EVENT_NAMES, LEGACY_CRM_EVENT_NAMES } = await import("@/lib/meta-crm/lead-quality");
+    const { readFileSync } = await import("node:fs");
+    const text189 = readFileSync(
+      `${process.cwd()}/supabase/migrations/189_meta_crm_canonical_event_names.sql`,
+      "utf8",
+    );
+    expect([...CRM_EVENT_NAMES]).toEqual(["Lead", "Interested", "Qualified", "Booked", "Junk"]);
+    expect([...LEGACY_CRM_EVENT_NAMES]).toEqual([
+      "InterestedLead",
+      "QualifiedLead",
+      "BookingConfirmed",
+      "DisqualifiedLead",
+    ]);
     for (const name of CRM_EVENT_NAMES) {
-      expect(text).toContain(`'${name}'`);
+      expect(text189).toContain(`'${name}'`);
     }
+    for (const name of LEGACY_CRM_EVENT_NAMES) {
+      expect(text189).toContain(`'${name}'`);
+    }
+    const text = await sql();
+    // 185 predates the canonical rename but must still accept
+    // legacy history (superset check, not exact).
+    expect(text).toContain("'Junk'");
   });
 
   it("seeds claims from all history without touching the ledger", async () => {
@@ -593,9 +610,9 @@ describe("GET /api/integrations/meta-crm/events", () => {
         flow_id: "flow-1",
         flow_run_id: "run-1",
         meta_lead_id: "LEAD1",
-        event_name: "QualifiedLead",
+        event_name: "Qualified",
         from_quality: "",
-        to_quality: "Qualified Lead",
+        to_quality: "Qualified",
         event_time: "2026-11-22T10:00:00.000Z",
         event_uuid: "u1",
         dataset_id: "1830596054845292",

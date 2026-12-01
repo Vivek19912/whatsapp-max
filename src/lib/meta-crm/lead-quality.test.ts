@@ -16,11 +16,16 @@ import {
   buildCrmEventPayload,
   buildCrmEventsUrl,
   buildCrmRequestBody,
+  canonicalEquivalents,
+  isCrmEventName,
+  isKnownCrmEventName,
   isSafeJsonInteger,
   leadQualityToEvent,
+  legacyEventToDisplay,
   parseCrmRequestBody,
   sendCrmEvent,
   serializeCrmRequestBody,
+  toCanonicalEventName,
   validateMetaLeadId,
 } from "./lead-quality";
 import { MetaCrmError } from "./datasets";
@@ -33,59 +38,83 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("leadQualityToEvent", () => {
-  it("maps the CRM display values to events (Junk current, Disqualified kept for history)", () => {
+  it("maps the five canonical display values to exact Meta event names", () => {
     expect(leadQualityToEvent("Lead")).toBe("Lead");
-    expect(leadQualityToEvent("Interested Lead")).toBe("InterestedLead");
-    expect(leadQualityToEvent("Qualified Lead")).toBe("QualifiedLead");
-    expect(leadQualityToEvent("Booking Confirmed")).toBe("BookingConfirmed");
+    expect(leadQualityToEvent("Interested")).toBe("Interested");
+    expect(leadQualityToEvent("Qualified")).toBe("Qualified");
+    expect(leadQualityToEvent("Booked")).toBe("Booked");
     expect(leadQualityToEvent("Junk")).toBe("Junk");
-    // Historical statuses keep their exact historical event.
-    expect(leadQualityToEvent("Disqualified Lead")).toBe("DisqualifiedLead");
+    // Legacy display values map forward without a DB rewrite.
+    expect(leadQualityToEvent("Interested Lead")).toBe("Interested");
+    expect(leadQualityToEvent("Qualified Lead")).toBe("Qualified");
+    expect(leadQualityToEvent("Booking Confirmed")).toBe("Booked");
+    // Disqualified is never equated with Junk.
+    expect(leadQualityToEvent("Disqualified Lead")).toBeNull();
   });
 
   it("matches case-insensitively with whitespace tolerance", () => {
-    expect(leadQualityToEvent("  qualified lead ")).toBe("QualifiedLead");
-    expect(leadQualityToEvent("BOOKING CONFIRMED")).toBe("BookingConfirmed");
+    expect(leadQualityToEvent("  qualified ")).toBe("Qualified");
+    expect(leadQualityToEvent("BOOKED")).toBe("Booked");
+    expect(leadQualityToEvent("  Interested LEAD ")).toBe("Interested");
   });
 
   it("never maps legacy, empty, or unknown values", () => {
-    for (const bad of ["Hot", "Warm", "Cold", "Fake", "Contacted", "", "  ", null, undefined, 42]) {
+    for (const bad of ["Hot", "Warm", "Cold", "Fake", "Contacted", "Disqualified Lead", "", "  ", null, undefined, 42]) {
       expect(leadQualityToEvent(bad as string | null)).toBeNull();
     }
   });
 
-  it("keeps the current event names plus the retired one for history (Lead included)", () => {
+  it("keeps exactly five canonical options in order with exact event names", () => {
     expect([...CRM_EVENT_NAMES]).toEqual([
       "Lead",
-      "InterestedLead",
-      "QualifiedLead",
-      "BookingConfirmed",
-      "DisqualifiedLead",
+      "Interested",
+      "Qualified",
+      "Booked",
       "Junk",
     ]);
     expect([...LEAD_QUALITY_OPTIONS]).toEqual([
       "Lead",
-      "Interested Lead",
-      "Qualified Lead",
-      "Booking Confirmed",
+      "Interested",
+      "Qualified",
+      "Booked",
       "Junk",
     ]);
+    expect(LEAD_QUALITY_OPTIONS).not.toContain("Booking Confirmed");
+    expect(LEAD_QUALITY_OPTIONS).not.toContain("Interested Lead");
+    expect(LEAD_QUALITY_OPTIONS).not.toContain("Qualified Lead");
     // Every send is manual, so the initial state is explicitly
     // selectable — saving it can never duplicate an auto-event.
     expect(LEAD_QUALITY_OPTIONS).toContain("Lead");
     expect(LEAD_QUALITY_TOOLTIP.length).toBeGreaterThan(20);
+  });
+
+  it("retains legacy identifiers for history only (never for new sends)", () => {
+    expect(isCrmEventName("InterestedLead")).toBe(false);
+    expect(isCrmEventName("QualifiedLead")).toBe(false);
+    expect(isCrmEventName("BookingConfirmed")).toBe(false);
+    expect(isKnownCrmEventName("InterestedLead")).toBe(true);
+    expect(isKnownCrmEventName("BookingConfirmed")).toBe(true);
+    expect(toCanonicalEventName("InterestedLead")).toBe("Interested");
+    expect(toCanonicalEventName("QualifiedLead")).toBe("Qualified");
+    expect(toCanonicalEventName("BookingConfirmed")).toBe("Booked");
+    expect(toCanonicalEventName("DisqualifiedLead")).toBeNull();
+    expect(legacyEventToDisplay("InterestedLead")).toBe("Interested");
+    expect(legacyEventToDisplay("BookingConfirmed")).toBe("Booked");
+    expect(legacyEventToDisplay("DisqualifiedLead")).toBe("Disqualified Lead");
+    expect(canonicalEquivalents("Interested")).toEqual(["Interested", "InterestedLead"]);
+    expect(canonicalEquivalents("Booked")).toEqual(["Booked", "BookingConfirmed"]);
   });
 });
 
 describe("buildCrmEventPayload", () => {
   it("builds a CRM payload with system_generated + lead_id + required custom_data and NO event_id", () => {
     const payload = buildCrmEventPayload({
-      eventName: "QualifiedLead",
+      eventName: "Qualified",
       eventTimeIso: "2026-11-22T10:00:00.000Z",
       metaLeadId: "123456789012345",
     });
     expect(payload).toEqual({
-      event_name: "QualifiedLead",
+      event_name: "Qualified",
       event_time: Math.floor(Date.parse("2026-11-22T10:00:00.000Z") / 1000),
       action_source: "system_generated",
       user_data: { lead_id: "123456789012345" },
@@ -111,13 +140,12 @@ describe("buildCrmEventPayload", () => {
     expect(wire).not.toContain("WhatsApp Max");
   });
 
-  it("omits event_id for all CRM event types (current + historical)", () => {
-    const cases: Array<[string, "Lead" | "InterestedLead" | "QualifiedLead" | "BookingConfirmed" | "DisqualifiedLead" | "Junk"]> = [
+  it("omits event_id for all five canonical events", () => {
+    const cases: Array<[string, "Lead" | "Interested" | "Qualified" | "Booked" | "Junk"]> = [
       ["Lead", "Lead"],
-      ["Interested Lead", "InterestedLead"],
-      ["Qualified Lead", "QualifiedLead"],
-      ["Booking Confirmed", "BookingConfirmed"],
-      ["Disqualified Lead", "DisqualifiedLead"],
+      ["Interested", "Interested"],
+      ["Qualified", "Qualified"],
+      ["Booked", "Booked"],
       ["Junk", "Junk"],
     ];
     for (const [, eventName] of cases) {
@@ -169,7 +197,7 @@ describe("buildCrmEventPayload", () => {
   it("rejects future event times (occurrence only, never the future)", () => {
     expect(() =>
       buildCrmEventPayload({
-        eventName: "QualifiedLead",
+        eventName: "Qualified",
         eventTimeIso: new Date(Date.now() + 60 * 60_000).toISOString(),
         metaLeadId: "1176464514919762",
       }),
@@ -178,7 +206,7 @@ describe("buildCrmEventPayload", () => {
 
   it("includes pre-hashed match data when provided, omits it otherwise", () => {
     const withMatch = buildCrmEventPayload({
-      eventName: "QualifiedLead",
+      eventName: "Qualified",
       eventTimeIso: "2026-11-22T10:00:00.000Z",
       metaLeadId: "1176464514919762",
       match: { em: ["aaa"], ph: ["bbb"] },
@@ -206,7 +234,7 @@ describe("buildCrmEventPayload", () => {
 describe("CRM request body (documented `data` wrapper)", () => {
   it("wraps the event in a top-level data array with all CRM parameters and no event_id", () => {
     const payload = buildCrmEventPayload({
-      eventName: "InterestedLead",
+      eventName: "Interested",
       eventTimeIso: "2026-11-22T10:00:00.000Z",
       metaLeadId: "1176464514919762",
     });
@@ -214,7 +242,7 @@ describe("CRM request body (documented `data` wrapper)", () => {
     expect(body).toEqual({
       data: [
         {
-          event_name: "InterestedLead",
+          event_name: "Interested",
           event_time: Math.floor(Date.parse("2026-11-22T10:00:00.000Z") / 1000),
           action_source: "system_generated",
           user_data: { lead_id: "1176464514919762" },
@@ -265,7 +293,7 @@ describe("CRM request body (documented `data` wrapper)", () => {
 
   it("never emits event_id on the wire for any payload", () => {
     const payload = buildCrmEventPayload({
-      eventName: "BookingConfirmed",
+      eventName: "Booked",
       eventTimeIso: "2026-11-22T10:00:00.000Z",
       metaLeadId: "1176464514919762",
       match: { em: ["aaa"], ph: ["bbb"] },

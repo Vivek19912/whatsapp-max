@@ -1,12 +1,24 @@
-// Workspace dataset-specific sending — UI contracts.
+// Workspace dataset-specific sending + canonical five-option mapping.
 //
 // Verifies the Workspace Lead Quality dropdown is the only
 // user-facing entry point, uses simple language (no resend/replay
 // wording), handles same-value picks, guards single submission,
-// and that Settings Event History is read-only.
+// enforces exactly five canonical options in order, and that
+// Settings Event History is read-only.
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+
+import {
+  CRM_EVENT_NAMES,
+  LEAD_QUALITY_OPTIONS,
+  canonicalEquivalents,
+  isCrmEventName,
+  isKnownCrmEventName,
+  leadQualityToEvent,
+  legacyEventToDisplay,
+  toCanonicalEventName,
+} from "@/lib/meta-crm/lead-quality";
 
 const root = process.cwd();
 const cellSrc = readFileSync(`${root}/src/components/workspace/custom-cell.tsx`, "utf8");
@@ -14,6 +26,57 @@ const settingsSrc = readFileSync(
   `${root}/src/components/settings/meta-crm-feedback-settings.tsx`,
   "utf8",
 );
+const leadQualitySrc = readFileSync(`${root}/src/lib/meta-crm/lead-quality.ts`, "utf8");
+
+describe("Canonical five options and exact Meta event names", () => {
+  it("1. exactly five selectable options in exact order", () => {
+    expect([...LEAD_QUALITY_OPTIONS]).toEqual(["Lead", "Interested", "Qualified", "Booked", "Junk"]);
+  });
+
+  it("2. exact Meta event names match the labels", () => {
+    expect([...CRM_EVENT_NAMES]).toEqual(["Lead", "Interested", "Qualified", "Booked", "Junk"]);
+    expect(leadQualityToEvent("Lead")).toBe("Lead");
+    expect(leadQualityToEvent("Interested")).toBe("Interested");
+    expect(leadQualityToEvent("Qualified")).toBe("Qualified");
+    expect(leadQualityToEvent("Booked")).toBe("Booked");
+    expect(leadQualityToEvent("Junk")).toBe("Junk");
+  });
+
+  it("3+4. Booking Confirmed is not selectable; Booked is", () => {
+    expect(LEAD_QUALITY_OPTIONS).not.toContain("Booking Confirmed");
+    expect(LEAD_QUALITY_OPTIONS).toContain("Booked");
+    expect(cellSrc).not.toContain('"Booking Confirmed"');
+    // Legacy display still maps forward without a DB rewrite.
+    expect(leadQualityToEvent("Booking Confirmed")).toBe("Booked");
+  });
+
+  it("5+6. legacy identifiers map for history only, never for new sends", () => {
+    expect(isCrmEventName("InterestedLead")).toBe(false);
+    expect(isKnownCrmEventName("InterestedLead")).toBe(true);
+    expect(toCanonicalEventName("InterestedLead")).toBe("Interested");
+    expect(toCanonicalEventName("QualifiedLead")).toBe("Qualified");
+    expect(toCanonicalEventName("BookingConfirmed")).toBe("Booked");
+    expect(legacyEventToDisplay("InterestedLead")).toBe("Interested");
+    expect(legacyEventToDisplay("BookingConfirmed")).toBe("Booked");
+    expect(canonicalEquivalents("Interested")).toEqual(["Interested", "InterestedLead"]);
+  });
+
+  it("7. DisqualifiedLead is never equated with Junk", () => {
+    expect(toCanonicalEventName("DisqualifiedLead")).toBeNull();
+    expect(leadQualityToEvent("Disqualified Lead")).toBeNull();
+    expect(legacyEventToDisplay("DisqualifiedLead")).toBe("Disqualified Lead");
+    expect(leadQualitySrc).not.toContain('case "disqualified lead":\n      return "Junk"');
+  });
+
+  it("central mapping is used by dropdown and defaults", () => {
+    expect(cellSrc).toContain("LEAD_QUALITY_OPTIONS");
+    expect(leadQualitySrc).toContain('"Interested",');
+    expect(leadQualitySrc).toContain('"Booked",');
+    // Stage retains its own "Booking Confirmed" (separate column);
+    // Lead Quality canonical options do not include legacy names.
+    expect([...LEAD_QUALITY_OPTIONS]).toEqual(["Lead", "Interested", "Qualified", "Booked", "Junk"]);
+  });
+});
 
 describe("Workspace dropdown is the only entry point", () => {
   it("2+3. Not-sent lookup uses workspace-origin and item click handles same-value picks", () => {
@@ -56,10 +119,12 @@ describe("Workspace dropdown is the only entry point", () => {
     expect(cellSrc).toContain("Cancel");
   });
 
-  it("confirmation dialog shows lead, event, times and both datasets", () => {
+  it("confirmation dialog shows lead, event, Meta name, times and both datasets", () => {
     expect(cellSrc).toContain("Original event time");
     expect(cellSrc).toContain("Original dataset");
     expect(cellSrc).toContain("Destination dataset");
+    expect(cellSrc).toContain("Meta event name");
+    expect(cellSrc).toContain("Lead Quality");
     expect(cellSrc).toContain("Only this event will be submitted");
   });
 

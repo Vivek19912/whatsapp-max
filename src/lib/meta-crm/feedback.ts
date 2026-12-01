@@ -39,8 +39,11 @@ import { isUniqueViolation } from "./store";
 import { MetaCrmError, verifyDatasetOwnership } from "./datasets";
 import {
   buildCrmEventPayload,
+  canonicalEquivalents,
+  isCrmEventName,
   leadQualityToEvent,
   sendCrmEvent,
+  toCanonicalEventName,
   type CrmEventName,
 } from "./lead-quality";
 import { resolveLeadMatchHashes } from "./matching";
@@ -600,13 +603,15 @@ export async function findExistingCrmEvent(
   args: { accountId: string; datasetId: string | null; metaLeadId: string; eventName: string },
 ): Promise<ExistingCrmEvent | null> {
   if (!args.datasetId || !args.metaLeadId.trim()) return null;
+  const canonical = toCanonicalEventName(args.eventName) ?? (isCrmEventName(args.eventName) ? (args.eventName as CrmEventName) : null);
+  const names = canonical ? canonicalEquivalents(canonical) : [args.eventName];
   const { data, error } = await db
     .from("meta_crm_events")
-    .select("id, status, created_at")
+    .select("id, status, created_at, event_name")
     .eq("account_id", args.accountId)
     .eq("dataset_id", args.datasetId)
     .eq("meta_lead_id", args.metaLeadId.trim())
-    .eq("event_name", args.eventName)
+    .in("event_name", names)
     .order("created_at", { ascending: false })
     .limit(25);
   if (error) throw error;
@@ -727,13 +732,15 @@ async function findDuplicateTransmission(
   const datasetId = typeof row.dataset_id === "string" ? row.dataset_id : "";
   const metaLeadId = typeof row.meta_lead_id === "string" ? row.meta_lead_id.trim() : "";
   if (!datasetId || !metaLeadId) return null;
+  const canonical = toCanonicalEventName(row.event_name) ?? (isCrmEventName(row.event_name) ? (row.event_name as CrmEventName) : null);
+  const names = canonical ? canonicalEquivalents(canonical) : [row.event_name];
   const { data: sentRows, error: sentErr } = await db
     .from("meta_crm_events")
-    .select("id")
+    .select("id, event_name")
     .eq("account_id", row.account_id)
     .eq("dataset_id", datasetId)
     .eq("meta_lead_id", metaLeadId)
-    .eq("event_name", row.event_name)
+    .in("event_name", names)
     .eq("status", "sent")
     .limit(5);
   if (!sentErr) {
@@ -1106,9 +1113,22 @@ export async function drainCrmEventsQueue(
       try {
         // Built inside the guarded section: a builder rejection
         // (bad id, bad time) lands in the invalid_input branch
-        // below (skipped), never in the retry loop.
+        // below (skipped), never in the retry loop. Legacy rows
+        // (InterestedLead, etc.) are canonicalized here so every
+        // new Meta submission uses the exact five names above;
+        // the ledger row itself stays byte-identical.
+        const canonical =
+          toCanonicalEventName(row.event_name) ??
+          (isCrmEventName(row.event_name) ? (row.event_name as CrmEventName) : null);
+        if (!canonical) {
+          throw new MetaCrmError({
+            code: "invalid_input",
+            message: "Historical event has no canonical equivalent and cannot be submitted.",
+            status: 400,
+          });
+        }
         const payload = buildCrmEventPayload({
-          eventName: row.event_name as CrmEventName,
+          eventName: canonical,
           eventTimeIso: row.event_time,
           metaLeadId: row.meta_lead_id,
           // Matching identifiers are resolved from the lead at send

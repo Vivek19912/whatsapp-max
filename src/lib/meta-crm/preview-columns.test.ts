@@ -139,7 +139,7 @@ function seedTables() {
         account_id: "acct-1",
         field_id: "f-q",
         flow_run_id: "run-1",
-        value_text: "Qualified Lead",
+        value_text: "Qualified",
         updated_at: t(60),
       },
     ],
@@ -172,7 +172,7 @@ describe("preview against the production column set", () => {
       runId: "run-1",
     });
     expect(preview.sendable).toBe(true);
-    expect(preview.eventName).toBe("QualifiedLead");
+    expect(preview.eventName).toBe("Qualified");
     expect(preview.metaLeadId).toBe(AFFECTED_LEAD_ID);
     // Occurrence = the stored status-change instant.
     expect(preview.occurrenceTimeIso).toBe(storedAt);

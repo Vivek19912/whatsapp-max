@@ -438,9 +438,9 @@ describe("drainCrmEventsQueue", () => {
       flow_run_id: "run-1",
       submission_id: "sub-1",
       meta_lead_id: "1176464514919762",
-      event_name: "QualifiedLead",
+      event_name: "Qualified",
       from_quality: "",
-      to_quality: "Qualified Lead",
+      to_quality: "Qualified",
       event_time: "2026-11-22T10:00:00.000Z",
       event_uuid: "uuid-evt-1",
       dataset_id: "1830596054845292",
@@ -467,7 +467,7 @@ describe("drainCrmEventsQueue", () => {
         const body = JSON.parse(String(init.body));
         expect(url).toBe("https://graph.facebook.com/v27.0/1830596054845292/events");
         expect(body.data[0]).toMatchObject({
-          event_name: "QualifiedLead",
+          event_name: "Qualified",
           action_source: "system_generated",
           // Documented integer form: exact digits, zero precision loss.
           user_data: { lead_id: 1176464514919762 },

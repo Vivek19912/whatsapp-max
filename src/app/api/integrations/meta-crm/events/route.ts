@@ -13,7 +13,7 @@ import { NextResponse } from "next/server";
 
 import { getCurrentAccount, toErrorResponse } from "@/lib/auth/account";
 import { getCrmFeedbackConfig } from "@/lib/meta-crm/feedback";
-import { CRM_EVENT_NAMES, isCrmEventName } from "@/lib/meta-crm/lead-quality";
+import { CRM_EVENT_NAMES, isCrmEventName, isKnownCrmEventName } from "@/lib/meta-crm/lead-quality";
 
 const MAX_LIMIT = 100;
 const DEFAULT_LIMIT = 25;
@@ -33,7 +33,7 @@ export async function GET(request: Request) {
     if (statusRaw && !isStatus(statusRaw)) {
       return NextResponse.json({ error: "Invalid status." }, { status: 400 });
     }
-    if (eventRaw && !isCrmEventName(eventRaw)) {
+    if (eventRaw && !isKnownCrmEventName(eventRaw)) {
       return NextResponse.json({ error: "Invalid event_name." }, { status: 400 });
     }
     const limitRaw = Number(url.searchParams.get("limit") ?? DEFAULT_LIMIT) || DEFAULT_LIMIT;
