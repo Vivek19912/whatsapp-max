@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   seq: 100,
   drains: [] as Array<Record<string, unknown>>,
   replayDrains: [] as Array<Record<string, unknown>>,
+  rpcError: null as unknown,
 }));
 
 type Row = Record<string, unknown>;
@@ -86,6 +87,9 @@ function fakeDb() {
     rpc: async (fn: string, params: Row) => {
       if (fn !== "enqueue_meta_crm_event") {
         return { data: null, error: { code: "42883", message: `function ${fn} does not exist` } };
+      }
+      if (h.rpcError) {
+        return { data: null, error: h.rpcError };
       }
       const accountId = params.p_account_id as string;
       const datasetId = String(params.p_dataset_id ?? "").trim();
@@ -275,6 +279,7 @@ beforeEach(() => {
   h.seq = 100;
   h.drains = [];
   h.replayDrains = [];
+  h.rpcError = null;
 });
 
 describe("POST /api/integrations/meta-crm/workspace-send", () => {
@@ -395,5 +400,33 @@ describe("POST /api/integrations/meta-crm/workspace-send", () => {
     h.owned = false;
     const res = await POST(post({ flow_id: FLOW, run_id: RUN, event_name: "Qualified" }));
     expect(res.status).toBe(404);
+  });
+
+  it("returns a precise 400 (not a generic 500) when the event store rejects canonical names", async () => {
+    seed();
+    h.rpcError = {
+      code: "23514",
+      message:
+        'new row for relation "meta_crm_events" violates check constraint "meta_crm_events_event_name_check"',
+    };
+    const res = await POST(
+      post({ flow_id: FLOW, run_id: RUN, event_name: "Qualified", display_value: "Qualified" }),
+    );
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error: string };
+    expect(json.error).toContain("189_meta_crm_canonical_event_names");
+    expect(json.error).not.toBe("Internal server error");
+    expect(h.tables.meta_crm_events ?? []).toHaveLength(0);
+  });
+
+  it("keeps unclassified storage failures as generic 500s without leaking internals", async () => {
+    seed();
+    h.rpcError = Object.assign(new Error("db exploded"), { code: "500" });
+    const res = await POST(
+      post({ flow_id: FLOW, run_id: RUN, event_name: "Qualified", display_value: "Qualified" }),
+    );
+    expect(res.status).toBe(500);
+    const json = (await res.json()) as { error: string };
+    expect(json.error).not.toContain("189_meta_crm_canonical_event_names");
   });
 });

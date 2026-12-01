@@ -41,11 +41,14 @@ import {
   isCrmEventName,
   sendCrmEvent,
   toCanonicalEventName,
-  type CrmEventName,
 } from "./lead-quality";
 import { resolveLeadMatchHashes } from "./matching";
 import { MetaCrmError } from "./datasets";
 import { isUniqueViolation } from "./store";
+import {
+  CANONICAL_EVENTS_STORAGE_MISSING_MESSAGE,
+  isMissingCanonicalEventNames,
+} from "./feedback";
 
 export type ReplayStatus = "pending" | "sent" | "failed" | "skipped";
 
@@ -364,6 +367,13 @@ export async function enqueueReplay(
       }
       return { enqueued: true, replayId: row.id, deduplicated: true };
     }
+  }
+  if (isMissingCanonicalEventNames(error)) {
+    throw new MetaCrmError({
+      code: "invalid_input",
+      message: CANONICAL_EVENTS_STORAGE_MISSING_MESSAGE,
+      status: 400,
+    });
   }
   throw error ?? new Error("Failed to enqueue dataset replay.");
 }

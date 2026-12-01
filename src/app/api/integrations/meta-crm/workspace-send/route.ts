@@ -28,6 +28,7 @@ import { NextResponse } from "next/server";
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
 import { supabaseAdmin } from "@/lib/flows/admin-client";
 import { isRunOwnedByUser } from "@/lib/flows/workspace-ownership";
+import { MetaCrmError } from "@/lib/meta-crm/datasets";
 import { isCrmEventName } from "@/lib/meta-crm/lead-quality";
 import {
   enqueueFreshWorkspaceEvent,
@@ -203,6 +204,15 @@ export async function POST(request: Request) {
       deduplicated: outcome.deduplicated,
     });
   } catch (err) {
+    // Classified errors (e.g. storage not migrated for canonical
+    // event names) surface their own message + status; everything
+    // else stays an uncategorized 500 without leaking internals.
+    if (err instanceof MetaCrmError && err.status === 400) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: 400 },
+      );
+    }
     return toErrorResponse(err);
   }
 }

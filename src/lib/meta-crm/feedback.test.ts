@@ -63,7 +63,7 @@ const LEAD_ADS_TOKEN = "LEAD_ADS_TOKEN_xyz";
 
 type Row = Record<string, unknown>;
 
-function makeDb(seed: Record<string, Row[]> = {}, opts: { rpcMissing?: boolean } = {}) {
+function makeDb(seed: Record<string, Row[]> = {}, opts: { rpcMissing?: boolean; rpcError?: unknown; insertError?: { table: string; error: unknown } } = {}) {
   const tables: Record<string, Row[]> = {};
   for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
   const ops: Array<{ table: string; op: string }> = [];
@@ -138,6 +138,9 @@ function makeDb(seed: Record<string, Row[]> = {}, opts: { rpcMissing?: boolean }
           return {
             select: () => ({
               single: async () => {
+                if (opts.insertError && (opts.insertError as { table: string }).table === table) {
+                  return { data: null, error: (opts.insertError as { error: unknown }).error };
+                }
                 if (table === "meta_crm_events") {
                   const dup = (tables[table] ?? []).some(
                     (r) =>
@@ -219,6 +222,9 @@ function makeDb(seed: Record<string, Row[]> = {}, opts: { rpcMissing?: boolean }
       ops.push({ table: `rpc:${fn}`, op: "rpc" });
       if (fn !== "enqueue_meta_crm_event" || opts.rpcMissing) {
         return { data: null, error: { code: "42883", message: `function ${fn} does not exist` } };
+      }
+      if (opts.rpcError) {
+        return { data: null, error: opts.rpcError };
       }
       const accountId = params.p_account_id as string;
       const datasetId = String(params.p_dataset_id ?? "").trim();
@@ -2127,5 +2133,97 @@ describe("enqueueFreshWorkspaceEvent — first-time ledger insert", () => {
     });
     expect(unmapped).toEqual({ enqueued: false, reason: "unmapped" });
     expect((tables.meta_crm_events ?? []).filter((r) => (r as Row).event_name === "NotAnEvent")).toHaveLength(0);
+  });
+});
+
+describe("missing migration 189 — canonical event-name CHECK", () => {
+  const CHECK_ERROR = {
+    code: "23514",
+    message:
+      'new row for relation "meta_crm_events" violates check constraint "meta_crm_events_event_name_check"',
+    details: null,
+    hint: null,
+  };
+
+  const freshArgs = {
+    accountId: "acct-1",
+    flowId: "flow-1",
+    runId: "run-1",
+    eventName: "Qualified",
+    displayValue: "Qualified",
+    eventTimeIso: "2026-12-01T10:00:00.000Z",
+    actorUserId: "u1",
+  };
+
+  it("maps a claim-RPC CHECK rejection to an actionable 400, not a bare throw", async () => {
+    // Force the RPC path to fail with the pre-189 CHECK error.
+    const { db, tables } = makeDb(
+      {
+        flow_runs: [{ id: "run-1", account_id: "acct-1", flow_id: "flow-1" }],
+        meta_lead_submissions: [
+          { id: "sub-1", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "LEAD1" },
+        ],
+        meta_crm_config: [
+          { account_id: "acct-1", enabled: true, dataset_id: "DS-Y", access_token: encrypt(CRM_TOKEN) },
+        ],
+      },
+      { rpcError: CHECK_ERROR },
+    );
+    const err = (await enqueueFreshWorkspaceEvent(db as never, freshArgs).catch((e: unknown) => e)) as {
+      code?: unknown;
+      status?: unknown;
+      message?: unknown;
+    };
+    expect(err).toBeInstanceOf(Error);
+    expect(err.code).toBe("invalid_input");
+    expect(err.status).toBe(400);
+    expect(String(err.message)).toContain("189_meta_crm_canonical_event_names");
+    expect(tables.meta_crm_events ?? []).toHaveLength(0);
+  });
+
+  it("maps a fallback-insert CHECK rejection to the same actionable 400", async () => {
+    const { db: db2, tables: tables2 } = makeDb(
+      {
+        flow_runs: [{ id: "run-1", account_id: "acct-1", flow_id: "flow-1" }],
+        meta_lead_submissions: [
+          { id: "sub-1", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "LEAD1" },
+        ],
+        meta_crm_config: [
+          { account_id: "acct-1", enabled: true, dataset_id: "DS-Y", access_token: encrypt(CRM_TOKEN) },
+        ],
+      },
+      {
+        rpcMissing: true,
+        insertError: { table: "meta_crm_events", error: CHECK_ERROR },
+      },
+    );
+    const err = (await enqueueFreshWorkspaceEvent(db2 as never, freshArgs).catch((e: unknown) => e)) as {
+      code?: unknown;
+      status?: unknown;
+      message?: unknown;
+    };
+    expect(err.code).toBe("invalid_input");
+    expect(err.status).toBe(400);
+    expect(String(err.message)).toContain("189_meta_crm_canonical_event_names");
+    expect(tables2.meta_crm_events ?? []).toHaveLength(0);
+  });
+
+  it("still surfaces non-CHECK failures unchanged", async () => {
+    const { db } = makeDb(
+      {
+        flow_runs: [{ id: "run-1", account_id: "acct-1", flow_id: "flow-1" }],
+        meta_lead_submissions: [
+          { id: "sub-1", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "LEAD1" },
+        ],
+        meta_crm_config: [
+          { account_id: "acct-1", enabled: true, dataset_id: "DS-Y", access_token: encrypt(CRM_TOKEN) },
+        ],
+      },
+      { rpcError: { code: "500", message: "db exploded" } },
+    );
+    const err = (await enqueueFreshWorkspaceEvent(db as never, freshArgs).catch((e: unknown) => e)) as {
+      code?: unknown;
+    };
+    expect(err).toMatchObject({ code: "500" });
   });
 });

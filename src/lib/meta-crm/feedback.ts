@@ -492,6 +492,45 @@ export const TOKEN_STORAGE_MISSING_MESSAGE =
 export const TABLES_STORAGE_MISSING_MESSAGE =
   "CRM table selection is not ready yet: database migration 183_meta_crm_allowed_tables has not been applied. Apply it, then save again.";
 
+/** Actionable message when migration 189 is missing (shared by routes). */
+export const CANONICAL_EVENTS_STORAGE_MISSING_MESSAGE =
+  "CRM event storage is not ready for this event name: database migration 189_meta_crm_canonical_event_names has not been applied. Apply it, then try again.";
+
+/**
+ * True when a Supabase/PostgREST error means a meta_crm CHECK
+ * rejected a canonical event name (Interested, Qualified, Booked)
+ * because migration 189 has not been applied in this environment
+ * — i.e. the ledger/claims/replays tables still enforce the
+ * pre-189 name list. Surfaces as an actionable 400 instead of a
+ * bare 500 so operators apply the additive migration rather than
+ * chasing a phantom Meta rejection.
+ */
+export function isMissingCanonicalEventNames(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  if (code !== "23514") return false;
+  const parts = [
+    (err as { message?: unknown }).message,
+    (err as { details?: unknown }).details,
+    (err as { hint?: unknown }).hint,
+  ];
+  const text = parts.filter((p) => typeof p === "string").join(" ");
+  return /event_name/i.test(text) && /check/i.test(text);
+}
+
+/**
+ * Map a storage-layer CHECK rejection on a canonical event name to
+ * an actionable invalid_input error. Callers keep every other
+ * failure on its existing path.
+ */
+function canonicalNamesStorageError(): MetaCrmError {
+  return new MetaCrmError({
+    code: "invalid_input",
+    message: CANONICAL_EVENTS_STORAGE_MISSING_MESSAGE,
+    status: 400,
+  });
+}
+
 /**
  * Retrieve the workspace's dedicated Meta CRM access token,
  * decrypted in server memory only. Throws `invalid_input` when no
@@ -698,10 +737,12 @@ async function tryEnqueueViaClaimRpc(
     error = (res as { error?: unknown }).error;
   } catch (err) {
     if (isMissingClaimRpc(err)) return null;
+    if (isMissingCanonicalEventNames(err)) throw canonicalNamesStorageError();
     throw err;
   }
   if (error) {
     if (isMissingClaimRpc(error)) return null;
+    if (isMissingCanonicalEventNames(error)) throw canonicalNamesStorageError();
     throw error;
   }
   const row = (Array.isArray(data) ? data[0] : data) as {
@@ -947,6 +988,7 @@ export async function enqueueLeadQualityEvent(
       return { enqueued: true, eventId: (existing as { id: string }).id, deduplicated: true };
     }
   }
+  if (isMissingCanonicalEventNames(error)) throw canonicalNamesStorageError();
   throw error ?? new Error("Failed to enqueue CRM event.");
 }
 
@@ -1274,6 +1316,7 @@ export async function enqueueFreshWorkspaceEvent(
     });
     if (dup) return { enqueued: true, eventId: dup.id, deduplicated: true };
   }
+  if (isMissingCanonicalEventNames(error)) throw canonicalNamesStorageError();
   throw error ?? new Error("Failed to enqueue CRM event.");
 }
 

@@ -28,7 +28,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 type Row = Record<string, unknown>;
 type Filter = [string, unknown];
 
-function makeDb(seed: Record<string, Row[]> = {}) {
+function makeDb(seed: Record<string, Row[]> = {}, opts: { insertError?: unknown } = {}) {
   const tables: Record<string, Row[]> = {};
   for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
   let seq = 1000;
@@ -92,6 +92,9 @@ function makeDb(seed: Record<string, Row[]> = {}) {
           return {
             select: () => ({
               single: async () => {
+                if (opts.insertError && table === "meta_crm_replays") {
+                  return { data: null, error: opts.insertError };
+                }
                 if (table === "meta_crm_replays") {
                   const dup = (tables[table] ?? []).some(
                     (r) =>
@@ -310,6 +313,27 @@ describe("enqueueReplay", () => {
     const r3 = await enqueueReplay(db, { accountId: "acct-1", originalEventId: "e3", actorUserId: "admin-1" });
     expect(r1.enqueued && r2.enqueued && r3.enqueued).toBe(true);
     expect(db.tables.meta_crm_replays).toHaveLength(3);
+  });
+
+  it("maps a replays-CHECK rejection (migration 189 missing) to an actionable 400", async () => {
+    const db = makeDb(
+      { meta_crm_events: [sentRow()], meta_crm_config: [configRow()] },
+      {
+        insertError: {
+          code: "23514",
+          message:
+            'new row for relation "meta_crm_replays" violates check constraint "meta_crm_replays_event_name_check"',
+        },
+      },
+    );
+    const err = (await enqueueReplay(db, { accountId: "acct-1", originalEventId: "evt-x1", actorUserId: "admin-1" }).catch(
+      (e: unknown) => e,
+    )) as { code?: unknown; status?: unknown; message?: unknown };
+    expect(err).toBeInstanceOf(Error);
+    expect(err.code).toBe("invalid_input");
+    expect(err.status).toBe(400);
+    expect(String(err.message)).toContain("189_meta_crm_canonical_event_names");
+    expect(db.tables.meta_crm_replays ?? []).toHaveLength(0);
   });
 });
 
