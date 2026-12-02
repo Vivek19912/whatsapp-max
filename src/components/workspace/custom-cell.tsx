@@ -46,6 +46,17 @@ import { TextCellPopover } from "./text-cell-popover";
 import { MetaPayloadDialog } from "./meta-payload-dialog";
 
 /**
+ * Visible Lead Quality dropdown options: Interested and Booked are
+ * hidden from the selectable menu (presentation only, in canonical
+ * order). The canonical five stay intact everywhere else — backend
+ * validation, Meta event mapping, previews, and saved values. An
+ * existing Interested/Booked row still renders its stored chip and
+ * delivery badge; it just cannot be re-picked from the menu.
+ */
+export const LEAD_QUALITY_DROPDOWN_OPTIONS: readonly string[] =
+  LEAD_QUALITY_OPTIONS.filter((o) => o !== "Interested" && o !== "Booked");
+
+/**
  * Pretty-print the EXACT wire bytes of a previewed request body
  * (re-indent the serialized form, preserving the numeric-when-safe
  * `lead_id` encoding). Returns null when the body is malformed.
@@ -389,14 +400,15 @@ function LeadQualitySelect({
     void fetchStates();
   }, [readOnly, fetchStates]);
 
-  // Lead Quality dropdown contains exactly the five canonical
-  // options (Lead, Interested, Qualified, Booked, Junk) in order,
-  // regardless of stored column options — presentation-layer
-  // normalization, no database rewrite. Historical stored values
-  // (e.g. "Interested Lead") still render via chips but are not
-  // offered as selectable options.
+  // Lead Quality dropdown offers Lead, Qualified and Junk, in
+  // order (Interested and Booked are hidden from the menu —
+  // presentation only, no database rewrite). Stored values outside
+  // the menu (e.g. a saved Interested) still render via chips with
+  // their delivery badges; they are just not offered as selectable
+  // options. Historical stored values (e.g. "Interested Lead")
+  // likewise render but are never selectable.
   const fieldOptions = isLeadQualityField(field)
-    ? [...LEAD_QUALITY_OPTIONS]
+    ? [...LEAD_QUALITY_DROPDOWN_OPTIONS]
     : (field.options ?? []);
   const showOptionSearch = fieldOptions.length > OPTION_SEARCH_THRESHOLD;
   const visibleOptions = showOptionSearch
@@ -1509,10 +1521,12 @@ export function CustomCell({
     // two can never disagree). Unknown/legacy values render as
     // plain text; empty cells render blank.
     const selectedChip = shown ? getSelectChip(field.name, shown) : null;
-    // Lead Quality single-selects always offer the five canonical
-    // options (presentation normalization, no DB rewrite).
+    // Lead Quality single-selects offer the visible dropdown
+    // options (Lead, Qualified, Junk — presentation normalization,
+    // no DB rewrite). The canonical five stay valid everywhere
+    // else (backend validation, Meta mapping, saved values).
     const fieldOptions = isLeadQualityField(field)
-      ? [...LEAD_QUALITY_OPTIONS]
+      ? [...LEAD_QUALITY_DROPDOWN_OPTIONS]
       : (field.options ?? []);
     const showOptionSearch = fieldOptions.length > OPTION_SEARCH_THRESHOLD;
     const visibleOptions = showOptionSearch

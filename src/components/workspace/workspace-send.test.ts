@@ -19,6 +19,7 @@ import {
   legacyEventToDisplay,
   toCanonicalEventName,
 } from "@/lib/meta-crm/lead-quality";
+import { LEAD_QUALITY_DROPDOWN_OPTIONS } from "./custom-cell";
 
 const root = process.cwd();
 const cellSrc = readFileSync(`${root}/src/components/workspace/custom-cell.tsx`, "utf8");
@@ -79,6 +80,18 @@ describe("Canonical five options and exact Meta event names", () => {
     // Stage retains its own "Booking Confirmed" (separate column);
     // Lead Quality canonical options do not include legacy names.
     expect([...LEAD_QUALITY_OPTIONS]).toEqual(["Lead", "Interested", "Qualified", "Booked", "Junk"]);
+  });
+
+  it("8. visible dropdown hides Interested and Booked, keeps order (presentation only)", () => {
+    // The menu offers Clear + Lead, Qualified, Junk in canonical
+    // order. The canonical five stay intact for backend
+    // validation, Meta mapping, and already-saved values.
+    expect([...LEAD_QUALITY_DROPDOWN_OPTIONS]).toEqual(["Lead", "Qualified", "Junk"]);
+    expect(cellSrc).toContain("LEAD_QUALITY_DROPDOWN_OPTIONS");
+    // Saved Interested/Booked values still render via their stored
+    // chips and delivery badges (display path untouched).
+    expect(cellSrc).toContain("leadQualityDeliveryLabel");
+    expect(cellSrc).toContain("deliverySuffix(states[selectedEvent])");
   });
 });
 
