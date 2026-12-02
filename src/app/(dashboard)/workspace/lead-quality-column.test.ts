@@ -15,6 +15,7 @@ const read = (rel: string) => readFileSync(`${root}/${rel}`, "utf8");
 const defaults = read("src/lib/flows/workspace-defaults.ts");
 const chips = read("src/lib/flows/workspace-select-chips.ts");
 const leadQuality = read("src/lib/meta-crm/lead-quality.ts");
+const columnLabel = read("src/lib/flows/column-label.ts");
 const matching = read("src/lib/meta-crm/matching.ts");
 const preview = read("src/lib/meta-crm/preview.ts");
 const feedback = read("src/lib/meta-crm/feedback.ts");
@@ -280,7 +281,15 @@ describe("Lead Quality column wiring", () => {
   it("the Workspace header explains the confirmation purpose", () => {
     expect(page).toContain("isLeadQualityField(f)");
     expect(page).toContain("LEAD_QUALITY_TOOLTIP");
-    expect(leadQuality).toContain("nothing is sent until you confirm");
+    expect(leadQuality).toContain("Select the lead event you want to send to Meta.");
+  });
+
+  it("the Lead Quality column heading displays as Meta Event (stored name unchanged)", () => {
+    // UI-only display alias: the stored field stays "Lead Quality"
+    // (validation, mapping, ledger keys untouched); only the
+    // rendered heading reads "Meta Event".
+    expect(columnLabel).toMatch(/"lead quality":\s*"Meta Event"/);
+    expect(columnLabel).toContain("const DISPLAY_ALIASES");
   });
 
   it("the existing cron sweep drains CRM events additively", () => {

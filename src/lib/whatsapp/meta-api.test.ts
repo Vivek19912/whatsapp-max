@@ -3,8 +3,10 @@ import {
   INTERACTIVE_LIMITS,
   sendInteractiveButtons,
   sendInteractiveList,
+  sendTemplateMessage,
   sendTextMessage,
 } from "./meta-api";
+import type { MessageTemplate } from "@/types";
 
 // All assertions in this file run BEFORE the network call. We stub fetch
 // to a never-resolving mock so a test that accidentally falls through to
@@ -311,5 +313,85 @@ describe("sendTextMessage contacts echo", () => {
       text: "Hi",
     });
     expect(result).toEqual({ messageId: "wamid-1" });
+  });
+});
+
+describe("sendTemplateMessage — document filename", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function docTemplate(): MessageTemplate {
+    return {
+      id: "row-1",
+      user_id: "user-1",
+      name: "doc_tpl",
+      category: "Utility",
+      language: "en_US",
+      header_type: "document",
+      header_media_url: "https://cdn.example.com/files/original.pdf",
+      body_text: "Hello {{1}}",
+      created_at: "2026-01-01T00:00:00Z",
+    };
+  }
+
+  async function captureSend(messageParams?: { headerFilename?: string }) {
+    let captured: { body: Record<string, never> } | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        captured = { body: JSON.parse(String(init.body)) as Record<string, never> };
+        return new Response(JSON.stringify({ messages: [{ id: "wamid.DOC" }] }), {
+          status: 200,
+        });
+      }),
+    );
+    await sendTemplateMessage({
+      phoneNumberId: "test-phone",
+      accessToken: "test-token",
+      to: "1234567890",
+      templateName: "doc_tpl",
+      language: "en_US",
+      template: docTemplate(),
+      messageParams: { body: ["John"], ...(messageParams ?? {}) },
+    });
+    return captured!.body as unknown as {
+      template: { components: { type: string; parameters: { document: { filename?: string } }[] }[] };
+    };
+  }
+
+  it("puts the default URL basename in the document object", async () => {
+    const body = await captureSend();
+    expect(body.template.components[0]).toEqual({
+      type: "header",
+      parameters: [
+        {
+          type: "document",
+          document: {
+            link: "https://cdn.example.com/files/original.pdf",
+            filename: "original.pdf",
+          },
+        },
+      ],
+    });
+  });
+
+  it("puts the explicit headerFilename in the document object", async () => {
+    const body = await captureSend({ headerFilename: "Price_List.pdf" });
+    expect(body.template.components[0].parameters[0].document.filename).toBe(
+      "Price_List.pdf",
+    );
+  });
+
+  it("rejects an empty headerFilename before touching the network", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        throw new Error("must not fetch");
+      }),
+    );
+    await expect(captureSend({ headerFilename: "   " })).rejects.toThrow(
+      /must not be empty/,
+    );
   });
 });

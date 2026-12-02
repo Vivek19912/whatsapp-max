@@ -42,6 +42,7 @@ export default function NewBroadcastPage() {
     Record<string, { type: 'static' | 'field' | 'custom_field'; value: string }>
   >({});
   const [headerMediaUrl, setHeaderMediaUrl] = useState('');
+  const [headerFilename, setHeaderFilename] = useState('');
   const [name, setName] = useState('');
 
   async function handleSend() {
@@ -60,6 +61,7 @@ export default function NewBroadcastPage() {
         },
         variables,
         headerMediaUrl,
+        headerFilename,
       });
       router.push(`/broadcasts/${broadcastId}`);
     } catch (err) {
@@ -209,6 +211,8 @@ export default function NewBroadcastPage() {
               onUpdate={setVariables}
               headerMediaUrl={headerMediaUrl}
               onHeaderMediaUrlChange={setHeaderMediaUrl}
+              headerFilename={headerFilename}
+              onHeaderFilenameChange={setHeaderFilename}
               onNext={() => setCurrentStep(3)}
               onBack={() => setCurrentStep(1)}
             />

@@ -25,7 +25,6 @@ describe("formatColumnLabel (display-only first-word capitalization)", () => {
     expect(formatColumnLabel("Assigned To")).toBe("Assigned To");
     expect(formatColumnLabel("No. of Calls Tried")).toBe("No. of Calls Tried");
     expect(formatColumnLabel("Follow-Up Status")).toBe("Follow-Up Status");
-    expect(formatColumnLabel("Lead Quality")).toBe("Lead Quality");
     expect(formatColumnLabel("Quotation / Package")).toBe(
       "Quotation / Package"
     );
@@ -41,24 +40,28 @@ describe("formatColumnLabel (display-only first-word capitalization)", () => {
     expect(formatColumnLabel("_private")).toBe("_private");
   });
 
-  it("renders display-only aliases for the two renamed business columns", () => {
+  it("renders display-only aliases for renamed business columns", () => {
     expect(formatColumnLabel("Lead Type")).toBe("Type");
     expect(formatColumnLabel("Lead Received")).toBe("Lead Source");
+    expect(formatColumnLabel("Lead Quality")).toBe("Meta Event");
   });
 
   it("matches aliases case-insensitively without touching the stored name", () => {
     const storedType = "Lead Type";
     const storedReceived = "Lead Received";
+    const storedQuality = "Lead Quality";
     expect(formatColumnLabel("lead type")).toBe("Type");
     expect(formatColumnLabel("  Lead Received  ")).toBe("Lead Source");
+    expect(formatColumnLabel("lead quality")).toBe("Meta Event");
     // Stored identities are unchanged (display-only).
     expect(storedType).toBe("Lead Type");
     expect(storedReceived).toBe("Lead Received");
+    expect(storedQuality).toBe("Lead Quality");
   });
 
   it("leaves similarly named columns on the capitalization path", () => {
-    expect(formatColumnLabel("Lead Quality")).toBe("Lead Quality");
     expect(formatColumnLabel("Lead Source")).toBe("Lead Source");
+    expect(formatColumnLabel("Meta Event")).toBe("Meta Event");
     expect(formatColumnLabel("Type")).toBe("Type");
     expect(formatColumnLabel("Received")).toBe("Received");
   });

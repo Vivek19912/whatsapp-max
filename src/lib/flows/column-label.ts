@@ -7,12 +7,14 @@
 // Google Sheets header, search matching, or header-color
 // resolution — callers format at render time only.
 //
-// Display aliases (also UI only): two long default names render
-// shorter in the Workspace table and Columns menu, while the
-// stored field name, uniqueness key, filters, select options,
-// Sheets mapping, and Travel CRM mapping keep the original:
+// Display aliases (also UI only): long default names render
+// shorter in the Workspace table and Columns menu, and the Lead
+// Quality column renders as "Meta Event", while the stored field
+// name, uniqueness key, filters, select options, Sheets mapping,
+// and Travel CRM mapping keep the original:
 //   "Lead Type"     → "Type"
 //   "Lead Received" → "Lead Source"
+//   "Lead Quality"  → "Meta Event"
 //
 //   "name"             → "Name"
 //   "height and weight"→ "Height and weight"
@@ -28,6 +30,7 @@
 const DISPLAY_ALIASES: Readonly<Record<string, string>> = {
   "lead type": "Type",
   "lead received": "Lead Source",
+  "lead quality": "Meta Event",
 };
 
 /** Display a stored column name with its first character capitalized. */

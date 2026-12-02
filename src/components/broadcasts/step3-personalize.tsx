@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/select';
 import { ArrowLeft, ArrowRight, Eye, ImageIcon, Loader2 } from 'lucide-react';
 import { normalizeSupabaseStorageUrl } from '@/lib/supabase/storage-host';
+import { defaultDocumentFilename } from '@/lib/whatsapp/template-send-builder';
 
 type VariableType = 'static' | 'field' | 'custom_field';
 
@@ -29,6 +30,9 @@ interface Step3Props {
   /** Media URL for an IMAGE/VIDEO/DOCUMENT header, when the template has one. */
   headerMediaUrl: string;
   onHeaderMediaUrlChange: (url: string) => void;
+  /** Recipient-visible file name for DOCUMENT headers. */
+  headerFilename: string;
+  onHeaderFilenameChange: (name: string) => void;
   onNext: () => void;
   onBack: () => void;
 }
@@ -74,6 +78,8 @@ export function Step3Personalize({
   onUpdate,
   headerMediaUrl,
   onHeaderMediaUrlChange,
+  headerFilename,
+  onHeaderFilenameChange,
   onNext,
   onBack,
 }: Step3Props) {
@@ -160,6 +166,26 @@ export function Step3Personalize({
     if (!isValidHttpUrl(value)) return 'invalid';
     return null;
   }, [mediaHeaderType, headerMediaUrl]);
+
+  const isDocumentHeader = mediaHeaderType === 'document';
+
+  // Seed the filename with the media's file name the first time we
+  // land on a document template, mirroring the inbox picker default.
+  // Only seeds when empty to avoid clobbering a user edit.
+  useEffect(() => {
+    if (isDocumentHeader && !headerFilename) {
+      const seed =
+        defaultDocumentFilename(headerMediaUrl.trim() || template.header_media_url) ?? '';
+      if (seed) onHeaderFilenameChange(seed);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDocumentHeader, template.header_media_url]);
+
+  const headerFilenameError = useMemo<string | null>(() => {
+    if (!isDocumentHeader) return null;
+    if (!headerFilename.trim()) return 'Filename is required — e.g. Company_Profile.pdf.';
+    return null;
+  }, [isDocumentHeader, headerFilename]);
 
   /**
    * A placeholder is "unmapped" if the user hasn't picked either a
@@ -294,6 +320,36 @@ export function Step3Personalize({
                 ? 'A media URL is required to send this template.'
                 : 'Enter a valid http(s) URL.'}
             </p>
+          )}
+          {isDocumentHeader && (
+            <div className="mt-3 space-y-1.5">
+              <label
+                htmlFor="broadcast-document-filename"
+                className="text-muted-foreground mb-1.5 block text-xs font-medium"
+              >
+                Document Filename
+              </label>
+              <Input
+                id="broadcast-document-filename"
+                value={headerFilename}
+                onChange={(e) => onHeaderFilenameChange(e.target.value)}
+                placeholder={
+                  defaultDocumentFilename(
+                    headerMediaUrl.trim() || template.header_media_url
+                  ) || 'e.g. Company_Profile.pdf'
+                }
+                className="border-border bg-muted text-foreground placeholder:text-muted-foreground"
+              />
+              <p className="text-muted-foreground mt-1.5 text-xs">
+                Shown to the recipient as the file name. Used for every
+                recipient in this bulk message.
+              </p>
+              {headerFilenameError && (
+                <p role="alert" className="mt-1.5 text-xs text-amber-300">
+                  {headerFilenameError}
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -457,7 +513,11 @@ export function Step3Personalize({
         </Button>
         <Button
           onClick={onNext}
-          disabled={unmappedKeys.length > 0 || headerMediaError !== null}
+          disabled={
+            unmappedKeys.length > 0 ||
+            headerMediaError !== null ||
+            headerFilenameError !== null
+          }
           className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
         >
           Next

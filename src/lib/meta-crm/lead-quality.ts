@@ -157,7 +157,7 @@ export const LEAD_QUALITY_DEFAULT_VALUE = "Lead";
  * the Workspace column heading).
  */
 export const LEAD_QUALITY_TOOLTIP =
-  "Classify each travel enquiry based on genuine customer interest and booking progress. Picking a status shows the exact Meta event payload for confirmation — nothing is sent until you confirm.";
+  "Select the lead event you want to send to Meta.";
 
 /**
  * Stored display value → canonical CRM event name. Exact,

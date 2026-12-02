@@ -46,6 +46,12 @@ interface BroadcastPayload {
    * falls back to the template's stored URL only when this is empty.
    */
   headerMediaUrl?: string;
+  /**
+   * Recipient-visible file name for DOCUMENT headers. Passed through
+   * as `messageParams.headerFilename`; the builder defaults to the
+   * media URL's file name when omitted.
+   */
+  headerFilename?: string;
 }
 
 interface UseBroadcastSendingReturn {
@@ -451,8 +457,16 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
         headerType === 'video' ||
         headerType === 'document';
       const headerMediaUrl = payload.headerMediaUrl?.trim();
+      const headerFilename = payload.headerFilename?.trim();
       const messageParams =
-        isMediaHeader && headerMediaUrl ? { headerMediaUrl } : undefined;
+        isMediaHeader && (headerMediaUrl || (headerType === 'document' && headerFilename))
+          ? {
+              ...(headerMediaUrl ? { headerMediaUrl } : {}),
+              ...(headerType === 'document' && headerFilename
+                ? { headerFilename }
+                : {}),
+            }
+          : undefined;
 
       for (let i = 0; i < recipients.length; i += SEND_BATCH_SIZE) {
         const batch = recipients.slice(i, i + SEND_BATCH_SIZE);

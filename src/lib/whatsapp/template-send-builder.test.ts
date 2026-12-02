@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildSendComponents } from './template-send-builder';
+import {
+  buildSendComponents,
+  defaultDocumentFilename,
+  sanitizeDocumentFilename,
+  resolveDocumentFilename,
+} from './template-send-builder';
 import type { MessageTemplate } from '@/types';
 
 function row(overrides: Partial<MessageTemplate> = {}): MessageTemplate {
@@ -119,6 +124,7 @@ describe('buildSendComponents — header', () => {
   it('does NOT use the resumable header_handle at send — falls back to the stored link', () => {
     // header_handle is a template-CREATION sample handle, invalid as a
     // send-time media id. The send must use the public link instead.
+    // The recipient-visible filename defaults to the link's basename.
     const components = buildSendComponents(
       row({
         header_type: 'document',
@@ -128,7 +134,7 @@ describe('buildSendComponents — header', () => {
     );
     expect(components[0]).toEqual({
       type: 'header',
-      parameters: [{ type: 'document', document: { link: 'https://x.com/doc.pdf' } }],
+      parameters: [{ type: 'document', document: { link: 'https://x.com/doc.pdf', filename: 'doc.pdf' } }],
     });
   });
 
@@ -273,5 +279,125 @@ describe('buildSendComponents — end-to-end mix', () => {
     // QUICK_REPLY at index 0 doesn't need send-time params, so only the
     // URL button at index 1 emits a component.
     expect((components[2] as { index: string }).index).toBe('1');
+  });
+});
+
+describe('buildSendComponents — document filename', () => {
+  it('defaults the filename to the media URL basename', () => {
+    const components = buildSendComponents(
+      row({
+        header_type: 'document',
+        header_media_url: 'https://cdn.example.com/files/Company_Profile.pdf',
+      }),
+    );
+    expect(components[0]).toEqual({
+      type: 'header',
+      parameters: [
+        {
+          type: 'document',
+          document: {
+            link: 'https://cdn.example.com/files/Company_Profile.pdf',
+            filename: 'Company_Profile.pdf',
+          },
+        },
+      ],
+    });
+  });
+
+  it('prefers an explicit headerFilename over the URL default', () => {
+    const components = buildSendComponents(
+      row({
+        header_type: 'document',
+        header_media_url: 'https://cdn.example.com/files/original.pdf',
+      }),
+      { headerFilename: 'Price_List_Q4.pdf' },
+    );
+    expect(components[0]).toEqual({
+      type: 'header',
+      parameters: [
+        {
+          type: 'document',
+          document: {
+            link: 'https://cdn.example.com/files/original.pdf',
+            filename: 'Price_List_Q4.pdf',
+          },
+        },
+      ],
+    });
+  });
+
+  it('sanitizes traversal and forbidden chars, preserves the extension', () => {
+    const components = buildSendComponents(
+      row({
+        header_type: 'document',
+        header_media_url: 'https://cdn.example.com/files/original.pdf',
+      }),
+      { headerFilename: '../../..\\evil:name?.pdf' },
+    );
+    const doc = (
+      components[0] as {
+        parameters: { document: { filename?: string } }[];
+      }
+    ).parameters[0].document;
+    expect(doc.filename).toBe('evilname.pdf');
+  });
+
+  it('appends the media extension when the custom name has none', () => {
+    const components = buildSendComponents(
+      row({
+        header_type: 'document',
+        header_media_url: 'https://cdn.example.com/files/brochure.pdf',
+      }),
+      { headerFilename: 'Brochure' },
+    );
+    const doc = (
+      components[0] as {
+        parameters: { document: { filename?: string } }[];
+      }
+    ).parameters[0].document;
+    expect(doc.filename).toBe('Brochure.pdf');
+  });
+
+  it('throws on an explicitly empty filename instead of sending nameless', () => {
+    expect(() =>
+      buildSendComponents(
+        row({
+          header_type: 'document',
+          header_media_url: 'https://cdn.example.com/files/a.pdf',
+        }),
+        { headerFilename: '   ' },
+      ),
+    ).toThrow(/must not be empty/);
+  });
+
+  it('ignores headerFilename for image/video headers', () => {
+    const img = buildSendComponents(
+      row({ header_type: 'image', header_media_url: 'https://x.com/s.jpg' }),
+      { headerFilename: 'should-be-ignored.pdf' },
+    );
+    expect(img[0]).toEqual({
+      type: 'header',
+      parameters: [{ type: 'image', image: { link: 'https://x.com/s.jpg' } }],
+    });
+  });
+
+  it('defaultDocumentFilename returns the URL basename or null', () => {
+    expect(defaultDocumentFilename('https://x.com/a/b/Quote.pdf')).toBe('Quote.pdf');
+    expect(defaultDocumentFilename('Quote.pdf')).toBe('Quote.pdf');
+    expect(defaultDocumentFilename('')).toBeNull();
+    expect(defaultDocumentFilename(null)).toBeNull();
+  });
+
+  it('sanitizeDocumentFilename strips dirs and caps length', () => {
+    expect(sanitizeDocumentFilename('C:\\fakepath\\a.pdf', null)).toBe('a.pdf');
+    expect(sanitizeDocumentFilename('...', null)).toBeNull();
+    expect(sanitizeDocumentFilename('noext', 'https://x.com/f.pdf')).toBe('noext.pdf');
+    const long = `${'a'.repeat(300)}.pdf`;
+    expect(sanitizeDocumentFilename(long, null)!.length).toBeLessThanOrEqual(255);
+  });
+
+  it('resolveDocumentFilename falls back to the URL name when unset', () => {
+    expect(resolveDocumentFilename('https://x.com/a/b.pdf')).toBe('b.pdf');
+    expect(resolveDocumentFilename(null)).toBeNull();
   });
 });

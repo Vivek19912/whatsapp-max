@@ -44,6 +44,13 @@ export interface SendTimeParams {
   /** Alternative: send the media by Meta media id (from prior upload). */
   headerMediaId?: string;
   /**
+   * Custom filename for DOCUMENT headers — shown to the recipient
+   * as the file name (e.g. "Company_Profile.pdf"). When omitted the
+   * builder defaults to the media URL's file name. Only used for
+   * `document` headers; ignored for image/video/text.
+   */
+  headerFilename?: string;
+  /**
    * Per-button overrides keyed by the button's index in the
    * template's `buttons` array. Used for URL buttons with a {{1}}
    * suffix and for COPY_CODE buttons whose example you want to
@@ -66,9 +73,104 @@ type MetaSendParameter =
   | { type: 'text'; text: string }
   | { type: 'image'; image: { link?: string; id?: string } }
   | { type: 'video'; video: { link?: string; id?: string } }
-  | { type: 'document'; document: { link?: string; id?: string } }
+  | { type: 'document'; document: { link?: string; id?: string; filename?: string } }
   | { type: 'coupon_code'; coupon_code: string }
   | { type: 'payload'; payload: string };
+
+/** Characters never allowed in a recipient-visible filename. */
+const FILENAME_FORBIDDEN_RE = /[\\/:*?"<>|\x00-\x1f]/g;
+
+/** Fallback extension when a filename has none and none can be inferred. */
+const FALLBACK_DOCUMENT_EXT = '.pdf';
+
+/**
+ * Default document filename derived from a media URL's path
+ * (e.g. `https://cdn/x/Company_Profile.pdf` → `Company_Profile.pdf`).
+ * Returns null when no usable file name can be derived — the caller
+ * decides the fallback (UI shows an editable default; the builder
+ * omits `filename` only when nothing is known).
+ */
+export function defaultDocumentFilename(mediaUrl: string | null | undefined): string | null {
+  if (typeof mediaUrl !== 'string') return null;
+  const trimmed = mediaUrl.trim();
+  if (!trimmed) return null;
+  let path = trimmed;
+  try {
+    path = new URL(trimmed).pathname;
+  } catch {
+    // Not an absolute URL — treat the whole value as a path.
+  }
+  const base = path.split('/').pop()?.trim() ?? '';
+  return base || null;
+}
+
+/**
+ * Sanitize a user-supplied document filename: strip directories and
+ * traversal (`../`, drive letters), drop characters Meta and
+ * filesystems reject, collapse whitespace, cap length. Preserves
+ * the existing extension; if the result has none, the fallback
+ * name's extension is appended. Returns null when nothing usable
+ * remains (caller must reject an explicitly provided empty name).
+ */
+export function sanitizeDocumentFilename(
+  raw: string | null | undefined,
+  fallbackName?: string | null,
+): string | null {
+  if (typeof raw !== 'string') return null;
+  // Strip any directory components / traversal attempts — only the
+  // final segment survives, so `../../x.pdf` becomes `x.pdf`.
+  const segments = raw.split(/[\\/]/);
+  let name = segments[segments.length - 1] ?? '';
+  name = name.replace(FILENAME_FORBIDDEN_RE, '').trim().replace(/\s+/g, ' ');
+  // Remove leading dots (hidden-file / parent-dir tricks).
+  name = name.replace(/^\.+/, '');
+  if (!name) return null;
+  if (name.length > 255) {
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 ? name.slice(dot) : '';
+    name = (ext ? name.slice(0, 255 - ext.length) : name.slice(0, 255)) + ext;
+  }
+  if (!/\.[A-Za-z0-9]{1,10}$/.test(name)) {
+    const fallbackExt = (() => {
+      if (typeof fallbackName !== 'string') return '';
+      const base = fallbackName.split('/').pop() ?? '';
+      const dot = base.lastIndexOf('.');
+      return dot > 0 ? base.slice(dot) : '';
+    })();
+    name += fallbackExt || FALLBACK_DOCUMENT_EXT;
+  }
+  return name;
+}
+
+/**
+ * Resolve the filename for a document header send. An explicitly
+ * provided name wins (invalid ones throw — the UI blocks empty
+ * input, so reaching here means tampering or a bug). Otherwise the
+ * media URL's file name is used. Returns null only when neither
+ * yields a name (id-based send with no explicit name) — in that
+ * case the `filename` key is omitted and Meta's default applies.
+ */
+export function resolveDocumentFilename(
+  mediaUrl: string | null | undefined,
+  headerFilename?: string | null,
+): string | null {
+  const fallback = defaultDocumentFilename(mediaUrl);
+  if (headerFilename !== undefined && headerFilename !== null) {
+    if (headerFilename.trim() === '') {
+      throw new Error(
+        'Document filename must not be empty — provide a file name like "Company_Profile.pdf".'
+      );
+    }
+    const clean = sanitizeDocumentFilename(headerFilename, fallback);
+    if (!clean) {
+      throw new Error(
+        'Document filename is invalid — provide a file name like "Company_Profile.pdf".'
+      );
+    }
+    return clean;
+  }
+  return fallback;
+}
 
 function buildHeaderComponent(
   template: MessageTemplate,
@@ -115,7 +217,16 @@ function buildHeaderComponent(
       `${headerType} header requires a media link or id at send time — set header_media_url on the template or pass headerMediaUrl/headerMediaId.`
     );
   }
-  const mediaPayload: { link?: string; id?: string } = id ? { id } : { link };
+  const mediaPayload: { link?: string; id?: string; filename?: string } = id ? { id } : { link };
+  if (headerType === 'document') {
+    // The exact file name the recipient sees. Defaults to the
+    // stored media's file name; an explicit (validated) name wins.
+    const filename = resolveDocumentFilename(
+      typeof link === 'string' ? link : null,
+      params.headerFilename,
+    );
+    if (filename) mediaPayload.filename = filename;
+  }
   return {
     type: 'header',
     parameters: [

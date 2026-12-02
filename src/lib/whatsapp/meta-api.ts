@@ -417,8 +417,9 @@ export interface SendTemplateMessageArgs {
   /**
    * Structured per-send values. Body variables go in `body`; header
    * text variables in `headerText`; media overrides in
-   * `headerMediaUrl` / `headerMediaId`; URL/COPY_CODE button values
-   * in `buttonParams` keyed by index.
+   * `headerMediaUrl` / `headerMediaId`; the recipient-visible
+   * document file name in `headerFilename`; URL/COPY_CODE button
+   * values in `buttonParams` keyed by index.
    */
   messageParams?: SendTimeParams;
   /** Meta's message_id of the message being replied to. */
@@ -465,6 +466,7 @@ export async function sendTemplateMessage(
       headerText: messageParams?.headerText,
       headerMediaUrl: messageParams?.headerMediaUrl,
       headerMediaId: messageParams?.headerMediaId,
+      headerFilename: messageParams?.headerFilename,
       buttonParams: messageParams?.buttonParams,
     });
     if (components.length > 0) {
