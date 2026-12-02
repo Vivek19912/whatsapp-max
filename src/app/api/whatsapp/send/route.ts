@@ -23,6 +23,16 @@ import { getOrCreateConversation } from '@/lib/conversations/get-or-create'
 // endpoint reuses. This route is a thin adapter: resolve the
 // conversation, delegate, then map `SendMessageError` back onto the
 // dashboard's internal `{ error }` shape.
+
+/**
+ * Cooldown for repeat sends of the SAME template to the SAME thread
+ * via this manual-send route. Blocks double-clicks and rapid
+ * post-failure retries (a Meta 131049 block is extended by instant
+ * retries). Automated bulk/queue flows don't pass through here, and
+ * different templates are unaffected.
+ */
+const TEMPLATE_RESEND_COOLDOWN_MS = 120_000
+
 export async function POST(request: Request) {
   try {
     const guard = await requireAuthenticatedUser()
@@ -178,6 +188,47 @@ export async function POST(request: Request) {
         { error: 'Conversation not found' },
         { status: 404 }
       )
+    }
+
+    // Immediate-repeat guard: the same template to the same thread
+    // within the cooldown window is rejected with 429 instead of
+    // hitting Meta again. This covers double-clicks and, critically,
+    // rapid post-failure retries — e.g. a Meta 131049 engagement
+    // block, where an instant retry can extend the block (the 47s
+    // retry in the Dec 2026 incident). Different templates and
+    // non-template sends are unaffected; other recipients are
+    // unaffected; nothing is disabled globally.
+    if (message_type === 'template' && template_name) {
+      const { data: recentTemplateSends } = await supabase
+        .from('messages')
+        .select('id, created_at')
+        .eq('conversation_id', conversationId)
+        .eq('template_name', template_name)
+        .eq('sender_type', 'agent')
+        .order('created_at', { ascending: false })
+        .limit(1)
+      const last = Array.isArray(recentTemplateSends)
+        ? recentTemplateSends[0]
+        : recentTemplateSends
+      const lastAt =
+        last && typeof (last as { created_at?: unknown }).created_at === 'string'
+          ? Date.parse((last as { created_at: string }).created_at)
+          : NaN
+      if (Number.isFinite(lastAt) && Date.now() - lastAt < TEMPLATE_RESEND_COOLDOWN_MS) {
+        const secsAgo = Math.max(
+          1,
+          Math.round((Date.now() - lastAt) / 1000)
+        )
+        return NextResponse.json(
+          {
+            error:
+              `This template was just sent here ${secsAgo}s ago — wait a moment before resending. ` +
+              `If the previous send shows Failed with a Meta policy block, wait at least 24 hours: ` +
+              `immediate retries can extend the block. Other recipients are unaffected.`,
+          },
+          { status: 429 }
+        )
+      }
     }
 
     // Delegate to the shared send core (validates, sends to Meta with

@@ -190,6 +190,58 @@ export function MessageThread({
   const [templatesByName, setTemplatesByName] = useState<
     Map<string, MessageTemplate>
   >(() => new Map());
+  // Provider error detail for failed outbound messages, keyed by the
+  // local message id. Sourced from `message_delivery_errors` (written
+  // by the webhook intake; RLS-scoped read, fail-safe to empty so a
+  // lookup failure never hides the "Failed" status itself).
+  const [deliveryErrors, setDeliveryErrors] = useState<
+    Map<string, { code: number | null; title: string | null }>
+  >(() => new Map());
+  const deliveryErrorKeyRef = useRef<string>('');
+  useEffect(() => {
+    const failed = messages.filter(
+      (m) =>
+        (m.sender_type === 'agent' || m.sender_type === 'bot') &&
+        m.status === 'failed',
+    );
+    const key = failed.map((m) => m.id).sort().join(',');
+    if (key === deliveryErrorKeyRef.current) return;
+    deliveryErrorKeyRef.current = key;
+    if (failed.length === 0) {
+      setDeliveryErrors(new Map());
+      return;
+    }
+    let cancelled = false;
+    const supabase = createClient();
+    supabase
+      .from('message_delivery_errors')
+      .select('message_id,provider_message_id,code,title')
+      .in(
+        'message_id',
+        failed.map((m) => m.id),
+      )
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (error) {
+          console.error('Failed to fetch delivery errors:', error);
+          return;
+        }
+        const map = new Map<string, { code: number | null; title: string | null }>();
+        for (const row of (data ?? []) as Array<{
+          message_id: string | null;
+          code: number | null;
+          title: string | null;
+        }>) {
+          if (row?.message_id && !map.has(row.message_id)) {
+            map.set(row.message_id, { code: row.code, title: row.title });
+          }
+        }
+        setDeliveryErrors(map);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [messages]);
   useEffect(() => {
     let cancelled = false;
     const supabase = createClient();
@@ -1189,6 +1241,7 @@ export function MessageThread({
                           reactions={msgReactions}
                           currentUserId={user?.id}
                           onToggleReaction={handlePillToggle}
+                          deliveryError={deliveryErrors.get(msg.id) ?? null}
                           template={
                             msg.content_type === "template" && msg.template_name
                               ? (templatesByName.get(msg.template_name) ?? null)

@@ -15,6 +15,10 @@ const messageInserts: Array<Record<string, unknown>> = []
 let existingConversation: Record<string, unknown> | null = null
 let contactRow: Record<string, unknown> | null = null
 let profileRole: string | null = 'owner'
+// Recent same-thread template send seen by the resend-cooldown check
+// (null = no recent send). The mock ignores .eq() filters, so tests
+// set this only when the posted template matches the "recent" row.
+let recentTemplateSendCreatedAt: string | null = null
 // A conversation created during the request becomes retrievable by id —
 // the shared send core re-loads the conversation (with its contact) from
 // just the id, so the mock must model insert-then-select-by-id.
@@ -55,6 +59,17 @@ function makeSupabaseMock() {
           }
         case 'message_templates':
           return { data: null, error: null }
+        case 'messages':
+          // Resend-cooldown lookup: a set toggle simulates a recent
+          // same-thread template send; null means nothing recent.
+          return recentTemplateSendCreatedAt
+            ? {
+                data: [
+                  { id: 'msg-recent', created_at: recentTemplateSendCreatedAt },
+                ],
+                error: null,
+              }
+            : { data: null, error: null }
         default:
           return { data: null, error: null }
       }
@@ -359,5 +374,76 @@ describe('POST /api/whatsapp/send — assignment gate (conversation_id path)', (
     const res = await postContactTemplate()
     expect(res.status).toBe(403)
     expect(sendTemplateMessage).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/whatsapp/send — template resend cooldown', () => {
+  beforeEach(() => {
+    conversationInserts.length = 0
+    messageInserts.length = 0
+    createdConversation = null
+    contactRow = CONTACT
+    profileRole = 'owner'
+    recentTemplateSendCreatedAt = null
+    existingConversation = {
+      id: 'conv-1',
+      account_id: 'acct-1',
+      contact_id: 'contact-1',
+      assigned_agent_id: null,
+      contact: CONTACT,
+    }
+    supabaseMock = makeSupabaseMock()
+    sendTemplateMessage.mockClear()
+  })
+
+  afterEach(() => {
+    vi.clearAllMocks()
+  })
+
+  function postTemplate() {
+    return POST(
+      new Request('http://localhost/api/whatsapp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversation_id: 'conv-1',
+          message_type: 'template',
+          template_name: 'order_update',
+          template_language: 'en_US',
+          template_message_params: { body: ['Acme'] },
+          template_params: ['Acme'],
+        }),
+      }),
+    )
+  }
+
+  it('429s an immediate repeat of the same template (mirrors the 47s incident retry)', async () => {
+    // Same template sent 47s ago in this thread.
+    recentTemplateSendCreatedAt = new Date(Date.now() - 47_000).toISOString()
+    supabaseMock = makeSupabaseMock()
+
+    const res = await postTemplate()
+    const json = await res.json()
+
+    expect(res.status).toBe(429)
+    expect(json.error).toMatch(/just sent here/)
+    expect(json.error).toMatch(/24 hours/)
+    expect(sendTemplateMessage).not.toHaveBeenCalled()
+    expect(messageInserts).toHaveLength(0)
+  })
+
+  it('allows the same template after the cooldown window passes', async () => {
+    recentTemplateSendCreatedAt = new Date(Date.now() - 10 * 60_000).toISOString()
+    supabaseMock = makeSupabaseMock()
+
+    const res = await postTemplate()
+    expect(res.status).toBe(200)
+    expect(sendTemplateMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows the first send when nothing recent exists', async () => {
+    const res = await postTemplate()
+    expect(res.status).toBe(200)
+    expect(sendTemplateMessage).toHaveBeenCalledTimes(1)
   })
 })

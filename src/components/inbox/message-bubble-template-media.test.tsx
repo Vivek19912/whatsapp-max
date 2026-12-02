@@ -364,6 +364,42 @@ describe('WhatsApp-style media template layout (rendered component)', () => {
   });
 });
 
+describe('failed template bubble shows provider explanation', () => {
+  it('renders the 131049 explanation and retry guidance under Failed', () => {
+    const out = renderToStaticMarkup(
+      <MessageBubble
+        message={msg({ status: 'failed' })}
+        deliveryError={{
+          code: 131049,
+          title: 'This message was not delivered to maintain healthy ecosystem engagement.',
+        }}
+      />
+    );
+    expect(out).toContain('Failed');
+    expect(out).toContain('Blocked by Meta (131049)');
+    expect(out).toContain('24 hours');
+  });
+
+  it('renders bare Failed when no provider detail is available', () => {
+    const out = renderToStaticMarkup(
+      <MessageBubble message={msg({ status: 'failed' })} />
+    );
+    expect(out).toContain('Failed');
+    expect(out).not.toContain('Blocked by Meta');
+  });
+
+  it('never marks a failed message as delivered or sent', () => {
+    const out = renderToStaticMarkup(
+      <MessageBubble
+        message={msg({ status: 'failed' })}
+        deliveryError={{ code: 131049, title: 'blocked' }}
+      />
+    );
+    expect(out).not.toContain('Seen');
+    expect(out).not.toContain('Unseen');
+  });
+});
+
 describe('template image top spacing (rendered component)', () => {
   const out = renderToStaticMarkup(
     <MessageBubble

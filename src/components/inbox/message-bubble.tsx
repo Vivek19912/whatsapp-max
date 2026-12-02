@@ -25,6 +25,7 @@ import { MessageReactions } from './message-reactions';
 import { LinkifiedText } from './linkified-text';
 import { linkify } from '@/lib/inbox/linkify';
 import { normalizeSupabaseStorageUrl } from '@/lib/supabase/storage-host';
+import { explainDeliveryError } from '@/lib/whatsapp/delivery-error-explainer';
 
 /** Phase 6A: display stored old-host Supabase URLs on the new host. */
 function displayMediaUrl(url: string | null | undefined): string {
@@ -39,6 +40,12 @@ interface MessageBubbleProps {
   reactions?: MessageReaction[];
   currentUserId?: string;
   onToggleReaction?: (emoji: string) => void;
+  /**
+   * Provider error detail for failed outbound messages (from
+   * `message_delivery_errors`). Renders a short explanation under
+   * the Failed status instead of leaving the user with no recourse.
+   */
+  deliveryError?: { code: number | null; title: string | null } | null;
   /**
    * Approved-template header fallback for `content_type === 'template'`
    * rows (see resolveTemplateHeaderMedia). The thread provides it from
@@ -851,6 +858,7 @@ export function MessageBubble({
   reactions,
   currentUserId,
   onToggleReaction,
+  deliveryError,
   template,
 }: MessageBubbleProps) {
   const isAgent =
@@ -874,9 +882,17 @@ export function MessageBubble({
   const templateHeader =
     message.content_type === 'template'
       ? resolveTemplateHeaderMedia(message, template)
-      : null;
-  const isTemplateMedia =
+      : null;  const isTemplateMedia =
     templateHeader?.kind === 'image' || templateHeader?.kind === 'video';
+
+  // Provider error explanation for failed outbound messages. The
+  // "Failed" status is preserved verbatim; this only adds the *why*
+  // (e.g. Meta 131049 engagement block + 24h retry guidance) so the
+  // user doesn't hammer resend into an extending policy block.
+  const failureNote =
+    isAgent && message.status === 'failed' && deliveryError
+      ? explainDeliveryError(deliveryError.code, deliveryError.title)
+      : null;
 
   // Row alignment + width cap are owned by <MessageActions> so its hover
   // group matches the bubble's content area, not the full row.
@@ -977,6 +993,33 @@ export function MessageBubble({
             </>
           )}
         </div>
+        {failureNote && (
+          <div
+            className={cn(
+              'mt-0.5 px-1 text-right',
+              isTemplateMedia ? 'px-2 pb-1.5' : undefined
+            )}
+          >
+            <p
+              className={cn(
+                'text-[10px] font-medium',
+                isSticker ? 'text-muted-foreground' : 'text-primary-foreground/80'
+              )}
+              title={failureNote.detail}
+            >
+              {failureNote.label}
+            </p>
+            <p
+              className={cn(
+                'text-[10px]',
+                isSticker ? 'text-muted-foreground/80' : 'text-primary-foreground/60'
+              )}
+              title={failureNote.detail}
+            >
+              {failureNote.retryNote}
+            </p>
+          </div>
+        )}
       </div>
       {reactions && reactions.length > 0 && onToggleReaction && (
         <MessageReactions
