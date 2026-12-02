@@ -188,6 +188,10 @@ export async function PATCH(
         header_content: payload.header_content ?? null,
         header_media_url: payload.header_media_url ?? null,
         header_handle: payload.header_handle ?? null,
+        // Template-level document filename (local metadata only —
+        // never part of Meta's edit payload). Validated when the
+        // header is a document by validateTemplatePayload.
+        header_filename: payload.header_filename ?? null,
         body_text: payload.body_text,
         footer_text: payload.footer_text ?? null,
         buttons: payload.buttons ?? null,

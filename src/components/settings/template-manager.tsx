@@ -54,6 +54,10 @@ import type {
 import { templateStatusConfig } from '@/lib/template-status';
 import { normalizeSupabaseStorageUrl } from '@/lib/supabase/storage-host';
 import {
+  defaultDocumentFilename,
+  sanitizeDocumentFilename,
+} from '@/lib/whatsapp/document-filename';
+import {
   extractVariableIndices,
   TEMPLATE_LIMITS,
 } from '@/lib/whatsapp/template-validators';
@@ -76,6 +80,8 @@ interface TemplateFormData {
   header_content: string;
   header_media_url: string;
   header_sample: string;
+  /** Recipient-visible file name for DOCUMENT headers (template-level metadata). */
+  header_filename: string;
   body_text: string;
   body_samples: string[];
   footer_text: string;
@@ -90,6 +96,7 @@ const emptyForm: TemplateFormData = {
   header_content: '',
   header_media_url: '',
   header_sample: '',
+  header_filename: '',
   body_text: '',
   body_samples: [],
   footer_text: '',
@@ -305,6 +312,20 @@ export function TemplateManager() {
     [form.header_format, form.header_content],
   );
 
+  // Document Filename is template-level metadata: required whenever
+  // the header is a document, validated with the same sanitizer the
+  // send builder uses (so what you see is what the recipient gets).
+  const docFilenameError = useMemo(() => {
+    if (form.header_format !== 'document') return null;
+    if (!form.header_filename.trim()) {
+      return 'Document Filename is required — e.g. Company_Profile.pdf.';
+    }
+    if (!sanitizeDocumentFilename(form.header_filename, form.header_media_url)) {
+      return 'Document Filename is invalid — use a file name like "Company_Profile.pdf".';
+    }
+    return null;
+  }, [form.header_format, form.header_filename, form.header_media_url]);
+
   // Resize body_samples so it always has exactly bodyVarCount entries.
   // (We mutate via setForm in an effect so React owns the state.)
   useEffect(() => {
@@ -364,6 +385,13 @@ export function TemplateManager() {
         form.header_format !== 'none' && form.header_format !== 'text'
           ? form.header_media_url.trim() || undefined
           : undefined,
+      // Template-level document filename (local metadata only — the
+      // Meta creation payload ignores it). Only meaningful for
+      // document headers; cleared for every other format.
+      header_filename:
+        form.header_format === 'document'
+          ? form.header_filename.trim() || undefined
+          : undefined,
       body_text: form.body_text.trim(),
       footer_text: form.footer_text.trim() || undefined,
       buttons: form.buttons.length > 0 ? form.buttons : undefined,
@@ -393,6 +421,16 @@ export function TemplateManager() {
       header_content: template.header_content ?? '',
       header_media_url: template.header_media_url ?? '',
       header_sample: template.sample_values?.header?.[0] ?? '',
+      // Recover the original uploaded name for legacy document
+      // templates (no re-upload needed): the saved value wins, else
+      // the media URL basename with generated storage prefixes
+      // stripped. The user can adjust it here before re-submitting.
+      header_filename:
+        headerFormat === 'document'
+          ? (template.header_filename ??
+            defaultDocumentFilename(template.header_media_url) ??
+            '')
+          : '',
       body_text: template.body_text,
       body_samples: template.sample_values?.body ?? [],
       footer_text: template.footer_text ?? '',
@@ -431,6 +469,12 @@ export function TemplateManager() {
     // The form is preserved so the user can retry after it finishes.
     if (uploadingDoc) {
       toast.error('Wait for the PDF upload to finish before submitting.');
+      return;
+    }
+    // Document headers require a valid template-level filename —
+    // configured once here, reused on every send automatically.
+    if (docFilenameError) {
+      toast.error(docFilenameError);
       return;
     }
     try {
@@ -737,7 +781,15 @@ export function TemplateManager() {
       if (previousPath && previousPath !== path) void deleteStagedDoc(previousPath);
       setDocPath(path);
       setDocSource('upload');
-      setForm((f) => ({ ...f, header_media_url: publicUrl }));
+      setForm((f) => ({
+        ...f,
+        header_media_url: publicUrl,
+        // Default the template-level filename to the ORIGINAL
+        // uploaded name (never the staged storage URL basename,
+        // which carries a generated timestamp prefix). Only fills
+        // when empty so a typed value is never clobbered.
+        header_filename: f.header_filename.trim() ? f.header_filename : file.name,
+      }));
       toast.success('PDF uploaded.');
     } catch (err) {
       // Preserve the previous staged reference (if any) and every
@@ -1293,12 +1345,49 @@ export function TemplateManager() {
                         <Input
                           placeholder="https://… (paste a public document link)"
                           value={form.header_media_url}
-                          onChange={(e) =>
-                            setForm({ ...form, header_media_url: e.target.value })
-                          }
+                          onChange={(e) => {
+                            const url = e.target.value;
+                            setForm((f) => ({
+                              ...f,
+                              header_media_url: url,
+                              // Seed from the pasted link's basename when
+                              // empty (never clobbers a typed value).
+                              header_filename: f.header_filename.trim()
+                                ? f.header_filename
+                                : (defaultDocumentFilename(url) ?? f.header_filename),
+                            }));
+                          }}
                           className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
                         />
                       )}
+                      <div className="space-y-1.5">
+                        <Label
+                          htmlFor="template-document-filename"
+                          className="text-muted-foreground"
+                        >
+                          Document Filename
+                        </Label>
+                        <Input
+                          id="template-document-filename"
+                          aria-label="Document Filename"
+                          placeholder="e.g. Company_Profile.pdf"
+                          value={form.header_filename}
+                          onChange={(e) =>
+                            setForm({ ...form, header_filename: e.target.value })
+                          }
+                          className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
+                        />
+                        <p className="text-[11px] text-muted-foreground leading-relaxed">
+                          Shown to the recipient as the file name on every
+                          send of this template. Saved once with the
+                          template — you won&apos;t be asked for it again.
+                        </p>
+                        {docFilenameError && (
+                          <p role="alert" className="text-xs text-red-400">
+                            {docFilenameError}
+                          </p>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     <Input
@@ -1539,6 +1628,7 @@ export function TemplateManager() {
               disabled={
                 submitting ||
                 uploadingDoc ||
+                docFilenameError !== null ||
                 form.category === 'Authentication'
               }
               className="bg-primary hover:bg-primary/90 text-primary-foreground"

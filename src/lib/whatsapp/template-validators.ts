@@ -20,6 +20,7 @@ import type {
   TemplateButton,
   TemplateSampleValues,
 } from '@/types';
+import { sanitizeDocumentFilename } from './document-filename';
 
 export const TEMPLATE_LIMITS = {
   bodyMaxLength: 1024,
@@ -42,10 +43,39 @@ export interface TemplatePayload {
   header_content?: string;
   header_media_url?: string;
   header_handle?: string;
+  /**
+   * Recipient-visible file name for DOCUMENT headers. Template-level
+   * metadata only — persisted on the local row, never included in
+   * Meta's template-creation payload. Required (and validated) when
+   * `header_type` is `document`.
+   */
+  header_filename?: string;
   body_text: string;
   footer_text?: string;
   buttons?: TemplateButton[];
   sample_values?: TemplateSampleValues;
+}
+
+/**
+ * Validate the template-level document filename. Required whenever
+ * the header is a document: it must sanitize to a usable
+ * `*.pdf`-style name. Non-document headers ignore it.
+ */
+export function validateDocumentFilename(
+  payload: Pick<TemplatePayload, 'header_type' | 'header_filename'>,
+): string | null {
+  if (payload.header_type !== 'document') return null;
+  const raw = payload.header_filename;
+  if (!raw || !raw.trim()) {
+    throw new Error('Document Filename is required for document headers.');
+  }
+  const clean = sanitizeDocumentFilename(raw, null);
+  if (!clean) {
+    throw new Error(
+      'Document Filename is invalid — use a file name like "Company_Profile.pdf".',
+    );
+  }
+  return clean;
 }
 
 export function validateTemplateName(name: string): void {
@@ -119,7 +149,7 @@ export interface HeaderValidationResult {
 export function validateHeader(
   payload: Pick<
     TemplatePayload,
-    'header_type' | 'header_content' | 'header_media_url' | 'header_handle'
+    'header_type' | 'header_content' | 'header_media_url' | 'header_handle' | 'header_filename'
   >,
 ): HeaderValidationResult {
   const { header_type, header_content, header_media_url, header_handle } = payload;
@@ -152,6 +182,12 @@ export function validateHeader(
     throw new Error(
       `${header_type} header requires either a public sample URL (header_media_url) or a Resumable Upload handle (header_handle).`,
     );
+  }
+  // Document headers carry a template-level filename (local metadata
+  // only — never sent to Meta at creation). Required so every later
+  // send can use it without asking the user again.
+  if (header_type === 'document') {
+    validateDocumentFilename(payload);
   }
   if (header_media_url) {
     try {

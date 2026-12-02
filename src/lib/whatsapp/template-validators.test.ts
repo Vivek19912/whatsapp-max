@@ -115,6 +115,38 @@ describe('validateHeader', () => {
       }),
     ).toThrow(/valid URL/);
   });
+  it('document header requires a filename', () => {
+    expect(() =>
+      validateHeader({
+        header_type: 'document',
+        header_media_url: 'https://example.com/a.pdf',
+      }),
+    ).toThrow(/Document Filename is required/);
+    expect(() =>
+      validateHeader({
+        header_type: 'document',
+        header_media_url: 'https://example.com/a.pdf',
+        header_filename: '   ',
+      }),
+    ).toThrow(/Document Filename is required/);
+  });
+  it('document header accepts a valid filename', () => {
+    expect(() =>
+      validateHeader({
+        header_type: 'document',
+        header_media_url: 'https://example.com/a.pdf',
+        header_filename: 'Company_Profile.pdf',
+      }),
+    ).not.toThrow();
+  });
+  it('non-document headers ignore the filename', () => {
+    expect(() =>
+      validateHeader({
+        header_type: 'image',
+        header_media_url: 'https://example.com/img.jpg',
+      }),
+    ).not.toThrow();
+  });
 });
 
 describe('validateButtons', () => {

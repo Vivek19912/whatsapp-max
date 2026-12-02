@@ -22,13 +22,16 @@ import {
   Loader2,
 } from "lucide-react";
 import { extractVariableIndices } from "@/lib/whatsapp/template-validators";
-import { defaultDocumentFilename } from "@/lib/whatsapp/template-send-builder";
 
 export interface TemplateSendValues {
   body: string[];
   headerText?: string;
   buttonParams?: Record<number, string>;
-  /** Recipient-visible file name for DOCUMENT headers. */
+  /**
+   * Per-send filename override (API/back-compat only). No sending UI
+   * collects this anymore — document templates use their saved
+   * `header_filename` automatically.
+   */
   headerFilename?: string;
 }
 
@@ -50,49 +53,6 @@ interface UrlButtonSlot {
   index: number;
   text: string;
   url: string;
-}
-
-/**
- * Editable recipient-visible file name for DOCUMENT headers.
- * Purely presentational: validation gating lives with the caller
- * (Next/Confirm stays disabled until the name is non-empty).
- */
-export function DocumentFilenameField({
-  value,
-  defaultName,
-  onChange,
-  error,
-  id = 'document-filename',
-}: {
-  value: string;
-  /** Suggested name (usually derived from the media URL). Shown as placeholder. */
-  defaultName: string | null;
-  onChange: (value: string) => void;
-  error?: string | null;
-  id?: string;
-}) {
-  return (
-    <div className="space-y-1.5">
-      <Label htmlFor={id} className="text-xs text-popover-foreground">
-        Document Filename
-      </Label>
-      <Input
-        id={id}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={defaultName || 'e.g. Company_Profile.pdf'}
-        className="border-border bg-muted text-foreground placeholder:text-muted-foreground"
-      />
-      <p className="text-[11px] text-muted-foreground">
-        Shown to the recipient as the file name.
-      </p>
-      {error ? (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
-    </div>
-  );
 }
 
 /**
@@ -130,7 +90,6 @@ export function TemplatePicker({
   const [params, setParams] = useState<string[]>([]);
   const [headerText, setHeaderText] = useState<string>("");
   const [buttonParams, setButtonParams] = useState<Record<number, string>>({});
-  const [headerFilename, setHeaderFilename] = useState<string>("");
 
   useEffect(() => {
     if (!open) return;
@@ -181,7 +140,6 @@ export function TemplatePicker({
     setParams([]);
     setHeaderText("");
     setButtonParams({});
-    setHeaderFilename("");
   }
 
   function handleOpenChange(next: boolean) {
@@ -191,12 +149,10 @@ export function TemplatePicker({
 
   function pickTemplate(template: MessageTemplate) {
     const slots = collectVariableSlots(template);
-    const isDocument = template.header_type === "document";
     const noInputsNeeded =
       slots.bodyVars.length === 0 &&
       slots.headerVarCount === 0 &&
-      slots.urlButtonSlots.length === 0 &&
-      !isDocument;
+      slots.urlButtonSlots.length === 0;
     if (noInputsNeeded) {
       onSelect(template, { body: [] });
       handleOpenChange(false);
@@ -206,11 +162,6 @@ export function TemplatePicker({
     setParams(new Array(slots.bodyVars.length).fill(""));
     setHeaderText("");
     setButtonParams({});
-    // Default to the stored media's file name so the common case
-    // needs no typing; the user can still edit it below.
-    setHeaderFilename(
-      isDocument ? (defaultDocumentFilename(template.header_media_url) ?? "") : ""
-    );
   }
 
   function confirm() {
@@ -222,9 +173,8 @@ export function TemplatePicker({
         Object.entries(buttonParams).map(([k, v]) => [Number(k), v.trim()]),
       );
     }
-    if (selected.header_type === "document") {
-      values.headerFilename = headerFilename.trim();
-    }
+    // No filename collection here: document templates use their saved
+    // `header_filename` automatically via the send builder.
     onSelect(selected, values);
     handleOpenChange(false);
   }
@@ -233,7 +183,6 @@ export function TemplatePicker({
     () => (selected ? collectVariableSlots(selected) : null),
     [selected],
   );
-  const isDocumentSelected = selected?.header_type === "document";
   const canConfirm =
     !!selected &&
     !!slots &&
@@ -241,8 +190,7 @@ export function TemplatePicker({
     (slots.headerVarCount === 0 || headerText.trim().length > 0) &&
     slots.urlButtonSlots.every(
       (s) => (buttonParams[s.index] ?? "").trim().length > 0,
-    ) &&
-    (!isDocumentSelected || headerFilename.trim().length > 0);
+    );
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -331,18 +279,6 @@ export function TemplatePicker({
                   className="border-border bg-muted text-foreground placeholder:text-muted-foreground"
                 />
               </div>
-            )}
-            {isDocumentSelected && (
-              <DocumentFilenameField
-                value={headerFilename}
-                defaultName={defaultDocumentFilename(selected.header_media_url)}
-                onChange={setHeaderFilename}
-                error={
-                  headerFilename.trim().length === 0
-                    ? "Filename is required — e.g. Company_Profile.pdf."
-                    : null
-                }
-              />
             )}
             {slots?.bodyVars.map((v, i) => (
               <div key={v} className="space-y-1">

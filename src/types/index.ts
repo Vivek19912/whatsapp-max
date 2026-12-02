@@ -350,6 +350,12 @@ export interface MessageTemplate {
   header_content?: string;
   header_handle?: string;
   header_media_url?: string;
+  /**
+   * Recipient-visible file name for DOCUMENT headers, configured once
+   * in the template dialog and saved per template (migration 191).
+   * Used automatically on every send; never sent to Meta at creation.
+   */
+  header_filename?: string | null;
   body_text: string;
   footer_text?: string;
   buttons?: TemplateButton[];

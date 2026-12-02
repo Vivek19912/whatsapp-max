@@ -394,4 +394,62 @@ describe("sendTemplateMessage — document filename", () => {
       /must not be empty/,
     );
   });
+
+  it("uses the template saved header_filename automatically", async () => {
+    let captured: { body: Record<string, never> } | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        captured = { body: JSON.parse(String(init.body)) as Record<string, never> };
+        return new Response(JSON.stringify({ messages: [{ id: "wamid.DOC" }] }), {
+          status: 200,
+        });
+      }),
+    );
+    await sendTemplateMessage({
+      phoneNumberId: "test-phone",
+      accessToken: "test-token",
+      to: "1234567890",
+      templateName: "doc_tpl",
+      language: "en_US",
+      template: { ...docTemplate(), header_filename: "Company_Profile.pdf" },
+      messageParams: { body: ["John"] },
+    });
+    const components = (
+      captured!.body as unknown as {
+        template: { components: { parameters: { document: { filename?: string } }[] }[] };
+      }
+    ).template.components;
+    expect(components[0].parameters[0].document.filename).toBe(
+      "Company_Profile.pdf",
+    );
+  });
+
+  it("an explicit headerFilename overrides the saved name", async () => {
+    let captured: { body: Record<string, never> } | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        captured = { body: JSON.parse(String(init.body)) as Record<string, never> };
+        return new Response(JSON.stringify({ messages: [{ id: "wamid.DOC" }] }), {
+          status: 200,
+        });
+      }),
+    );
+    await sendTemplateMessage({
+      phoneNumberId: "test-phone",
+      accessToken: "test-token",
+      to: "1234567890",
+      templateName: "doc_tpl",
+      language: "en_US",
+      template: { ...docTemplate(), header_filename: "Company_Profile.pdf" },
+      messageParams: { body: ["John"], headerFilename: "Override.pdf" },
+    });
+    const components = (
+      captured!.body as unknown as {
+        template: { components: { parameters: { document: { filename?: string } }[] }[] };
+      }
+    ).template.components;
+    expect(components[0].parameters[0].document.filename).toBe("Override.pdf");
+  });
 });

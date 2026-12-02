@@ -890,7 +890,7 @@ async function prepareRowVariables(
 
   const { data: templateRow } = await db
     .from("message_templates")
-    .select("header_type, header_content, header_media_url, body_text, buttons, status")
+    .select("header_type, header_content, header_media_url, header_filename, body_text, buttons, status")
     .eq("account_id", row.account_id)
     .eq("name", row.template_name)
     .eq("language", row.template_language)

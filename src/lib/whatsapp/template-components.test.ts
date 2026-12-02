@@ -101,6 +101,17 @@ describe('buildMetaTemplatePayload', () => {
     });
   });
 
+  it('never leaks the template-level header_filename into Meta components', () => {
+    const payload = buildMetaTemplatePayload({
+      ...base,
+      header_type: 'document',
+      header_media_url: 'https://example.com/terms.pdf',
+      header_filename: 'Company_Profile.pdf',
+    });
+    expect(JSON.stringify(payload)).not.toContain('Company_Profile.pdf');
+    expect(JSON.stringify(payload)).not.toContain('header_filename');
+  });
+
   it('emits footer when present, skips when empty', () => {
     const withFooter = buildMetaTemplatePayload({
       ...base,

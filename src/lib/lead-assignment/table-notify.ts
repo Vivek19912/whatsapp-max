@@ -625,7 +625,7 @@ async function sendAssignmentWhatsapp(
   const { data: templateRow } = await db
     .from("message_templates")
     .select(
-      "name, status, language, body_text, header_type, header_content, header_media_url, buttons",
+      "name, status, language, body_text, header_type, header_content, header_media_url, header_filename, buttons",
     )
     .eq("account_id", accountId)
     .eq("name", templateName)
@@ -724,7 +724,7 @@ function guessAssignmentMediaMime(
 
 function assignmentTemplateMedia(template: Pick<
   MessageTemplate,
-  "header_type" | "header_media_url"
+  "header_type" | "header_media_url" | "header_filename"
 >): { media_url: string; media_mime_type: string | null; media_file_name: string | null } | null {
   const headerType = template.header_type;
   const url =
@@ -736,9 +736,15 @@ function assignmentTemplateMedia(template: Pick<
     url !== ""
   ) {
     const lower = url.toLowerCase().split("?")[0];
+    // Prefer the template's saved filename (configure-once); fall
+    // back to the URL basename for legacy rows without one.
+    const savedName =
+      typeof template.header_filename === "string"
+        ? template.header_filename.trim()
+        : "";
     const fileName =
       headerType === "document"
-        ? lower.split("/").pop()?.split("%2F").pop() || "Attachment"
+        ? savedName || lower.split("/").pop()?.split("%2F").pop() || "Attachment"
         : null;
     return {
       media_url: url,

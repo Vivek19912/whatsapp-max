@@ -401,3 +401,73 @@ describe('buildSendComponents — document filename', () => {
     expect(resolveDocumentFilename(null)).toBeNull();
   });
 });
+
+describe('buildSendComponents — saved template filename (configure-once)', () => {
+  it('uses the template saved header_filename with no per-send input', () => {
+    const components = buildSendComponents(
+      row({
+        header_type: 'document',
+        header_media_url: 'https://cdn.test/account-1/1796237187116-original.pdf',
+        header_filename: 'Company_Profile.pdf',
+      }),
+    );
+    expect(components[0]).toEqual({
+      type: 'header',
+      parameters: [
+        {
+          type: 'document',
+          document: {
+            link: 'https://cdn.test/account-1/1796237187116-original.pdf',
+            filename: 'Company_Profile.pdf',
+          },
+        },
+      ],
+    });
+  });
+
+  it('strips the storage prefix for legacy rows with no saved name', () => {
+    const components = buildSendComponents(
+      row({
+        header_type: 'document',
+        header_media_url: 'https://cdn.test/account-1/1796237187116-original.pdf',
+      }),
+    );
+    const doc = (
+      components[0] as {
+        parameters: { document: { filename?: string } }[];
+      }
+    ).parameters[0].document;
+    expect(doc.filename).toBe('original.pdf');
+  });
+
+  it('an explicit per-send override still wins over the saved name', () => {
+    const components = buildSendComponents(
+      row({
+        header_type: 'document',
+        header_media_url: 'https://cdn.test/f.pdf',
+        header_filename: 'Company_Profile.pdf',
+      }),
+      { headerFilename: 'Override.pdf' },
+    );
+    const doc = (
+      components[0] as {
+        parameters: { document: { filename?: string } }[];
+      }
+    ).parameters[0].document;
+    expect(doc.filename).toBe('Override.pdf');
+  });
+
+  it('different templates keep their own saved filenames', () => {
+    const a = buildSendComponents(
+      row({ header_type: 'document', header_media_url: 'https://x/a.pdf', header_filename: 'A.pdf' }),
+    );
+    const b = buildSendComponents(
+      row({ header_type: 'document', header_media_url: 'https://x/b.pdf', header_filename: 'B.pdf' }),
+    );
+    const name = (c: ReturnType<typeof buildSendComponents>) =>
+      (c[0] as { parameters: { document: { filename?: string } }[] })
+        .parameters[0].document.filename;
+    expect(name(a)).toBe('A.pdf');
+    expect(name(b)).toBe('B.pdf');
+  });
+});

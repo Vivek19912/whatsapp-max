@@ -231,6 +231,13 @@ export async function POST() {
         // Account tenancy + user audit, same split as the submit
         // route. account_id is NOT NULL on message_templates
         // post-017, so an INSERT without it errors.
+        //
+        // NOTE: `header_filename` is deliberately absent here. It is
+        // template-level local metadata (configure-once in the
+        // dialog), Meta never returns it, and this upsert must never
+        // null it out — updates leave the saved value untouched and
+        // inserts default it to NULL (send falls back to the URL
+        // basename until the user sets one via Edit).
         account_id: accountId,
         user_id: userId,
         name: t.name,
