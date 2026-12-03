@@ -2,7 +2,7 @@
  * Call Recorder (CallVault) APK distribution.
  *
  * One permanent, version-independent download endpoint:
- *   https://whatsappmax.in/download/call-recorder
+ *   https://leadfix.in/download/call-recorder
  * Publishing a newer approved release means replacing the artifact
  * behind this endpoint — the QR code and the Download button never
  * change. Both encode/link this exact URL (never a version-specific
@@ -12,7 +12,7 @@
 export const CALL_RECORDER_DOWNLOAD_PATH = '/download/call-recorder';
 
 /** Canonical production host — the fallback when the site URL env is unset. */
-export const CALL_RECORDER_PRODUCTION_HOST = 'https://whatsappmax.in';
+export const CALL_RECORDER_PRODUCTION_HOST = 'https://leadfix.in';
 
 /**
  * Public origin of this deployment. Never localhost: when

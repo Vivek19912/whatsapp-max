@@ -17,17 +17,17 @@ describe("call recorder download URL", () => {
   });
 
   it("builds the production URL from the configured site URL", () => {
-    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://whatsappmax.in");
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://leadfix.in");
     expect(callRecorderDownloadUrl()).toBe(
-      "https://whatsappmax.in/download/call-recorder",
+      "https://leadfix.in/download/call-recorder",
     );
   });
 
   it("trims whitespace and trailing slashes from the site URL", () => {
-    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "  https://whatsappmax.in/// ");
-    expect(callRecorderSiteUrl()).toBe("https://whatsappmax.in");
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "  https://leadfix.in/// ");
+    expect(callRecorderSiteUrl()).toBe("https://leadfix.in");
     expect(callRecorderDownloadUrl()).toBe(
-      "https://whatsappmax.in/download/call-recorder",
+      "https://leadfix.in/download/call-recorder",
     );
   });
 
@@ -42,7 +42,7 @@ describe("call recorder download URL", () => {
   });
 
   it("carries no version segment, so APK updates never change the QR", () => {
-    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://whatsappmax.in");
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://leadfix.in");
     expect(callRecorderDownloadUrl()).not.toMatch(/\d+\.\d+\.\d+/);
   });
 });
