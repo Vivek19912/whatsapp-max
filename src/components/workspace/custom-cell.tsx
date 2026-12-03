@@ -41,9 +41,8 @@ import {
   type SelectChip,
 } from "@/lib/flows/workspace-select-chips";
 import { defaultBusinessValue, isLeadQualityField } from "@/lib/flows/workspace-defaults";
-import { LEAD_QUALITY_OPTIONS, buildCrmEventsUrl, leadQualityToEvent, serializeCrmRequestBody, type CrmRequestBody } from "@/lib/meta-crm/lead-quality";
+import { LEAD_QUALITY_OPTIONS, leadQualityToEvent, serializeCrmRequestBody, type CrmRequestBody } from "@/lib/meta-crm/lead-quality";
 import { TextCellPopover } from "./text-cell-popover";
-import { MetaPayloadDialog } from "./meta-payload-dialog";
 
 /**
  * Visible Lead Quality dropdown options: Interested and Booked are
@@ -60,6 +59,9 @@ export const LEAD_QUALITY_DROPDOWN_OPTIONS: readonly string[] =
  * Pretty-print the EXACT wire bytes of a previewed request body
  * (re-indent the serialized form, preserving the numeric-when-safe
  * `lead_id` encoding). Returns null when the body is malformed.
+ *
+ * Kept for diagnostics tooling; the Workspace dropdown no longer
+ * shows payload previews (select sends directly).
  */
 export function prettyWireJson(body: CrmRequestBody): string | null {
   try {
@@ -276,15 +278,20 @@ export const CRM_TABLE_READONLY_OPTION_HINT =
  * queued — so Sent/Queued badges track the real ledger across
  * refreshes, tabs, and salespeople.
  *
- * Workspace is the only user-facing entry point for submitting a
- * historical event to a new dataset: clicking an option whose
- * current-dataset status is Not sent looks up the historical sent
- * occurrence (if any) and offers a confirmation dialog. Confirming
- * submits ONLY that occurrence to the current dataset via the
- * audited destination-specific delivery path. The original ledger
- * row is never modified. Selecting an already-sent option never
- * submits. New transitions with no history keep the normal
- * status-save + auto-send path.
+ * Selecting an option sends DIRECTLY: the status saves through
+ * the existing send-free path and a single backend call prepares
+ * the exact payload server-side, claims one delivery, and
+ * schedules submission. No payload preview, no confirmation
+ * dialog, no JSON shown. Duplicate protection stays server-side
+ * (ledger identity + atomic claim + unique collapse), so double
+ * clicks, retries, and concurrent taps can never submit twice.
+ *
+ * Workspace is the only user-initiated entry point for submitting
+ * a historical event to a new dataset: clicking an option whose
+ * current-dataset status is Not sent submits ONLY that occurrence
+ * to the current dataset via the audited destination-specific
+ * delivery path. The original ledger row is never modified.
+ * Selecting an already-sent option never submits.
  */
 function LeadQualitySelect({
   field,
@@ -302,14 +309,9 @@ function LeadQualitySelect({
   saving: boolean;
   /**
    * Persist the pick; resolves when the save (and its outcome) settles.
-   * `previewToken` submits the exact previewed payload (status change
-   * confirm path); `withoutSend` forces a send-free save for gated
-   * previews. Throws with the server message on failure.
+   * Throws with the server message on failure.
    */
-  onPick: (
-    value: string | null,
-    opts?: { previewToken?: string; withoutSend?: boolean },
-  ) => Promise<unknown>;
+  onPick: (value: string | null) => Promise<unknown>;
   /**
    * Locked mode: the originating table is not selected for Meta
    * CRM events. Renders the saved badge plus recorded delivery
@@ -321,37 +323,8 @@ function LeadQualitySelect({
   const [open, setOpen] = useState(false);
   const [states, setStates] = useState<Record<string, string>>({});
   const [optionQuery, setOptionQuery] = useState("");
-  const [confirm, setConfirm] = useState<null | {
-    /** replay: historical occurrence → new dataset. first: first delivery. transition: unsaved status change. */
-    mode: "replay" | "first" | "transition";
-    value: string;
-    eventName: string;
-    originalEventId: string | null;
-    fromQuality: string | null;
-    toQuality: string | null;
-    eventTime: string | null;
-    metaLeadId: string | null;
-    leadName: string | null;
-    tableName: string | null;
-    originalDatasetId: string | null;
-    destinationDatasetId: string;
-    /** Signed preview token binding the exact payload below. */
-    previewToken: string | null;
-    /** Pretty-printed EXACT wire JSON (null when preparation failed). */
-    requestBodyJson: string | null;
-    payloadHash: string | null;
-    deliveryType: string;
-    occurrenceIso: string | null;
-    /** Preparation failure (confirm is disabled until retried). */
-    payloadError: string | null;
-    /** True while the exact payload is being prepared. */
-    preparing: boolean;
-  }>(null);
-  const [activating, setActivating] = useState(false);
   const [sending, setSending] = useState(false);
-  const activatingRef = useRef(false);
-  /** Guards late prepare responses after cancel/retry. */
-  const prepareSeqRef = useRef(0);
+  const sendingRef = useRef(false);
 
   const fetchStates = useCallback(async () => {
     try {
@@ -432,9 +405,21 @@ function LeadQualitySelect({
    * EXACT previewed bytes through the signed preview token.
    * Cancel writes nothing and sends nothing.
    */
+  /**
+   * Single entry point for every Lead Quality activation — mouse,
+   * touch, or keyboard. Uses an explicit click/item handler (not
+   * onValueChange alone) so clicking the already-selected Not sent
+   * option still initiates submission. Guarded so one click can
+   * never create two submissions.
+   *
+   * No payload preview, no confirmation: selecting persists the
+   * status and submits through the single-operation direct-send
+   * endpoint, which prepares the exact payload server-side and
+   * claims one deduplicated delivery. Already-recorded options
+   * report their status instead of submitting.
+   */
   async function handleActivate(value: string): Promise<void> {
-    if (activatingRef.current || sending || saving) return;
-    if (confirm) return;
+    if (sendingRef.current || sending || saving) return;
     if (value === "__clear__") {
       await onPick(null);
       void fetchStates();
@@ -446,14 +431,8 @@ function LeadQualitySelect({
       void fetchStates();
       return;
     }
-    // A different value is a genuine transition: prepare the exact
-    // payload for the unsaved candidate BEFORE anything is saved.
-    // (Same-value picks fall through to the workspace-origin
-    // delivery-state lookup below.)
-    if (value !== shown) {
-      await handleTransitionPick(value, eventName);
-      return;
-    }
+    // Fast honest path: already recorded for this dataset — toast
+    // the recorded state, never submit.
     const current = states[eventName];
     if (current === "sent") {
       toast.info("Already sent to the current dataset.");
@@ -463,435 +442,74 @@ function LeadQualitySelect({
       toast.info("Already queued for the current dataset.");
       return;
     }
-    activatingRef.current = true;
-    setActivating(true);
-    try {
-      const res = await fetch(
-        `/api/integrations/meta-crm/workspace-origin?flow_id=${encodeURIComponent(flowId)}&run_id=${encodeURIComponent(runId)}&event_name=${encodeURIComponent(eventName)}`,
-        { cache: "no-store" },
-      );
-      const body = (await res.json().catch(() => null)) as {
-        ok?: boolean;
-        eligible?: boolean;
-        reason?: string | null;
-        message?: string;
-        info?: {
-          originalEventId: string;
-          eventName: string;
-          fromQuality: string;
-          toQuality: string;
-          eventTime: string;
-          metaLeadId: string;
-          leadName: string | null;
-          tableName: string | null;
-          originalDatasetId: string;
-          destinationDatasetId: string;
-          payloadPreview?: {
-            requestBody: CrmRequestBody;
-            payloadHash: string;
-            previewToken: string;
-            deliveryType: string;
-            eventTime: number;
-            expiresAt: number;
-          } | null;
-        } | null;
-        firstSend?: {
-          eventName: string;
-          metaLeadId: string;
-          leadName: string | null;
-          tableName: string | null;
-          destinationDatasetId: string;
-          occurrenceTimeIso?: string | null;
-          payloadPreview?: {
-            requestBody: CrmRequestBody;
-            payloadHash: string;
-            previewToken: string;
-            deliveryType: string;
-            eventTime: number;
-            expiresAt: number;
-          } | null;
-        } | null;
-        error?: string;
-      } | null;
-      if (!res.ok || !body?.ok) {
-        throw new Error(
-          typeof body?.error === "string" && body.error
-            ? body.error
-            : `Could not check delivery status (${res.status}).`,
-        );
-      }
-      if (body.eligible && body.info) {
-        const preview = body.info.payloadPreview ?? null;
-        setConfirm({
-          mode: "replay",
-          value,
-          eventName,
-          originalEventId: body.info.originalEventId,
-          fromQuality: body.info.fromQuality,
-          toQuality: body.info.toQuality,
-          eventTime: body.info.eventTime,
-          metaLeadId: body.info.metaLeadId,
-          leadName: body.info.leadName,
-          tableName: body.info.tableName,
-          originalDatasetId: body.info.originalDatasetId,
-          destinationDatasetId: body.info.destinationDatasetId,
-          previewToken: preview?.previewToken ?? null,
-          requestBodyJson: preview ? prettyWireJson(preview.requestBody) : null,
-          payloadHash: preview?.payloadHash ?? null,
-          deliveryType: preview?.deliveryType ?? "Cross-dataset delivery",
-          occurrenceIso: body.info.eventTime ?? null,
-          payloadError: preview ? null : "The exact payload could not be prepared. Retry the preview.",
-          preparing: false,
-        });
-        return;
-      }
-      const reason = body.reason ?? null;
-      if (reason === "already_sent") {
-        toast.info("Already sent to the current dataset.");
-        void fetchStates();
-        return;
-      }
-      if (reason === "already_queued") {
-        toast.info("Already queued for the current dataset.");
-        void fetchStates();
-        return;
-      }
-      if (reason === "no_history") {
-        // No previous occurrence for this event. A different
-        // option keeps the normal transition path (the save
-        // creates the first record). The already-selected option
-        // has no transition to save, so offer an explicit
-        // first-time delivery instead of blocking with a toast.
-        if (value === shown && body.firstSend) {
-          const preview = body.firstSend.payloadPreview ?? null;
-          setConfirm({
-            mode: "first",
-            value,
-            eventName,
-            originalEventId: null,
-            fromQuality: null,
-            toQuality: null,
-            eventTime: null,
-            metaLeadId: body.firstSend.metaLeadId,
-            leadName: body.firstSend.leadName,
-            tableName: body.firstSend.tableName,
-            originalDatasetId: null,
-            destinationDatasetId: body.firstSend.destinationDatasetId,
-            previewToken: preview?.previewToken ?? null,
-            requestBodyJson: preview ? prettyWireJson(preview.requestBody) : null,
-            payloadHash: preview?.payloadHash ?? null,
-            deliveryType: preview?.deliveryType ?? "First delivery",
-            occurrenceIso: body.firstSend.occurrenceTimeIso ?? null,
-            payloadError: preview ? null : "The exact payload could not be prepared. Retry the preview.",
-            preparing: false,
-          });
-          return;
-        }
-        if (value === shown) {
-          toast.info("No previous delivery exists for this event.");
-          return;
-        }
-        await onPick(value);
-        void fetchStates();
-        return;
-      }
-      // Gated states (disabled, table not selected, no token, no
-      // Meta lead, …): preserve the existing save behavior for
-      // genuine transitions so the status still saves and the
-      // server reports the gate; same-value picks do nothing.
-      if (value !== shown) {
-        await onPick(value);
-        void fetchStates();
-      } else {
-        toast.info(
-          typeof body.message === "string" && body.message
-            ? body.message
-            : "This event cannot be sent right now.",
-        );
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not check delivery status.");
-    } finally {
-      activatingRef.current = false;
-      setActivating(false);
-    }
-  }
-
-  /**
-   * Different-value pick: fetch the exact-payload transition
-   * preview for the unsaved candidate. Sendable → confirmation
-   * dialog (confirm saves + submits the exact bytes atomically).
-   * Not sendable (gated/unmapped) → plain save without any send,
-   * surfacing the gate message.
-   */
-  async function handleTransitionPick(value: string, eventName: string): Promise<void> {
-    activatingRef.current = true;
-    setActivating(true);
-    // Open the dialog immediately in its loading state so the
-    // exact-payload preparation is visible; a late response after
-    // cancel/retry is ignored via the sequence guard.
-    const seq = ++prepareSeqRef.current;
-    setConfirm({
-      mode: "transition",
-      value,
-      eventName,
-      originalEventId: null,
-      fromQuality: null,
-      toQuality: null,
-      eventTime: null,
-      metaLeadId: null,
-      leadName: null,
-      tableName: null,
-      originalDatasetId: null,
-      destinationDatasetId: "",
-      previewToken: null,
-      requestBodyJson: null,
-      payloadHash: null,
-      deliveryType: "Status change",
-      occurrenceIso: null,
-      payloadError: null,
-      preparing: true,
-    });
-    try {
-      const res = await fetch(
-        `/api/integrations/meta-crm/preview?flow_id=${encodeURIComponent(flowId)}&run_id=${encodeURIComponent(runId)}&to_quality=${encodeURIComponent(value)}`,
-        { cache: "no-store" },
-      );
-      if (prepareSeqRef.current !== seq) return;
-      const body = (await res.json().catch(() => null)) as {
-        ok?: boolean;
-        error?: string;
-        preview?: {
-          sendable?: boolean;
-          reason?: string | null;
-          message?: string;
-          eventName?: string | null;
-          datasetId?: string | null;
-          metaLeadId?: string | null;
-          occurrenceTimeIso?: string | null;
-          status?: string;
-          stored?: string | null;
-          requestBody?: CrmRequestBody | null;
-          previewToken?: string | null;
-          payloadHash?: string | null;
-          deliveryType?: string | null;
-          expiresAt?: number | null;
-        } | null;
-      } | null;
-      if (!res.ok || !body?.ok) {
-        throw new Error(
-          typeof body?.error === "string" && body.error
-            ? body.error
-            : `Could not prepare the payload preview (${res.status}).`,
-        );
-      }
-      const preview = body.preview ?? null;
-      if (!preview?.sendable || !preview.requestBody || !preview.previewToken) {
-        // Gated (disabled, table not selected, no token, no Meta
-        // lead, unmapped): keep the status save send-free and
-        // report the gate — nothing is ever submitted.
-        if (prepareSeqRef.current === seq) setConfirm(null);
-        await onPick(value, { withoutSend: true });
-        toast.info(
-          typeof preview?.message === "string" && preview.message !== ""
-            ? preview.message
-            : "Status saved. This event cannot be sent right now.",
-        );
-        void fetchStates();
-        return;
-      }
-      if (prepareSeqRef.current !== seq) return;
-      setConfirm({
-        mode: "transition",
-        value,
-        eventName,
-        originalEventId: null,
-        fromQuality: preview.stored ?? null,
-        toQuality: preview.status ?? value,
-        eventTime: preview.occurrenceTimeIso ?? null,
-        metaLeadId: preview.metaLeadId ?? null,
-        leadName: null,
-        tableName: null,
-        originalDatasetId: null,
-        destinationDatasetId: preview.datasetId ?? "",
-        previewToken: preview.previewToken,
-        requestBodyJson: prettyWireJson(preview.requestBody),
-        payloadHash: preview.payloadHash ?? null,
-        deliveryType: preview.deliveryType ?? "Status change",
-        occurrenceIso: preview.occurrenceTimeIso ?? null,
-        payloadError: null,
-        preparing: false,
-      });
-    } catch (err) {
-      if (prepareSeqRef.current === seq) {
-        // Keep the dialog open on its error state: the user can
-        // retry the preview or cancel (zero writes either way).
-        setConfirm((c) =>
-          c && c.mode === "transition" && c.preparing
-            ? {
-                ...c,
-                preparing: false,
-                payloadError:
-                  err instanceof Error ? err.message : "Could not prepare the payload preview.",
-              }
-            : c,
-        );
-      } else {
-        toast.error(err instanceof Error ? err.message : "Could not prepare the payload preview.");
-      }
-    } finally {
-      activatingRef.current = false;
-      setActivating(false);
-    }
-  }
-
-  function handleRetryPreview(): void {
-    if (!confirm || sending) return;
-    const { value, eventName, mode } = confirm;
-    prepareSeqRef.current += 1;
-    setConfirm(null);
-    if (mode === "transition") {
-      void handleTransitionPick(value, eventName);
-    } else {
-      void handleActivate(value);
-    }
-  }
-
-  async function handleConfirmSend(): Promise<void> {
-    if (!confirm || sending) return;
-    // The payload preview is mandatory: without prepared exact
-    // bytes there is nothing to confirm.
-    if (!confirm.previewToken || !confirm.requestBodyJson) {
-      toast.error(
-        confirm.payloadError ??
-          "The exact payload could not be prepared. Close and retry the preview.",
-      );
-      return;
-    }
-    // A stale/expired preview (409/410) never submits: refresh the
-    // dialog in place with a fresh backend preview instead.
-    async function refreshAfterStale(): Promise<void> {
-      toast.info("The preview changed — preparing a fresh payload preview.");
-      const { value, eventName, mode } = confirm as NonNullable<typeof confirm>;
-      prepareSeqRef.current += 1;
-      setConfirm(null);
-      activatingRef.current = false;
-      if (mode === "transition") {
-        await handleTransitionPick(value, eventName);
-      } else {
-        await handleActivate(value);
-      }
-    }
+    sendingRef.current = true;
     setSending(true);
     try {
-      if (confirm.mode === "first") {
-        // First-time delivery (no previous record anywhere): one
-        // new ledger row for the current dataset. The backend
-        // re-checks duplicates atomically; Meta stays async.
-        const res = await fetch("/api/integrations/meta-crm/workspace-send", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            flow_id: flowId,
-            run_id: runId,
-            event_name: confirm.eventName,
-            display_value: confirm.value,
-            preview_token: confirm.previewToken,
-          }),
-        });
-        const json = (await res.json().catch(() => ({}))) as {
-          ok?: boolean;
-          queued?: boolean;
-          already?: boolean;
-          deliveryStatus?: string;
-          kind?: string;
-          deduplicated?: boolean;
-          reason?: string;
-          error?: string;
-        };
-        if (!res.ok || !json.ok) {
-          const reason = typeof json.reason === "string" ? json.reason : "";
-          if (res.status === 409 || res.status === 410 || reason === "stale_preview") {
-            await refreshAfterStale();
-            return;
-          }
-          throw new Error(
-            typeof json.error === "string" && json.error
-              ? json.error
-              : `Submission failed (${res.status}).`,
-          );
-        }
-        if (json.already) {
-          const status = typeof json.deliveryStatus === "string" ? json.deliveryStatus : "";
-          if (status === "sent") toast.info("Already sent to the current dataset.");
-          else if (status === "pending") toast.info("Already queued for the current dataset.");
-          else toast.info(`Already recorded for the current dataset (${status || "recorded"}).`);
-        } else if (json.deduplicated) {
-          toast.success("Already queued for the current dataset.");
-        } else {
-          toast.success("Event queued for delivery to Meta.");
-        }
-        setConfirm(null);
-        void fetchStates();
-        return;
+      const previous = shown;
+      if (value !== previous) {
+        // Genuine transition: persist the new status first through
+        // the existing send-free save (all save hooks preserved),
+        // then submit the single direct-send operation below.
+        const saved = (await onPick(value)) as boolean;
+        if (!saved) return;
       }
-      if (confirm.mode === "transition") {
-        // Status change: the save + enqueue happen atomically on
-        // the server, bound to the previewed bytes. A 409 means
-        // the world moved — refresh the preview in place when
-        // possible instead of submitting stale bytes.
-        try {
-          await onPick(confirm.value, { previewToken: confirm.previewToken });
-        } catch (err) {
-          if (err instanceof Error && /preview changed|fresh preview/i.test(err.message)) {
-            toast.info("The preview changed — preparing a fresh payload preview.");
-            setConfirm(null);
-            await handleTransitionPick(confirm.value, confirm.eventName);
-            return;
-          }
-          throw err;
-        }
-        setConfirm(null);
-        void fetchStates();
-        return;
-      }
-      const res = await fetch("/api/integrations/meta-crm/replays", {
+      const res = await fetch("/api/integrations/meta-crm/workspace-direct-send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          original_event_id: confirm.originalEventId,
-          preview_token: confirm.previewToken,
+          flow_id: flowId,
+          run_id: runId,
+          value,
+          ...(value !== previous && typeof previous === "string"
+            ? { from_display: previous }
+            : {}),
         }),
       });
-      const json = (await res.json().catch(() => ({}))) as {
+      const json = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        already?: boolean;
         queued?: boolean;
         deduplicated?: boolean;
-        reason?: string;
+        deliveryStatus?: string;
+        delivery?: {
+          state?: string;
+          deliveryStatus?: string;
+          deduplicated?: boolean;
+          reason?: string;
+          message?: string;
+        };
         error?: string;
-      };
-      if (!res.ok || !json.ok) {
-        const reason = typeof json.reason === "string" ? json.reason : "";
-        if (res.status === 409 || res.status === 410 || reason === "stale_preview") {
-          await refreshAfterStale();
-          return;
-        }
+        reason?: string;
+      } | null;
+      if (!res.ok || !json?.ok) {
         throw new Error(
-          typeof json.error === "string" && json.error
+          typeof json?.error === "string" && json.error !== ""
             ? json.error
             : `Submission failed (${res.status}).`,
         );
       }
-      toast.success(
-        json.deduplicated
-          ? "Already queued for the current dataset."
-          : "Event queued for delivery to Meta.",
-      );
-      setConfirm(null);
+      const delivery = json.delivery;
+      if (json.already || delivery?.state === "duplicate") {
+        const status = json.deliveryStatus ?? delivery?.deliveryStatus ?? "";
+        if (status === "sent") toast.info("Already sent to the current dataset.");
+        else if (status === "pending") toast.info("Already queued for the current dataset.");
+        else toast.info(`Already recorded for the current dataset (${status || "recorded"}).`);
+      } else if (json.deduplicated || delivery?.deduplicated) {
+        toast.success("Already queued for the current dataset.");
+      } else if (json.queued || delivery?.state === "queued") {
+        toast.success("Event queued for delivery to Meta.");
+      } else if (delivery?.state === "blocked" || delivery?.state === "none") {
+        toast.info(
+          typeof delivery.message === "string" && delivery.message !== ""
+            ? delivery.message
+            : "Status saved. This event cannot be sent right now.",
+        );
+      }
       void fetchStates();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Submission failed.");
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   }
@@ -986,10 +604,10 @@ function LeadQualitySelect({
 
   return (
     <>
-      <span onClick={(e) => e.stopPropagation()}>
+      <span onClick={(e) => e.stopPropagation()} className="inline-flex w-full items-center gap-1">
         <Select
           value={shown ?? ""}
-          disabled={saving || activating || sending}
+          disabled={saving || sending}
           onValueChange={(v) => {
             void handleActivate(typeof v === "string" ? v : "__clear__");
           }}
@@ -1056,47 +674,13 @@ function LeadQualitySelect({
             })}
           </SelectContent>
         </Select>
+        {sending && (
+          <Loader2
+            className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground"
+            aria-label="Sending event to Meta"
+          />
+        )}
       </span>
-
-      <MetaPayloadDialog
-        open={confirm !== null}
-        loading={confirm?.preparing ?? false}
-        loadError={confirm && !confirm.preparing ? (confirm.payloadError ?? null) : null}
-        delivery={
-          confirm && !confirm.preparing
-            ? {
-                deliveryType: confirm.deliveryType,
-                eventName: confirm.eventName,
-                leadName: confirm.leadName,
-                tableName: confirm.tableName,
-                metaLeadId: confirm.metaLeadId,
-                occurrenceIso: confirm.occurrenceIso,
-                sourceDatasetId: confirm.originalDatasetId,
-                destinationDatasetId: confirm.destinationDatasetId,
-                endpoint: confirm.destinationDatasetId
-                  ? `POST ${buildCrmEventsUrl(confirm.destinationDatasetId)}`
-                  : "",
-                payloadHash: confirm.payloadHash ?? "",
-              }
-            : null
-        }
-        requestBodyJson={confirm && !confirm.preparing ? (confirm.requestBodyJson ?? null) : null}
-        sending={sending}
-        onCancel={() => {
-          if (sending) return;
-          prepareSeqRef.current += 1;
-          setConfirm(null);
-        }}
-        onConfirm={() => void handleConfirmSend()}
-        onRetryPreview={confirm && !confirm.preparing && confirm.payloadError ? handleRetryPreview : undefined}
-        note={
-          confirm?.mode === "first"
-            ? "Only this event will be submitted to the destination dataset as a new delivery."
-            : confirm?.mode === "transition"
-              ? "Confirming saves the new status and submits exactly the payload above to the destination dataset."
-              : "Only this event will be submitted to the destination dataset. The original delivery record stays unchanged."
-        }
-      />
     </>
   );
 }
@@ -1242,10 +826,7 @@ export function CustomCell({
     if (editing) inputRef.current?.focus();
   }, [editing]);
 
-  async function save(
-    raw: unknown,
-    opts?: { triggerCrmEvent?: boolean; previewToken?: string; withoutSend?: boolean },
-  ): Promise<boolean> {
+  async function save(raw: unknown): Promise<boolean> {
     setSaving(true);
     try {
       let stored: string | null;
@@ -1256,6 +837,9 @@ export function CustomCell({
         // generic path below.
         stored = await saveAssignee(raw);
       } else {
+        // Lead Quality saves are always send-free: the status
+        // persists here, and the dropdown submits through the
+        // single-operation direct-send endpoint separately.
         const res = await fetch(`/api/flows/${flowId}/workspace-values`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -1263,12 +847,6 @@ export function CustomCell({
             field_id: field.id,
             flow_run_id: runId,
             value: raw,
-            // Explicit Lead Quality dropdown selection with a
-            // verified preview token: the server saves the status
-            // AND submits the exact previewed payload (deduped by
-            // the ledger). Without a token the save stays
-            // send-free — no submission without a payload preview.
-            ...(opts?.previewToken ? { triggerCrmEvent: true, preview_token: opts.previewToken } : {}),
           }),
         });
         const json = (await res.json().catch(() => null)) as {
@@ -1285,29 +863,13 @@ export function CustomCell({
           } | null;
         } | null;
         if (!res.ok) {
-          // Stale preview (409): let the confirm flow refresh the
-          // preview in place instead of swallowing it as a toast.
-          if (res.status === 409) {
-            throw new Error(
-              typeof json?.error === "string" && json.error !== ""
-                ? json.error
-                : "The preview changed. Review the fresh preview and send again.",
-            );
-          }
           throw new Error(json?.error ?? "Could not save the value.");
         }
         stored = json?.value ?? null;
-        // Surface the send outcome (status itself is already
-        // saved above; these toasts never block it). A blocked
-        // preview_required send is guidance, not a failure: the
-        // edit is preserved and the payload dialog completes it.
+        // A blocked send is guidance, not a save failure: the edit
+        // is preserved; surface the message when present.
         const crm = json?.crmEvent ?? null;
-        if (crm?.state === "queued") {
-          toast.success(crm.message || "Event queued for delivery to Meta.");
-        } else if (crm?.state === "duplicate") {
-          if (crm.deliveryStatus === "sent") toast.warning(crm.message || "Already sent to Meta.");
-          else toast.info(crm.message || "Already recorded — no duplicate event was created.");
-        } else if (crm?.state === "blocked" && crm.message) {
+        if (crm?.state === "blocked" && crm.message) {
           if (crm.reason === "preview_required") toast.info(crm.message);
           else toast.error(crm.message);
         }
@@ -1316,11 +878,6 @@ export function CustomCell({
       setEditing(false);
       return true;
     } catch (err) {
-      // Stale preview (409): propagate to the confirm flow so it
-      // can refresh the preview in place instead of toasting.
-      if (err instanceof Error && /preview changed|fresh preview/i.test(err.message)) {
-        throw err;
-      }
       toast.error(err instanceof Error ? err.message : "Could not save the value.");
       return false;
     } finally {
@@ -1493,12 +1050,11 @@ export function CustomCell({
 
   if (field.field_type === "single_select") {
     // Lead Quality dropdown: per-option delivery badges from the
-    // recorded ledger (fetched on open, refreshed after saves and
-    // while queued). Every submission first shows the complete
-    // backend-generated payload for confirmation; confirming a
-    // status change saves it AND submits the exact previewed bytes
-    // (deduped server-side). Plain/gated saves never submit. Other
-    // single-selects keep the plain save path below.
+    // recorded ledger (fetched on open, refreshed after sends and
+    // while queued). Selecting an option saves the status and
+    // submits immediately through the single-operation direct-send
+    // endpoint (deduped server-side). Other single-selects keep
+    // the plain save path below.
     if (isLeadQualityField(field)) {
       return (
         <LeadQualitySelect
@@ -1508,11 +1064,7 @@ export function CustomCell({
           shown={shown}
           saving={saving}
           readOnly={crmLocked}
-          onPick={(v, opts) =>
-            save(v, {
-              ...(opts?.previewToken ? { previewToken: opts.previewToken } : {}),
-            })
-          }
+          onPick={(v) => save(v)}
         />
       );
     }

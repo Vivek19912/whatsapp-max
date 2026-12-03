@@ -23,6 +23,10 @@ import { LEAD_QUALITY_DROPDOWN_OPTIONS } from "./custom-cell";
 
 const root = process.cwd();
 const cellSrc = readFileSync(`${root}/src/components/workspace/custom-cell.tsx`, "utf8");
+const directSendSrc = readFileSync(
+  `${root}/src/app/api/integrations/meta-crm/workspace-direct-send/route.ts`,
+  "utf8",
+);
 const dialogSrc = readFileSync(
   `${root}/src/components/workspace/meta-payload-dialog.tsx`,
   "utf8",
@@ -96,8 +100,8 @@ describe("Canonical five options and exact Meta event names", () => {
 });
 
 describe("Workspace dropdown is the only entry point", () => {
-  it("2+3. Not-sent lookup uses workspace-origin and item click handles same-value picks", () => {
-    expect(cellSrc).toContain("/api/integrations/meta-crm/workspace-origin");
+  it("2+3. direct-send handles submission and item click handles same-value picks", () => {
+    expect(cellSrc).toContain("/api/integrations/meta-crm/workspace-direct-send");
     expect(cellSrc).toContain("handleActivate");
     // Item-level click (not onValueChange alone) so the
     // already-selected option still submits.
@@ -105,16 +109,19 @@ describe("Workspace dropdown is the only entry point", () => {
     expect(cellSrc).toContain("void handleActivate(o.value)");
   });
 
-  it("4. one click cannot create two submissions (guard + single POST + exact-payload token)", () => {
-    expect(cellSrc).toContain("activatingRef");
-    expect(cellSrc).toContain("if (activatingRef.current");
-    // Confirmation posts exactly one replay by original_event_id,
-    // bound to the previewed bytes via the signed token.
-    expect(cellSrc).toContain('"/api/integrations/meta-crm/replays"');
-    expect(cellSrc).toContain("original_event_id");
-    expect(cellSrc).toContain("preview_token");
-    // Buttons disabled while sending (in the payload dialog).
-    expect(dialogSrc).toContain("disabled={sending");
+  it("4. one click cannot create two submissions (guard + single POST, no preview token)", () => {
+    expect(cellSrc).toContain("sendingRef");
+    expect(cellSrc).toContain("if (sendingRef.current");
+    // Single POST per activation; the server prepares the exact
+    // payload internally and claims one deduplicated delivery.
+    // No preview token is minted or redeemed in the browser.
+    expect(cellSrc).not.toContain("preview_token: confirm.previewToken");
+    expect(cellSrc).not.toContain("handleTransitionPick");
+    expect(cellSrc).not.toContain('"/api/integrations/meta-crm/replays"');
+    // Dropdown is disabled while the send is in flight, with a
+    // loading spinner next to the trigger.
+    expect(cellSrc).toContain("disabled={saving || sending}");
+    expect(cellSrc).toContain('aria-label="Sending event to Meta"');
   });
 
   it("5. already-sent for current dataset never submits", () => {
@@ -132,15 +139,25 @@ describe("Workspace dropdown is the only entry point", () => {
     expect(cellSrc).toContain("Not sent");
     expect(cellSrc).toContain("✓ Sent");
     expect(cellSrc).toContain("Failed");
-    // The exact-payload dialog carries the confirmation copy.
+    // The exact-payload dialog keeps its confirmation copy for any
+    // other (non-Workspace-dropdown) user, but the dropdown never
+    // opens it: no modal state, no JSON shown, no confirm handler.
     expect(dialogSrc).toContain("Sending...");
     expect(dialogSrc).toContain("Send Lead Event to Meta?");
     expect(dialogSrc).toContain("Send This Exact Payload to Meta");
     expect(dialogSrc).toContain("Cancel");
+    expect(cellSrc).not.toContain("MetaPayloadDialog");
+    expect(cellSrc).not.toContain("requestBodyJson");
   });
 
-  it("confirmation dialog shows the complete payload plus lead, event, datasets and delivery type", () => {
-    // Delivery facts (dialog) + exact bytes (never truncated).
+  it("no confirmation dialog in the Workspace dropdown flow", () => {
+    // Delivery facts live server-side; the dropdown never shows
+    // the exact bytes. The dialog component file itself stays for
+    // other potential users.
+    expect(cellSrc).not.toContain("MetaPayloadDialog");
+    expect(cellSrc).not.toContain("requestBodyJson");
+    expect(cellSrc).not.toContain("payloadError");
+    expect(cellSrc).not.toContain('mode === "transition"');
     expect(dialogSrc).toContain("Exact JSON payload sent to Meta");
     expect(dialogSrc).toContain("Copy entire JSON");
     expect(dialogSrc).toContain("Delivery type");
@@ -150,37 +167,36 @@ describe("Workspace dropdown is the only entry point", () => {
     expect(dialogSrc).toContain("Endpoint");
     // No truncation: full scrollable JSON, hash for diagnostics.
     expect(dialogSrc).toContain("sha256");
-    expect(cellSrc).toContain("Only this event will be submitted");
   });
 
-  it("16. new transitions without history prepare the exact payload before any save", () => {
-    expect(cellSrc).toContain('reason === "no_history"');
-    expect(cellSrc).toContain("handleTransitionPick");
-    expect(cellSrc).toContain("to_quality");
-    // Gated transitions save send-free; confirmed ones carry the token.
-    expect(cellSrc).toContain("withoutSend");
-    expect(cellSrc).toContain("preview_token");
+  it("16. transitions save first, then submit through direct-send", () => {
+    // The plain save runs first via the existing send-free path,
+    // then one direct-send POST. The previous display value
+    // travels along so the backend records the true transition.
+    expect(cellSrc).toContain("from_display");
+    expect(cellSrc).toContain("workspace-direct-send");
+    // Gated transitions surface the server gate message; nothing
+    // is ever submitted without the backend claim.
+    expect(cellSrc).toContain('"Status saved. This event cannot be sent right now."');
   });
 
-  it("17. same-value Not sent with no history offers a first-time send instead of a blocking toast", () => {
-    expect(cellSrc).toContain("firstSend");
-    expect(cellSrc).toContain('"/api/integrations/meta-crm/workspace-send"');
-    expect(cellSrc).toContain("first delivery");
-    // Display value travels with the request so the backend can
-    // record an honest to_quality for the new occurrence; the
-    // signed token binds the previewed bytes.
-    expect(cellSrc).toContain("display_value");
-    expect(cellSrc).toContain("preview_token");
+  it("17. same-value picks submit through direct-send (no modal, no preview fetch)", () => {
+    expect(cellSrc).not.toContain("/api/integrations/meta-crm/workspace-origin");
+    expect(cellSrc).not.toContain("/api/integrations/meta-crm/preview");
+    expect(cellSrc).not.toContain("firstSend");
+    expect(cellSrc).not.toContain("display_value");
+    expect(cellSrc).toContain("workspace-direct-send");
   });
 
-  it("19. every confirm submits the exact previewed payload (no bare confirm)", () => {
-    // All three confirm paths redeem a signed preview token — the
-    // server revalidates byte-identical state before any write.
-    expect(cellSrc).toContain('mode === "first"');
-    expect(cellSrc).toContain('mode === "transition"');
-    expect(cellSrc).toContain("preview_token: confirm.previewToken");
-    expect(cellSrc).toContain("requestBodyJson");
-    expect(cellSrc).toContain("payloadError");
+  it("19. every submission goes through the single direct-send POST", () => {
+    // No confirm modes, no client-held tokens, no shown JSON —
+    // the server mints, verifies, and redeems the preview token
+    // internally per request.
+    expect(cellSrc).not.toContain('mode === "first"');
+    expect(cellSrc).not.toContain("payloadError");
+    expect(cellSrc).not.toContain("attachPreviewToken");
+    expect(directSendSrc).toContain("verifyDeliveryPreviewToken");
+    expect(directSendSrc).toContain("assertPreviewFresh");
   });
 });
 

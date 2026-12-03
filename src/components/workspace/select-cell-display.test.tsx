@@ -369,15 +369,14 @@ describe("20. Lead Quality delivery badges", () => {
     expect(leadQualityDeliveryLabel("bogus")).toBe("Not sent");
   });
 
-  it("submits only with a verified preview token from the Lead Quality dropdown", () => {
-    // Only a confirmed payload preview flips the send path (never
-    // Clear, never the assignee or generic single-select paths,
-    // which call save without it). The token proves the user saw
-    // the exact payload; without it the save stays send-free.
-    expect(cellSrc).toContain("opts?.previewToken");
-    expect(cellSrc).toContain("previewToken: opts.previewToken");
-    expect(cellSrc).toContain("preview_token");
-    expect(cellSrc).toContain("triggerCrmEvent: true");
+  it("submits only through the single direct-send POST from the Lead Quality dropdown", () => {
+    // No preview token travels through the browser: the backend
+    // mints, verifies, and redeems it internally per request.
+    // Clear, assignee, and generic single-select paths never send.
+    expect(cellSrc).not.toContain("opts?.previewToken");
+    expect(cellSrc).not.toContain("previewToken: opts.previewToken");
+    expect(cellSrc).not.toContain("triggerCrmEvent: true");
+    expect(cellSrc).toContain("/api/integrations/meta-crm/workspace-direct-send");
   });
 
   it("Lead Quality dropdown never truncates: content-sized popup, wrapping options", () => {
