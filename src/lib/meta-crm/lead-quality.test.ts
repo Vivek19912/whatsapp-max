@@ -145,26 +145,27 @@ describe("buildCrmEventPayload", () => {
     expect(wire).not.toContain("WhatsApp Max");
   });
 
-  it("omits event_id for all five canonical events", () => {
-    const cases: Array<[string, "Lead" | "Interested" | "Qualified" | "Booked" | "Junk"]> = [
-      ["Lead", "Lead"],
-      ["Interested", "Interested"],
-      ["Qualified", "Qualified"],
-      ["Booked", "Booked"],
-      ["Junk", "Junk"],
+  it("omits event_id for all canonical events (Lead transmits as initial_lead)", () => {
+    const cases: Array<[string, "Lead" | "Interested" | "Qualified" | "Booked" | "Junk", string]> = [
+      ["Lead", "Lead", "initial_lead"],
+      ["Interested", "Interested", "Interested"],
+      ["Qualified", "Qualified", "Qualified"],
+      ["Booked", "Booked", "Booked"],
+      ["Junk", "Junk", "Junk"],
     ];
-    for (const [, eventName] of cases) {
+    for (const [, eventName, wireName] of cases) {
       const payload = buildCrmEventPayload({
         eventName,
         eventTimeIso: "2026-11-22T10:00:00.000Z",
         metaLeadId: "1176464514919762",
         match: { em: ["aaa"], ph: ["bbb"] },
       });
-      expect(payload.event_name).toBe(eventName);
+      expect(payload.event_name).toBe(wireName);
       expect(payload).not.toHaveProperty("event_id");
       const wire = JSON.parse(serializeCrmRequestBody(buildCrmRequestBody(payload)));
       expect(wire.data).toHaveLength(1);
       expect(wire.data[0]).not.toHaveProperty("event_id");
+      expect(wire.data[0].event_name).toBe(wireName);
     }
   });
 
@@ -380,7 +381,7 @@ describe("sendCrmEvent", () => {
 });
 
 describe("initial Lead outbound mapping", () => {
-  it("normalizes the configured initial event name, failing closed to Lead", () => {
+  it("normalizes stored initial-event names, defaulting unknown values to Lead", () => {
     expect(normalizeInitialEventName("initial_lead")).toBe("initial_lead");
     expect(normalizeInitialEventName("Lead")).toBe("Lead");
     expect(normalizeInitialEventName(undefined)).toBe("Lead");
@@ -391,15 +392,11 @@ describe("initial Lead outbound mapping", () => {
     expect(INITIAL_LEAD_OUTBOUND_EVENT).toBe("initial_lead");
   });
 
-  it("resolves only the canonical initial Lead to the outbound name", () => {
-    expect(resolveOutboundEventName("Lead", "initial_lead")).toBe("initial_lead");
-    expect(resolveOutboundEventName("Lead", "Lead")).toBe("Lead");
-    expect(resolveOutboundEventName("Lead")).toBe("Lead");
-    expect(resolveOutboundEventName("Lead", null)).toBe("Lead");
-    expect(resolveOutboundEventName("Lead", "bogus")).toBe("Lead");
+  it("always resolves the canonical initial Lead to initial_lead", () => {
+    expect(resolveOutboundEventName("Lead")).toBe("initial_lead");
     // Every other canonical event passes through byte-identically.
     for (const name of ["Interested", "Qualified", "Booked", "Junk"] as const) {
-      expect(resolveOutboundEventName(name, "initial_lead")).toBe(name);
+      expect(resolveOutboundEventName(name)).toBe(name);
     }
   });
 
@@ -414,20 +411,22 @@ describe("initial Lead outbound mapping", () => {
     expect(leadQualityToEvent("Lead")).toBe("Lead");
   });
 
-  it("emits initial_lead on the wire only when opted in, preserving everything else", () => {
+  it("emits initial_lead on the wire for Lead, preserving everything else", () => {
     const base = {
       eventTimeIso: "2026-11-22T10:00:00.000Z",
       metaLeadId: "123456789012345",
     } as const;
-    const def = buildCrmEventPayload({ eventName: "Lead", ...base });
-    expect(def.event_name).toBe("Lead");
-    const mapped = buildCrmEventPayload({ eventName: "Lead", initialEventName: "initial_lead", ...base });
-    expect(mapped).toEqual({
-      ...def,
+    const payload = buildCrmEventPayload({ eventName: "Lead", ...base });
+    expect(payload).toEqual({
       event_name: "initial_lead",
+      event_time: Math.floor(Date.parse("2026-11-22T10:00:00.000Z") / 1000),
+      action_source: "system_generated",
+      user_data: { lead_id: "123456789012345" },
+      custom_data: { lead_event_source: "Leadfix", event_source: "crm" },
     });
-    // Non-initial events are untouched even when opted in.
-    const q = buildCrmEventPayload({ eventName: "Qualified", initialEventName: "initial_lead", ...base });
+    expect(payload).not.toHaveProperty("event_id");
+    // Non-initial events are untouched.
+    const q = buildCrmEventPayload({ eventName: "Qualified", ...base });
     expect(q.event_name).toBe("Qualified");
   });
 
@@ -435,11 +434,11 @@ describe("initial Lead outbound mapping", () => {
     const ok = buildCrmRequestBody(
       buildCrmEventPayload({
         eventName: "Lead",
-        initialEventName: "initial_lead",
         eventTimeIso: "2026-11-22T10:00:00.000Z",
         metaLeadId: "123456789012345",
       }),
     );
+    expect(ok.data[0].event_name).toBe("initial_lead");
     expect(describeCrmRequestBodyIssue(ok)).toBeNull();
     expect(describeCrmRequestBodyIssue({ data: [{ event_name: "Bogus" }] })).toBe(
       "event_name must be a sendable CRM event",

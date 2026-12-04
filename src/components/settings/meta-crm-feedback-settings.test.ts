@@ -141,4 +141,15 @@ describe("MetaCrmFeedbackSettings", () => {
     expect(src).toContain("w-96");
     expect(src).toContain("max-w-[calc(100vw-2rem)]");
   });
+
+  it("shows initial_lead as a fixed, non-editable value (no standard-Lead selector)", () => {
+    // The initial CRM event name is always initial_lead: there is
+    // no dropdown offering the retired "Lead (standard)" option,
+    // and no per-workspace override to maintain.
+    expect(src).toContain("Initial Lead Event Name");
+    expect(src).toContain("initial_lead");
+    expect(src).not.toContain("Lead (standard)");
+    expect(src).not.toContain("initialEventNameMigrationMissing");
+    expect(src).not.toContain("192_meta_crm_initial_event_name");
+  });
 });

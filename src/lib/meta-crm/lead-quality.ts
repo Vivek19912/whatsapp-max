@@ -57,8 +57,7 @@ export function isCrmEventName(value: unknown): value is CrmEventName {
  * Outbound Meta event_name for the initial CRM event. Internal
  * Lead Quality stage names stay canonical ("Lead") everywhere —
  * ledger rows, dropdowns, deduplication keys — while the wire
- * payload for an initial Lead may carry this custom name when the
- * workspace opts in via `initial_event_name`.
+ * payload for an initial Lead always carries this name.
  */
 export const INITIAL_LEAD_OUTBOUND_EVENT = "initial_lead" as const;
 
@@ -75,9 +74,11 @@ export function isSendableEventName(
 }
 
 /**
- * Normalize a configured initial-event name. Only the exact
- * custom value opts in; anything else (including NULL from
- * pre-migration rows) falls back to the legacy standard "Lead".
+ * Normalize a stored initial-event name for display. Only the
+ * exact custom value is preserved; anything else (including NULL
+ * from pre-migration rows) reads as the legacy standard "Lead".
+ * Sending no longer consults this value — see
+ * `resolveOutboundEventName`.
  */
 export function normalizeInitialEventName(
   value: unknown,
@@ -89,19 +90,14 @@ export function normalizeInitialEventName(
 
 /**
  * Resolve the outbound Meta event_name for a canonical internal
- * event. Only a canonical initial "Lead" is ever remapped (and
- * only when the workspace opted in); every other event passes
- * through byte-identically.
+ * event. The initial "Lead" always sends as "initial_lead" — this
+ * is the only supported outgoing initial event name. Every other
+ * event passes through byte-identically.
  */
 export function resolveOutboundEventName(
   canonical: CrmEventName,
-  initialEventName?: string | null,
 ): OutboundCrmEventName {
-  if (
-    canonical === "Lead" &&
-    normalizeInitialEventName(initialEventName) ===
-      INITIAL_LEAD_OUTBOUND_EVENT
-  ) {
+  if (canonical === "Lead") {
     return INITIAL_LEAD_OUTBOUND_EVENT;
   }
   return canonical;
@@ -514,13 +510,6 @@ export function buildCrmEventPayload(args: {
    * this builder — hashing happens in server-only code.
    */
   match?: { em?: string[]; ph?: string[] };
-  /**
-   * Workspace-configured outbound name for initial Lead events
-   * (see `resolveOutboundEventName`). Defaults to the legacy
-   * standard "Lead" so existing behavior is byte-identical
-   * unless the workspace explicitly opts into "initial_lead".
-   */
-  initialEventName?: string | null;
 }): CrmEventPayload {
   const ms = Date.parse(args.eventTimeIso);
   if (Number.isNaN(ms)) {
@@ -544,7 +533,7 @@ export function buildCrmEventPayload(args: {
   const em = (args.match?.em ?? []).filter((s) => typeof s === "string" && s !== "");
   const ph = (args.match?.ph ?? []).filter((s) => typeof s === "string" && s !== "");
   return {
-    event_name: resolveOutboundEventName(args.eventName, args.initialEventName),
+    event_name: resolveOutboundEventName(args.eventName),
     event_time: Math.floor(ms / 1000),
     action_source: CRM_ACTION_SOURCE,
     user_data: {

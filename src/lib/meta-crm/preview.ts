@@ -20,7 +20,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { getAccountInitialEventName, getCrmAccessToken, getCrmFeedbackConfig, isFlowAllowedForCrm, TABLE_NOT_SELECTED_MESSAGE } from "./feedback";
+import { getCrmAccessToken, getCrmFeedbackConfig, isFlowAllowedForCrm, TABLE_NOT_SELECTED_MESSAGE } from "./feedback";
 import { MetaCrmError } from "./datasets";
 import {
   LEAD_QUALITY_DEFAULT_VALUE,
@@ -32,7 +32,6 @@ import {
   isCrmRequestBody,
   isSafeJsonInteger,
   leadQualityToEvent,
-  normalizeInitialEventName,
   toCanonicalEventName,
   validateMetaLeadId,
   type CrmEventName,
@@ -503,9 +502,6 @@ export async function assembleLeadQualityPreview(
     eventTimeIso: occurrenceTimeIso,
     metaLeadId: leadDigits,
     match: { em: match.em, ph: match.ph },
-    // Canonical in, configured outbound name out: initial Lead
-    // previews show "initial_lead" only where opted in.
-    initialEventName: normalizeInitialEventName(config?.initial_event_name),
   });
   // The COMPLETE outgoing body from the shared constructor — the
   // same object shape the HTTP layer serializes and posts.
@@ -638,9 +634,6 @@ export async function attachPreviewToken(
     toQuality: p.status,
     flowId: args.flowId,
     runId: args.runId,
-    // Same mapping the assembly used, so the token binds the
-    // previewed bytes exactly (fail closed on divergence).
-    initialEventName: await getAccountInitialEventName(db, args.accountId),
   });
   // The token input set must hash to the assembled preview body —
   // guards against future builder divergence (fail closed).
@@ -837,9 +830,6 @@ export async function getRetryLedgerPreview(
     metaLeadId: row.meta_lead_id,
     match: { em: match.em, ph: match.ph },
     rowId: row.id,
-    // Retry resends use the current workspace mapping, exactly
-    // like the drain rebuild — same bytes the drain transmits.
-    initialEventName: await getAccountInitialEventName(db, args.accountId),
   });
   return {
     sendable: true,

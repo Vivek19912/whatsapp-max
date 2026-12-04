@@ -41,7 +41,6 @@ import {
   buildCrmEventPayload,
   canonicalEquivalents,
   describeCrmRequestBodyIssue,
-  INITIAL_LEAD_OUTBOUND_EVENT,
   isCrmEventName,
   leadQualityToEvent,
   normalizeInitialEventName,
@@ -148,25 +147,6 @@ export function toPublicCrmFeedbackConfig(row: CrmFeedbackConfig | null): Public
       : null,
     initialEventName: normalizeInitialEventName(row?.initial_event_name),
   };
-}
-
-/**
- * Workspace-configured outbound name for initial Lead events.
- * Reads the account's `initial_event_name` ("Lead" default) and
- * fails closed to the legacy standard name on any read problem,
- * so a missing column or row can never change what Meta
- * receives — sends stay byte-identical until explicitly opted in.
- */
-export async function getAccountInitialEventName(
-  db: SupabaseClient,
-  accountId: string,
-): Promise<"Lead" | "initial_lead"> {
-  try {
-    const config = await getCrmFeedbackConfig(db, accountId);
-    return normalizeInitialEventName(config?.initial_event_name);
-  } catch {
-    return "Lead";
-  }
 }
 
 export async function getCrmFeedbackConfig(
@@ -281,17 +261,13 @@ export async function saveCrmFeedbackConfig(
     dataset_name: string;
   }>;
 
-  // Outbound initial-event name: explicit opt-in only. Unknown
-  // values fail closed with a 400 — never silently coerced, so a
-  // typo can never change what Meta receives.
-  if (
-    args.initialEventName !== undefined &&
-    args.initialEventName !== "Lead" &&
-    args.initialEventName !== INITIAL_LEAD_OUTBOUND_EVENT
-  ) {
+  // Outbound initial-event name: only "initial_lead" is accepted —
+  // "Lead" is retired and any other value is rejected outright, so
+  // no write can reintroduce the legacy initial event name.
+  if (args.initialEventName !== undefined && args.initialEventName !== "initial_lead") {
     throw new MetaCrmError({
       code: "invalid_input",
-      message: 'initialEventName must be "Lead" or "initial_lead".',
+      message: 'initialEventName must be "initial_lead".',
       status: 400,
     });
   }
@@ -796,7 +772,11 @@ export function verifyDrainSnapshot(
     return { ok: false, reason: "row_mismatch", detail: "snapshot lead does not match the ledger row" };
   }
   const rowCanonical = toCanonicalEventName(row.event_name);
-  if (rowCanonical === null || rowCanonical !== event.event_name) {
+  // Compare canonically: a confirmed initial_lead snapshot belongs
+  // to a canonical "Lead" ledger row (outbound aliases are not
+  // separate ledger identities).
+  const snapCanonical = toCanonicalEventName(event.event_name);
+  if (rowCanonical === null || snapCanonical === null || rowCanonical !== snapCanonical) {
     return { ok: false, reason: "row_mismatch", detail: "snapshot event does not match the ledger row" };
   }
   const rowMs = Date.parse(row.event_time);
@@ -1788,9 +1768,6 @@ export async function drainCrmEventsQueue(
             // row's event_uuid is intentionally NOT passed: it stays
             // internal and never reaches Meta.
             match: await resolveRowMatchHashes(db, row),
-            // Canonical in, configured outbound name out: initial
-            // Lead rows send as "initial_lead" only where opted in.
-            initialEventName: normalizeInitialEventName(config.initial_event_name),
           });
           ({ response } = await sendCrmEvent({
             datasetId: config.dataset_id,

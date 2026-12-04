@@ -86,13 +86,14 @@ describe("Canonical five options and exact Meta event names", () => {
     expect([...LEAD_QUALITY_OPTIONS]).toEqual(["Lead", "Interested", "Qualified", "Booked", "Junk"]);
   });
 
-  it("8. visible dropdown hides Interested and Booked, keeps order (presentation only)", () => {
-    // The menu offers Clear + Lead, Qualified, Junk in canonical
-    // order. The canonical five stay intact for backend
+  it("8. visible dropdown hides Lead, Interested and Booked, keeps order (presentation only)", () => {
+    // The menu offers Clear + Qualified, Junk in canonical order:
+    // initial Lead sends are automatic, so no manual Lead option
+    // exists. The canonical five stay intact for backend
     // validation, Meta mapping, and already-saved values.
-    expect([...LEAD_QUALITY_DROPDOWN_OPTIONS]).toEqual(["Lead", "Qualified", "Junk"]);
+    expect([...LEAD_QUALITY_DROPDOWN_OPTIONS]).toEqual(["Qualified", "Junk"]);
     expect(cellSrc).toContain("LEAD_QUALITY_DROPDOWN_OPTIONS");
-    // Saved Interested/Booked values still render via their stored
+    // Saved Lead/Interested/Booked values still render via their stored
     // chips and delivery badges (display path untouched).
     expect(cellSrc).toContain("leadQualityDeliveryLabel");
     expect(cellSrc).toContain("deliverySuffix(states[selectedEvent])");

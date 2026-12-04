@@ -46,7 +46,6 @@ import {
   enqueueFreshWorkspaceEvent,
   enqueueLeadQualityEvent,
   type EnqueueOutcome,
-  getAccountInitialEventName,
   getCrmAccessToken,
   getCrmFeedbackConfig,
   isFlowAllowedForCrm,
@@ -499,8 +498,8 @@ describe("drainCrmEventsQueue", () => {
     expect(JSON.stringify(tables).includes(CRM_TOKEN)).toBe(false);
   });
 
-  it("sends initial_lead on the wire only when the workspace opted in, keeping the ledger canonical", async () => {
-    async function wireName(initialEventName: string | undefined): Promise<{ wire: unknown; ledger: unknown }> {
+  it("sends initial_lead on the wire for canonical Lead rows, keeping the ledger canonical", async () => {
+    async function wireName(): Promise<{ wire: unknown; ledger: unknown }> {
       const { db, tables } = makeDb({
         meta_crm_events: [
           seedEvent({
@@ -515,7 +514,6 @@ describe("drainCrmEventsQueue", () => {
             enabled: true,
             dataset_id: "1830596054845292",
             access_token: encrypt(CRM_TOKEN),
-            ...(initialEventName === undefined ? {} : { initial_event_name: initialEventName }),
           },
         ],
       });
@@ -530,34 +528,148 @@ describe("drainCrmEventsQueue", () => {
       return { wire, ledger: tables.meta_crm_events[0].event_name };
     }
 
-    // Default (column missing or "Lead"): byte-identical legacy payload.
-    const legacy = await wireName(undefined);
-    expect((legacy.wire as { event_name: unknown }).event_name).toBe("Lead");
-    expect(legacy.ledger).toBe("Lead");
-    const explicit = await wireName("Lead");
-    expect((explicit.wire as { event_name: unknown }).event_name).toBe("Lead");
-
-    // Opted in: wire carries initial_lead; ledger stays canonical.
-    const mapped = await wireName("initial_lead");
-    const mappedBody = mapped.wire as Record<string, unknown>;
-    expect(mappedBody.event_name).toBe("initial_lead");
-    expect(mappedBody.action_source).toBe("system_generated");
-    expect(mappedBody.custom_data).toEqual({ lead_event_source: "Leadfix", event_source: "crm" });
-    expect(mappedBody).not.toHaveProperty("event_id");
-    expect(mapped.ledger).toBe("Lead");
+    // Canonical initial rows always transmit as initial_lead now,
+    // regardless of any stored per-workspace value.
+    const sent = await wireName();
+    const sentBody = sent.wire as Record<string, unknown>;
+    expect(sentBody.event_name).toBe("initial_lead");
+    expect(sentBody.action_source).toBe("system_generated");
+    expect(sentBody.custom_data).toEqual({ lead_event_source: "Leadfix", event_source: "crm" });
+    expect(sentBody).not.toHaveProperty("event_id");
+    expect(sent.ledger).toBe("Lead");
   });
 
-  it("getAccountInitialEventName fails closed to Lead", async () => {
-    const { db } = makeDb({
-      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "DS", initial_event_name: "initial_lead" }],
+  it("never resends a historical sent Lead as a second initial event", async () => {
+    const { db, tables } = makeDb({
+      meta_lead_submissions: [
+        { id: "sub-1", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "1176464514919762" },
+      ],
+      meta_crm_events: [
+        {
+          ...seedEvent({
+            event_name: "Lead",
+            from_quality: "",
+            to_quality: "Lead",
+            status: "sent",
+          }),
+          id: "evt-sent",
+        },
+      ],
+      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "1830596054845292", access_token: encrypt(CRM_TOKEN) }],
+      meta_crm_event_claims: [
+        {
+          account_id: "acct-1",
+          dataset_id: "1830596054845292",
+          meta_lead_id: "1176464514919762",
+          event_name: "Lead",
+          canonical_event_id: "evt-sent",
+          created_at: new Date().toISOString(),
+        },
+      ],
     });
-    await expect(getAccountInitialEventName(db, "acct-1")).resolves.toBe("initial_lead");
-    const { db: legacy } = makeDb({
-      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "DS" }],
+    // A re-ingested duplicate of the same lead must deduplicate,
+    // not create a new row — regardless of outbound event naming.
+    const out = await enqueueLeadQualityEvent(db, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      fromQuality: "",
+      toQuality: "Lead",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+      actorUserId: null,
     });
-    await expect(getAccountInitialEventName(legacy, "acct-1")).resolves.toBe("Lead");
-    const { db: missing } = makeDb({ meta_crm_config: [] });
-    await expect(getAccountInitialEventName(missing, "acct-1")).resolves.toBe("Lead");
+    expect(out).toEqual({ enqueued: true, eventId: expect.any(String), deduplicated: true });
+    expect(tables.meta_crm_events.filter((r) => (r as Row).event_name === "initial_lead")).toHaveLength(0);
+    expect(tables.meta_crm_events).toHaveLength(1);
+  });
+
+  it("treats a sent initial_lead row as the same occurrence (no second send)", async () => {
+    const { db, tables } = makeDb({
+      meta_lead_submissions: [
+        { id: "sub-1", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "1176464514919762" },
+      ],
+      meta_crm_events: [
+        {
+          ...seedEvent({
+            event_name: "initial_lead",
+            from_quality: "",
+            to_quality: "Lead",
+            status: "sent",
+          }),
+          id: "evt-sent",
+        },
+      ],
+      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "1830596054845292", access_token: encrypt(CRM_TOKEN) }],
+    });
+    const out = await enqueueLeadQualityEvent(db, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      fromQuality: "",
+      toQuality: "Lead",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+      actorUserId: null,
+    });
+    expect(out).toEqual({ enqueued: true, eventId: "evt-sent", deduplicated: true });
+    expect(tables.meta_crm_events).toHaveLength(1);
+  });
+
+  it("auto-enqueues new leads as canonical rows but transmits initial_lead on the wire", async () => {
+    const { db, tables } = makeDb({
+      meta_lead_submissions: [
+        { id: "sub-1", account_id: "acct-1", flow_run_id: "run-1", meta_lead_id: "1176464514919762" },
+      ],
+      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "1830596054845292", access_token: encrypt(CRM_TOKEN), auto_send_lead: true }],
+      meta_crm_events: [],
+    });
+    const enq = await maybeEnqueueInitialLeadEvent(db, {
+      accountId: "acct-1",
+      flowId: "flow-1",
+      runId: "run-1",
+      eventTimeIso: "2026-11-22T10:00:00.000Z",
+    });
+    expect(enq).toMatchObject({ enqueued: true, deduplicated: false });
+    expect(tables.meta_crm_events).toHaveLength(1);
+    expect((tables.meta_crm_events[0] as Row).event_name).toBe("Lead");
+    let wire: unknown = null;
+    const out = await drainCrmEventsQueue(db, {
+      limit: 20,
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        wire = JSON.parse(String(init.body)).data[0];
+        return jsonResponse({ events_received: 1 });
+      }) as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ attempted: 1, sent: 1, failed: 0, skipped: 0 });
+    expect((wire as { event_name: unknown }).event_name).toBe("initial_lead");
+  });
+
+  it("sends a pending row with a stored snapshot byte-identically (no rename)", async () => {
+    const snapshot = {
+      data: [
+        {
+          event_name: "Lead",
+          event_time: 1795341600,
+          action_source: "system_generated",
+          user_data: { lead_id: "1176464514919762" },
+          custom_data: { lead_event_source: "Leadfix", event_source: "crm" },
+        },
+      ],
+    };
+    const { db, tables } = makeDb({
+      meta_crm_events: [seedEvent({ status: "pending", attempts: 0, event_time: "2026-11-22T10:00:00.000Z", event_name: "Lead" })],
+      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "1830596054845292", access_token: encrypt(CRM_TOKEN) }],
+    });
+    (tables.meta_crm_events[0] as Record<string, unknown>).payload_snapshot = snapshot;
+    let wire: unknown = null;
+    const out = await drainCrmEventsQueue(db, {
+      limit: 20,
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        wire = JSON.parse(String(init.body)).data[0];
+        return jsonResponse({ events_received: 1 });
+      }) as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ attempted: 1, sent: 1, failed: 0, skipped: 0 });
+    expect((wire as Record<string, unknown>).event_name).toBe("Lead");
   });
 
   it("skips rows when no dedicated CRM token is configured (never sends, never retries)", async () => {

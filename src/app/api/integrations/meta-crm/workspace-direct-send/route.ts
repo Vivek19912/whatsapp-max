@@ -33,7 +33,6 @@ import {
 import {
   enqueueFreshWorkspaceEvent,
   enqueueLeadQualityEvent,
-  getAccountInitialEventName,
   planWorkspaceSend,
 } from "@/lib/meta-crm/feedback";
 import { leadQualityToEvent } from "@/lib/meta-crm/lead-quality";
@@ -346,9 +345,6 @@ export async function POST(request: Request) {
     // Fresh delivery for Y. The internal token pins the exact
     // occurrence + bytes and is verified before any write, exactly
     // like the confirm flow — except the user never sees it.
-    // The current workspace mapping applies to preview, confirm,
-    // and snapshot identically.
-    const initialEventName = await getAccountInitialEventName(supabase, accountId);
     const nowIso = new Date().toISOString();
     const match = await resolveLeadMatchHashes(supabase, { accountId, runId });
     const prepared = prepareDeliveryPreview({
@@ -363,7 +359,6 @@ export async function POST(request: Request) {
       toQuality: isTransition ? displayValue : plan.toQuality,
       flowId,
       runId,
-      initialEventName,
     });
     const claims = verifyDeliveryPreviewToken(prepared.previewToken, {
       accountId,
@@ -376,7 +371,6 @@ export async function POST(request: Request) {
       metaLeadId: plan.metaLeadId,
       datasetId: plan.currentDatasetId,
       match: { em: match.em, ph: match.ph },
-      initialEventName,
     });
 
     if (isTransition) {

@@ -162,8 +162,6 @@ export function MetaCrmFeedbackSettings() {
   const [tokenMigrationMissing, setTokenMigrationMissing] = useState(false);
   const [autoSendMigrationMissing, setAutoSendMigrationMissing] = useState(false);
   const [autoSendLead, setAutoSendLead] = useState(false);
-  const [initialEventName, setInitialEventName] = useState("Lead");
-  const [initialEventNameMigrationMissing, setInitialEventNameMigrationMissing] = useState(false);
   const [showLeadQuality, setShowLeadQuality] = useState(true);
   const [showLeadQualityMigrationMissing, setShowLeadQualityMigrationMissing] = useState(false);
   const [tables, setTables] = useState<WorkspaceTableOption[]>([]);
@@ -270,7 +268,6 @@ export function MetaCrmFeedbackSettings() {
         autoSendMigrationMissing?: boolean;
         showLeadQualityMigrationMissing?: boolean;
         tablesMigrationMissing?: boolean;
-        initialEventNameMigrationMissing?: boolean;
         error?: string;
       };
       if (!cfgRes.ok || !cfg.ok || !cfg.config) {
@@ -282,8 +279,6 @@ export function MetaCrmFeedbackSettings() {
       setTokenMigrationMissing(cfg.tokenMigrationMissing === true);
       setAutoSendMigrationMissing(cfg.autoSendMigrationMissing === true);
       setAutoSendLead(cfg.config.autoSendLead === true);
-      setInitialEventNameMigrationMissing(cfg.initialEventNameMigrationMissing === true);
-      setInitialEventName(cfg.config.initialEventName === "initial_lead" ? "initial_lead" : "Lead");
       setShowLeadQualityMigrationMissing(cfg.showLeadQualityMigrationMissing === true);
       setShowLeadQuality(cfg.config.showLeadQuality !== false);
       setTablesMigrationMissing(cfg.tablesMigrationMissing === true);
@@ -430,7 +425,6 @@ export function MetaCrmFeedbackSettings() {
           autoSendLead,
           showLeadQuality,
           ...(tablesDirty && knownTableIds !== null ? { allowedFlowIds: knownTableIds } : {}),
-          initialEventName,
         }),
       });
       const json = (await res.json().catch(() => ({}))) as {
@@ -453,7 +447,6 @@ export function MetaCrmFeedbackSettings() {
         setSelectedTableIds([...json.config.allowedFlowIds]);
       }
       setTablesDirty(false);
-      setInitialEventName(json.config.initialEventName === "initial_lead" ? "initial_lead" : "Lead");
       if (json.config.enabled) {
         toast.success(
           json.ownershipVerified
@@ -802,33 +795,14 @@ export function MetaCrmFeedbackSettings() {
                 />
               </div>
 
-              {initialEventNameMigrationMissing ? (
-                <p className="rounded-lg border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-sm text-foreground">
-                  Custom initial-event naming is not ready yet — apply migration{" "}
-                  <code>192_meta_crm_initial_event_name</code> to enable the selector below.
-                </p>
-              ) : null}
-
               <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
                 <div>
                   <p className="text-sm font-medium text-foreground">Initial Lead Event Name</p>
                   <p className="text-xs text-muted-foreground">
-                    Meta event_name sent for new Instant Form leads. Internal stage names stay “Lead” — only the wire payload changes. Reversible at any time.
+                    Meta event_name sent for new Instant Form leads. Internal stage names stay “Lead” — only the wire payload uses this name.
                   </p>
                 </div>
-                <Select
-                  value={initialEventName}
-                  onValueChange={(v) => setInitialEventName(v === "initial_lead" ? "initial_lead" : "Lead")}
-                  disabled={disabled || saving || configMigrationMissing || initialEventNameMigrationMissing}
-                >
-                  <SelectTrigger className="w-44" aria-label="Initial Lead event name">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Lead">Lead (standard)</SelectItem>
-                    <SelectItem value="initial_lead">initial_lead (custom)</SelectItem>
-                  </SelectContent>
-                </Select>
+                <code className="rounded-md bg-muted px-2.5 py-1 text-sm font-mono text-foreground">initial_lead</code>
               </div>
 
               {showLeadQualityMigrationMissing ? (

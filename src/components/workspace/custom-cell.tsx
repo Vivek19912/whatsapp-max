@@ -45,15 +45,17 @@ import { LEAD_QUALITY_OPTIONS, leadQualityToEvent, serializeCrmRequestBody, type
 import { TextCellPopover } from "./text-cell-popover";
 
 /**
- * Visible Lead Quality dropdown options: Interested and Booked are
- * hidden from the selectable menu (presentation only, in canonical
- * order). The canonical five stay intact everywhere else — backend
- * validation, Meta event mapping, previews, and saved values. An
- * existing Interested/Booked row still renders its stored chip and
+ * Visible Lead Quality dropdown options: Interested and Booked were
+ * already hidden, and the initial "Lead" is no longer selectable
+ * either (initial sends are automatic; a saved Lead stays
+ * read-only). Presentation only, in canonical order. The canonical
+ * five stay intact everywhere else — backend validation, Meta
+ * event mapping, previews, and saved values. An existing
+ * Lead/Interested/Booked row still renders its stored chip and
  * delivery badge; it just cannot be re-picked from the menu.
  */
 export const LEAD_QUALITY_DROPDOWN_OPTIONS: readonly string[] =
-  LEAD_QUALITY_OPTIONS.filter((o) => o !== "Interested" && o !== "Booked");
+  LEAD_QUALITY_OPTIONS.filter((o) => o !== "Interested" && o !== "Booked" && o !== "Lead");
 
 /**
  * Pretty-print the EXACT wire bytes of a previewed request body

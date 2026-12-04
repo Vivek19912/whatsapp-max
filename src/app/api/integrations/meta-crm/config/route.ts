@@ -109,14 +109,13 @@ export async function PUT(request: Request) {
     const removeAccessToken = body.removeAccessToken === true;
     const autoSendLead = typeof body.autoSendLead === "boolean" ? body.autoSendLead : undefined;
     const showLeadQuality = typeof body.showLeadQuality === "boolean" ? body.showLeadQuality : undefined;
-    // Outbound name for initial Lead CRM events ("Lead" or
-    // "initial_lead"). Omitted = preserve. Anything else is
-    // rejected here, before any write.
+    // Outbound name for initial Lead CRM events: only
+    // "initial_lead" is accepted ("Lead" is retired). Omitted =
+    // preserve. Anything else is rejected here, before any write.
     const initialEventName =
       body.initialEventName === undefined
         ? undefined
-        : typeof body.initialEventName === "string" &&
-            (body.initialEventName === "Lead" || body.initialEventName === "initial_lead")
+        : body.initialEventName === "initial_lead"
           ? body.initialEventName
           : null;
     // Table allowlist: omitted = preserve the stored selection;
@@ -136,7 +135,7 @@ export async function PUT(request: Request) {
     }
     if (initialEventName === null) {
       return NextResponse.json(
-        { error: 'initialEventName must be "Lead" or "initial_lead".' },
+        { error: 'initialEventName must be "initial_lead".' },
         { status: 400 },
       );
     }
