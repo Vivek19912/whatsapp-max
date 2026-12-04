@@ -43,6 +43,7 @@ import { isCrmEventName } from "@/lib/meta-crm/lead-quality";
 import { resolveLeadMatchHashes } from "@/lib/meta-crm/matching";
 import {
   enqueueFreshWorkspaceEvent,
+  getAccountInitialEventName,
   planWorkspaceSend,
 } from "@/lib/meta-crm/feedback";
 import { enqueueReplay } from "@/lib/meta-crm/replays";
@@ -215,6 +216,7 @@ export async function POST(request: Request) {
         metaLeadId: plan.metaLeadId,
         datasetId: plan.currentDatasetId,
         match: { em: match.em, ph: match.ph },
+        initialEventName: await getAccountInitialEventName(supabase, accountId),
       });
     } catch (err) {
       if (err instanceof MetaCrmError && err.code === "stale_preview") {

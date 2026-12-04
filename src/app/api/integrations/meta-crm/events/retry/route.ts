@@ -21,6 +21,7 @@ import { NextResponse } from "next/server";
 
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
 import { MetaCrmError } from "@/lib/meta-crm/datasets";
+import { getAccountInitialEventName } from "@/lib/meta-crm/feedback";
 import {
   assertPreviewFresh,
   verifyDeliveryPreviewToken,
@@ -151,6 +152,12 @@ export async function POST(request: Request) {
             metaLeadId: claims.metaLeadId,
             datasetId: claims.datasetId,
             match: { em: match.em, ph: match.ph },
+            // Same mapping the retry preview was built with, so a
+            // config change in between fails closed with 409.
+            initialEventName: await getAccountInitialEventName(
+              ctx.supabase,
+              ctx.accountId,
+            ),
           });
         } catch (err) {
           if (err instanceof MetaCrmError && err.code === "stale_preview") {

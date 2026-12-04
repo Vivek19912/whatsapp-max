@@ -369,6 +369,26 @@ describe("PUT /api/integrations/meta-crm/config", () => {
     expect(fetched.config.autoSendLead).toBe(false);
   });
 
+  it("persists the initial event name, defaulting to Lead and rejecting unknown values", async () => {
+    const def = await configPut(put({ enabled: false, datasetRowId: null }));
+    expect(((await def.json()) as { config: { initialEventName: string } }).config.initialEventName).toBe("Lead");
+
+    const mapped = await configPut(put({ enabled: false, datasetRowId: null, initialEventName: "initial_lead" }));
+    expect(mapped.status).toBe(200);
+    expect(((await mapped.json()) as { config: { initialEventName: string } }).config.initialEventName).toBe(
+      "initial_lead",
+    );
+
+    const fetched = (await (await configGet()).json()) as { config: { initialEventName: string } };
+    expect(fetched.config.initialEventName).toBe("initial_lead");
+
+    const bad = await configPut(put({ enabled: false, datasetRowId: null, initialEventName: "Bogus" }));
+    expect(bad.status).toBe(400);
+
+    const back = await configPut(put({ enabled: false, datasetRowId: null, initialEventName: "Lead" }));
+    expect(((await back.json()) as { config: { initialEventName: string } }).config.initialEventName).toBe("Lead");
+  });
+
   it("persists the column-visibility preference, defaulting to visible", async () => {
     const def = await configPut(put({ enabled: false, datasetRowId: null }));
     expect(((await def.json()) as { config: { showLeadQuality: boolean } }).config.showLeadQuality).toBe(true);

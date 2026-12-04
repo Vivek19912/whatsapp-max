@@ -39,7 +39,10 @@ import {
   assembleLeadQualityPreview,
   resolveManualFromQuality,
 } from "@/lib/meta-crm/preview";
-import { enqueueLeadQualityEvent } from "@/lib/meta-crm/feedback";
+import {
+  enqueueLeadQualityEvent,
+  getAccountInitialEventName,
+} from "@/lib/meta-crm/feedback";
 
 export async function POST(request: Request) {
   try {
@@ -162,8 +165,9 @@ export async function POST(request: Request) {
 
     // Byte-identical guarantee: rebuild from CURRENT live inputs
     // and require the exact wire bytes the user previewed. Any
-    // drift (status, dataset, lead, matching data, occurrence) →
-    // 409, never a silent different send.
+    // drift (status, dataset, lead, matching data, occurrence, or
+    // the workspace's configured initial-event name) → 409, never
+    // a silent different send.
     const match = await resolveLeadMatchHashes(supabase, { accountId, runId });
     let confirmedBody;
     try {
@@ -174,6 +178,7 @@ export async function POST(request: Request) {
         metaLeadId: preview.metaLeadId ?? claims.metaLeadId,
         datasetId: preview.datasetId ?? claims.datasetId,
         match: { em: match.em, ph: match.ph },
+        initialEventName: await getAccountInitialEventName(supabase, accountId),
       });
     } catch (err) {
       if (err instanceof MetaCrmError && err.code === "stale_preview") {

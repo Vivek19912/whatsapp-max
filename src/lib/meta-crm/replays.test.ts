@@ -585,7 +585,7 @@ describe("drainReplayQueue", () => {
     expect(called).toBe(false);
     expect(out).toEqual({ attempted: 1, sent: 0, failed: 0, skipped: 1 });
     // Precise schema reason names the failing field (no PII, no generic error).
-    expect(String(db.tables.meta_crm_replays[0].last_error ?? "")).toContain("event_name must be a canonical CRM event");
+    expect(String(db.tables.meta_crm_replays[0].last_error ?? "")).toContain("event_name must be a sendable CRM event");
   });
 
   it("retries of failed replays resend the stored snapshot (same occurrence, same bytes)", async () => {

@@ -23,6 +23,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import {
+  getAccountInitialEventName,
   getCrmAccessToken,
   getCrmFeedbackConfig,
   isFlowAllowedForCrm,
@@ -530,6 +531,12 @@ async function buildWorkspacePayloadPreview(
       metaLeadId: args.metaLeadId,
       match: { em: match.em, ph: match.ph },
       originalEventId: args.originalEventId ?? null,
+      // First deliveries use the current workspace mapping;
+      // replays preserve the original occurrence byte-identically.
+      initialEventName:
+        args.kind === "ledger-first"
+          ? await getAccountInitialEventName(db, args.accountId)
+          : undefined,
     });
     return {
       requestBody: prepared.requestBody,

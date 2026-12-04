@@ -41,8 +41,10 @@ import {
   buildCrmEventPayload,
   canonicalEquivalents,
   describeCrmRequestBodyIssue,
+  INITIAL_LEAD_OUTBOUND_EVENT,
   isCrmEventName,
   leadQualityToEvent,
+  normalizeInitialEventName,
   sendCrmEvent,
   sendCrmRequestBody,
   toCanonicalEventName,
@@ -80,6 +82,13 @@ export interface CrmFeedbackConfig {
    */
   auto_send_lead: boolean;
   /**
+   * Outbound Meta event_name for initial Lead events ("Lead" or
+   * "initial_lead"). NULL (including all rows created before this
+   * column existed) = legacy "Lead" behavior. Internal stage
+   * names and ledger values stay canonical "Lead" regardless.
+   */
+  initial_event_name: string | null;
+  /**
    * UI-only: display the Lead Quality column in Workspace tables.
    * Defaults to true. Hiding changes nothing stored or sent.
    */
@@ -114,6 +123,12 @@ export interface PublicCrmFeedbackConfig {
    * legacy behavior; an explicit array (even empty) is enforced.
    */
   allowedFlowIds: string[] | null;
+  /**
+   * Outbound Meta event_name for initial Lead events ("Lead" or
+   * "initial_lead"). Internal stage names and ledger values stay
+   * canonical "Lead"; only the wire payload is renamed.
+   */
+  initialEventName: string;
 }
 
 export function toPublicCrmFeedbackConfig(row: CrmFeedbackConfig | null): PublicCrmFeedbackConfig {
@@ -131,7 +146,27 @@ export function toPublicCrmFeedbackConfig(row: CrmFeedbackConfig | null): Public
     allowedFlowIds: Array.isArray(row?.allowed_flow_ids)
       ? (row.allowed_flow_ids as unknown[]).filter((v): v is string => typeof v === "string")
       : null,
+    initialEventName: normalizeInitialEventName(row?.initial_event_name),
   };
+}
+
+/**
+ * Workspace-configured outbound name for initial Lead events.
+ * Reads the account's `initial_event_name` ("Lead" default) and
+ * fails closed to the legacy standard name on any read problem,
+ * so a missing column or row can never change what Meta
+ * receives — sends stay byte-identical until explicitly opted in.
+ */
+export async function getAccountInitialEventName(
+  db: SupabaseClient,
+  accountId: string,
+): Promise<"Lead" | "initial_lead"> {
+  try {
+    const config = await getCrmFeedbackConfig(db, accountId);
+    return normalizeInitialEventName(config?.initial_event_name);
+  } catch {
+    return "Lead";
+  }
 }
 
 export async function getCrmFeedbackConfig(
@@ -225,6 +260,12 @@ export async function saveCrmFeedbackConfig(
      * id must be one of this account's Meta Lead Ads tables.
      */
     allowedFlowIds?: string[];
+    /**
+     * Outbound Meta event_name for initial Lead events ("Lead" or
+     * "initial_lead"). `undefined` = preserve the stored value.
+     * Anything else is rejected — never silently coerced.
+     */
+    initialEventName?: string;
     fetchImpl?: typeof fetch;
   },
 ): Promise<{ config: CrmFeedbackConfig; ownershipVerified: boolean }> {
@@ -239,6 +280,25 @@ export async function saveCrmFeedbackConfig(
     business_portfolio_id: string;
     dataset_name: string;
   }>;
+
+  // Outbound initial-event name: explicit opt-in only. Unknown
+  // values fail closed with a 400 — never silently coerced, so a
+  // typo can never change what Meta receives.
+  if (
+    args.initialEventName !== undefined &&
+    args.initialEventName !== "Lead" &&
+    args.initialEventName !== INITIAL_LEAD_OUTBOUND_EVENT
+  ) {
+    throw new MetaCrmError({
+      code: "invalid_input",
+      message: 'initialEventName must be "Lead" or "initial_lead".',
+      status: 400,
+    });
+  }
+  const initialEventNamePatch =
+    args.initialEventName === undefined
+      ? {}
+      : { initial_event_name: args.initialEventName };
 
   if (!args.enabled) {
     // Disabling clears the dataset selection but NEVER the stored
@@ -270,6 +330,7 @@ export async function saveCrmFeedbackConfig(
           ...tablesPatch,
           ...(args.autoSendLead === undefined ? {} : { auto_send_lead: args.autoSendLead }),
           ...(args.showLeadQuality === undefined ? {} : { show_lead_quality: args.showLeadQuality }),
+          ...initialEventNamePatch,
         },
         { onConflict: "account_id" },
       )
@@ -414,6 +475,7 @@ export async function saveCrmFeedbackConfig(
         ...tablesPatch,
         ...(args.autoSendLead === undefined ? {} : { auto_send_lead: args.autoSendLead }),
         ...(args.showLeadQuality === undefined ? {} : { show_lead_quality: args.showLeadQuality }),
+        ...initialEventNamePatch,
       },
       { onConflict: "account_id" },
     )
@@ -473,7 +535,7 @@ async function resolveAllowedFlowIdsPatch(
  * turns into a bare 500, so callers must map it to an actionable
  * message instead.
  */
-export function isMissingConfigColumn(err: unknown, column: "access_token" | "auto_send_lead" | "show_lead_quality" | "allowed_flow_ids"): boolean {
+export function isMissingConfigColumn(err: unknown, column: "access_token" | "auto_send_lead" | "show_lead_quality" | "allowed_flow_ids" | "initial_event_name"): boolean {
   if (!err || typeof err !== "object") return false;
   const code = (err as { code?: unknown }).code;
   const message = (err as { message?: unknown }).message;
@@ -495,6 +557,10 @@ export const TOKEN_STORAGE_MISSING_MESSAGE =
 /** Actionable message when migration 183 is missing (shared by routes). */
 export const TABLES_STORAGE_MISSING_MESSAGE =
   "CRM table selection is not ready yet: database migration 183_meta_crm_allowed_tables has not been applied. Apply it, then save again.";
+
+/** Actionable message when migration 192 is missing (shared by routes). */
+export const INITIAL_EVENT_NAME_STORAGE_MISSING_MESSAGE =
+  "CRM initial-event naming is not ready yet: database migration 192_meta_crm_initial_event_name has not been applied. Apply it, then save again.";
 
 /** Actionable message when migration 189 is missing (shared by routes). */
 export const CANONICAL_EVENTS_STORAGE_MISSING_MESSAGE =
@@ -1722,6 +1788,9 @@ export async function drainCrmEventsQueue(
             // row's event_uuid is intentionally NOT passed: it stays
             // internal and never reaches Meta.
             match: await resolveRowMatchHashes(db, row),
+            // Canonical in, configured outbound name out: initial
+            // Lead rows send as "initial_lead" only where opted in.
+            initialEventName: normalizeInitialEventName(config.initial_event_name),
           });
           ({ response } = await sendCrmEvent({
             datasetId: config.dataset_id,

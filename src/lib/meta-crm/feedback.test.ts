@@ -46,6 +46,7 @@ import {
   enqueueFreshWorkspaceEvent,
   enqueueLeadQualityEvent,
   type EnqueueOutcome,
+  getAccountInitialEventName,
   getCrmAccessToken,
   getCrmFeedbackConfig,
   isFlowAllowedForCrm,
@@ -498,6 +499,67 @@ describe("drainCrmEventsQueue", () => {
     expect(JSON.stringify(tables).includes(CRM_TOKEN)).toBe(false);
   });
 
+  it("sends initial_lead on the wire only when the workspace opted in, keeping the ledger canonical", async () => {
+    async function wireName(initialEventName: string | undefined): Promise<{ wire: unknown; ledger: unknown }> {
+      const { db, tables } = makeDb({
+        meta_crm_events: [
+          seedEvent({
+            event_name: "Lead",
+            from_quality: "",
+            to_quality: "Lead",
+          }),
+        ],
+        meta_crm_config: [
+          {
+            account_id: "acct-1",
+            enabled: true,
+            dataset_id: "1830596054845292",
+            access_token: encrypt(CRM_TOKEN),
+            ...(initialEventName === undefined ? {} : { initial_event_name: initialEventName }),
+          },
+        ],
+      });
+      let wire: unknown = null;
+      await drainCrmEventsQueue(db, {
+        limit: 20,
+        fetchImpl: (async (_url: string, init: RequestInit) => {
+          wire = JSON.parse(String(init.body)).data[0];
+          return jsonResponse({ events_received: 1 });
+        }) as unknown as typeof fetch,
+      });
+      return { wire, ledger: tables.meta_crm_events[0].event_name };
+    }
+
+    // Default (column missing or "Lead"): byte-identical legacy payload.
+    const legacy = await wireName(undefined);
+    expect((legacy.wire as { event_name: unknown }).event_name).toBe("Lead");
+    expect(legacy.ledger).toBe("Lead");
+    const explicit = await wireName("Lead");
+    expect((explicit.wire as { event_name: unknown }).event_name).toBe("Lead");
+
+    // Opted in: wire carries initial_lead; ledger stays canonical.
+    const mapped = await wireName("initial_lead");
+    const mappedBody = mapped.wire as Record<string, unknown>;
+    expect(mappedBody.event_name).toBe("initial_lead");
+    expect(mappedBody.action_source).toBe("system_generated");
+    expect(mappedBody.custom_data).toEqual({ lead_event_source: "Leadfix", event_source: "crm" });
+    expect(mappedBody).not.toHaveProperty("event_id");
+    expect(mapped.ledger).toBe("Lead");
+  });
+
+  it("getAccountInitialEventName fails closed to Lead", async () => {
+    const { db } = makeDb({
+      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "DS", initial_event_name: "initial_lead" }],
+    });
+    await expect(getAccountInitialEventName(db, "acct-1")).resolves.toBe("initial_lead");
+    const { db: legacy } = makeDb({
+      meta_crm_config: [{ account_id: "acct-1", enabled: true, dataset_id: "DS" }],
+    });
+    await expect(getAccountInitialEventName(legacy, "acct-1")).resolves.toBe("Lead");
+    const { db: missing } = makeDb({ meta_crm_config: [] });
+    await expect(getAccountInitialEventName(missing, "acct-1")).resolves.toBe("Lead");
+  });
+
   it("skips rows when no dedicated CRM token is configured (never sends, never retries)", async () => {
     const { db, tables } = makeDb({
       meta_crm_events: [seedEvent()],
@@ -682,7 +744,7 @@ describe("drainCrmEventsQueue", () => {
     expect(out).toEqual({ attempted: 1, sent: 0, failed: 0, skipped: 1 });
     expect(tables.meta_crm_events[0].status).toBe("skipped");
     // Precise schema reason names the failing field (no PII, no generic error).
-    expect(String(tables.meta_crm_events[0].last_error)).toContain("event_name must be a canonical CRM event");
+    expect(String(tables.meta_crm_events[0].last_error)).toContain("event_name must be a sendable CRM event");
   });
 
   it("persists the confirmed snapshot on fresh enqueue for exact drain delivery", async () => {

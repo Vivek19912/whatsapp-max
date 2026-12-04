@@ -18,6 +18,7 @@ import { NextResponse } from "next/server";
 import { getCurrentAccount, requireRole, toErrorResponse } from "@/lib/auth/account";
 import {
   getCrmFeedbackConfig,
+  INITIAL_EVENT_NAME_STORAGE_MISSING_MESSAGE,
   isMissingAccessTokenColumn,
   isMissingConfigColumn,
   saveCrmFeedbackConfig,
@@ -39,7 +40,8 @@ export async function GET() {
     let autoSendMigrationMissing = false;
     let showLeadQualityMigrationMissing = false;
     let tablesMigrationMissing = false;
-    for (const column of ["access_token", "auto_send_lead", "show_lead_quality", "allowed_flow_ids"] as const) {
+    let initialEventNameMigrationMissing = false;
+    for (const column of ["access_token", "auto_send_lead", "show_lead_quality", "allowed_flow_ids", "initial_event_name"] as const) {
       try {
         const probe = await ctx.supabase
           .from("meta_crm_config")
@@ -52,6 +54,7 @@ export async function GET() {
           if (column === "access_token") tokenMigrationMissing = true;
           else if (column === "auto_send_lead") autoSendMigrationMissing = true;
           else if (column === "show_lead_quality") showLeadQualityMigrationMissing = true;
+          else if (column === "initial_event_name") initialEventNameMigrationMissing = true;
           else tablesMigrationMissing = true;
         } else {
           throw err;
@@ -65,6 +68,7 @@ export async function GET() {
       autoSendMigrationMissing,
       showLeadQualityMigrationMissing,
       tablesMigrationMissing,
+      initialEventNameMigrationMissing,
     });
   } catch (err) {
     // meta_crm_config table missing (migration 175 not applied yet)
@@ -105,6 +109,16 @@ export async function PUT(request: Request) {
     const removeAccessToken = body.removeAccessToken === true;
     const autoSendLead = typeof body.autoSendLead === "boolean" ? body.autoSendLead : undefined;
     const showLeadQuality = typeof body.showLeadQuality === "boolean" ? body.showLeadQuality : undefined;
+    // Outbound name for initial Lead CRM events ("Lead" or
+    // "initial_lead"). Omitted = preserve. Anything else is
+    // rejected here, before any write.
+    const initialEventName =
+      body.initialEventName === undefined
+        ? undefined
+        : typeof body.initialEventName === "string" &&
+            (body.initialEventName === "Lead" || body.initialEventName === "initial_lead")
+          ? body.initialEventName
+          : null;
     // Table allowlist: omitted = preserve the stored selection;
     // an explicit array (even empty) replaces it after ownership
     // validation in saveCrmFeedbackConfig.
@@ -117,6 +131,12 @@ export async function PUT(request: Request) {
     if (allowedFlowIds === null) {
       return NextResponse.json(
         { error: "allowedFlowIds must be an array of Workspace table ids." },
+        { status: 400 },
+      );
+    }
+    if (initialEventName === null) {
+      return NextResponse.json(
+        { error: 'initialEventName must be "Lead" or "initial_lead".' },
         { status: 400 },
       );
     }
@@ -139,6 +159,7 @@ export async function PUT(request: Request) {
           autoSendLead,
           showLeadQuality,
           allowedFlowIds,
+          initialEventName,
         },
       );
       return NextResponse.json({
@@ -178,6 +199,12 @@ export async function PUT(request: Request) {
           { status: 503 },
         );
       }
+      if (isMissingConfigColumn(err, "initial_event_name")) {
+        return NextResponse.json(
+          { error: INITIAL_EVENT_NAME_STORAGE_MISSING_MESSAGE, code: "migration_missing" },
+          { status: 503 },
+        );
+      }
       throw err;
     }
   } catch (err) {
@@ -194,6 +221,12 @@ export async function PUT(request: Request) {
     if (isMissingConfigColumn(err, "allowed_flow_ids")) {
       return NextResponse.json(
         { error: TABLES_STORAGE_MISSING_MESSAGE, code: "migration_missing" },
+        { status: 503 },
+      );
+    }
+    if (isMissingConfigColumn(err, "initial_event_name")) {
+      return NextResponse.json(
+        { error: INITIAL_EVENT_NAME_STORAGE_MISSING_MESSAGE, code: "migration_missing" },
         { status: 503 },
       );
     }

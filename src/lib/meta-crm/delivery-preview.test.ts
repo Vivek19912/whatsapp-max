@@ -315,7 +315,7 @@ describe("wire format preservation", () => {
     expect(describeCrmRequestBodyIssue(null)).toBe("body must be an object");
     expect(describeCrmRequestBodyIssue({ data: [] })).toBe("data must wrap exactly one event");
     expect(describeCrmRequestBodyIssue({ data: [{ event_name: "Bogus" }] })).toBe(
-      "event_name must be a canonical CRM event",
+      "event_name must be a sendable CRM event",
     );
     const body = buildCrmRequestBody(
       buildCrmEventPayload({

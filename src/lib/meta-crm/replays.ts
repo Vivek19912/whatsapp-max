@@ -45,6 +45,7 @@ import {
   sendCrmEvent,
   sendCrmRequestBody,
   toCanonicalEventName,
+  type CrmEventName,
   type CrmRequestBody,
 } from "./lead-quality";
 import {
@@ -335,7 +336,7 @@ async function buildReplayPayloadPreview(
       kind: "replay",
       accountId: args.accountId,
       datasetId: args.destinationDatasetId,
-      eventName: args.canonicalEvent as CrmRequestBody["data"][number]["event_name"],
+      eventName: args.canonicalEvent as CrmEventName,
       eventTimeIso: args.eventTimeIso,
       metaLeadId: args.metaLeadId,
       match: { em: match.em, ph: match.ph },

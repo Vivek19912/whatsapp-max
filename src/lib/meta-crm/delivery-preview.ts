@@ -260,6 +260,13 @@ export function prepareDeliveryPreview(args: {
   flowId?: string | null;
   runId?: string | null;
   nowMs?: number;
+  /**
+   * Workspace-configured outbound name for initial Lead events
+   * (see `resolveOutboundEventName`). The token binds the
+   * canonical event name; the payload — and therefore the hash —
+   * carries the resolved outbound name.
+   */
+  initialEventName?: string | null;
 }): PreparedDeliveryPreview {
   const nowMs = args.nowMs ?? Date.now();
   const matchEm = [...(args.match?.em ?? [])].filter((s) => typeof s === "string" && s !== "");
@@ -269,6 +276,7 @@ export function prepareDeliveryPreview(args: {
     eventTimeIso: args.eventTimeIso,
     metaLeadId: args.metaLeadId,
     match: { em: matchEm, ph: matchPh },
+    initialEventName: args.initialEventName,
   });
   const requestBody = buildCrmRequestBody(payload);
   const payloadHash = hashRequestBody(requestBody);
@@ -428,6 +436,13 @@ export function assertPreviewFresh(args: {
   metaLeadId: string;
   datasetId: string;
   match?: { em?: string[]; ph?: string[] };
+  /**
+   * Workspace-configured outbound name for initial Lead events.
+   * Must match what the preview was built with: a config change
+   * in between rebuilds different bytes, fails the hash check,
+   * and forces a fresh preview — never a silent different send.
+   */
+  initialEventName?: string | null;
 }): CrmRequestBody {
   const rebuilt = buildCrmRequestBody(
     buildCrmEventPayload({
@@ -435,6 +450,7 @@ export function assertPreviewFresh(args: {
       eventTimeIso: args.eventTimeIso,
       metaLeadId: args.metaLeadId,
       match: args.match,
+      initialEventName: args.initialEventName,
     }),
   );
   const rebuiltHash = hashRequestBody(rebuilt);
