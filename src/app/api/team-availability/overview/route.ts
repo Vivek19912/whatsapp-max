@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
 import { eligibleMemberIds } from "@/lib/lead-assignment/members";
-import { holidayStatus, todayInZone } from "@/lib/lead-assignment/holidays";
+import {
+  countUpcomingLeaves,
+  holidayStatus,
+  todayInZone,
+} from "@/lib/lead-assignment/holidays";
 import { ASSIGNMENT_TIMEZONE } from "@/lib/lead-assignment/table-validation";
 
 /**
@@ -153,6 +157,26 @@ export async function GET() {
       }
     }
 
+    // Upcoming Leave (Next 7 days): distinct non-cancelled records
+    // starting after today and within the next seven calendar days.
+    // Active windows are never counted here (they belong to On Holiday).
+    const upcomingLeave = countUpcomingLeaves(
+      ((holidaysData ?? []) as Array<Record<string, unknown>>)
+        .filter(
+          (h): h is Record<string, unknown> & { id: string } =>
+            typeof h.id === "string" && h.id !== "",
+        )
+        .map((h) => ({
+          id: h.id as string,
+          start_date: typeof h.start_date === "string" ? h.start_date : "",
+          end_date: typeof h.end_date === "string" ? h.end_date : "",
+          cancelled_at:
+            typeof h.cancelled_at === "string" ? (h.cancelled_at as string) : null,
+        })),
+      today,
+      7,
+    );
+
     return NextResponse.json({
       today,
       kpis: {
@@ -160,6 +184,7 @@ export async function GET() {
         onHoliday: members.filter((m) => activeUsers.has(m.user_id)).length,
         availableToday: members.filter((m) => !activeUsers.has(m.user_id)).length,
         assignmentsAdjusted,
+        upcomingLeave,
       },
       members: members.map((m) => ({
         user_id: m.user_id,

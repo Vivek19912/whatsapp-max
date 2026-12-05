@@ -28,17 +28,20 @@ describe("team availability — owner-only access", () => {
 });
 
 describe("team availability — dashboard sections", () => {
-  it("renders the four KPI cards from saved data", () => {
+  it("renders the five KPI cards from saved data", () => {
     const src = pageSrc();
     for (const title of [
       "Total Team Members",
       "Available Today",
       "On Holiday",
+      "Upcoming Leave",
       "Assignments Adjusted",
     ]) {
       expect(src).toContain(title);
     }
     expect(src).toContain("KpiCard");
+    expect(src).toContain("Next 7 days");
+    expect(src).toContain("CalendarClock");
   });
 
   it("has the add-holiday form with member, dates, reason, and notice", () => {
@@ -93,5 +96,24 @@ describe("team availability — adjustment preview", () => {
 
   it("derives the adjusted shares with the shared normalizer", () => {
     expect(pageSrc()).toContain("normalizeAdjustedPercentages");
+  });
+});
+
+describe("team availability — leave history", () => {
+  it("has a Leave History card with member dropdown, table, and View All action", () => {
+    const src = pageSrc();
+    expect(src).toContain("Leave History");
+    expect(src).toContain("View past and upcoming leaves of a team member.");
+    expect(src).toContain("historyMemberId");
+    expect(src).toContain("View All History");
+    expect(src).toContain("Period");
+    expect(src).toContain("On Leave");
+    expect(src).toContain("Completed");
+    expect(src).toContain("HISTORY_PREVIEW_LIMIT");
+  });
+
+  it("formats displayed dates as DD-MM-YYYY", () => {
+    const src = pageSrc();
+    expect(src).toContain("DD-MM-YYYY");
   });
 });

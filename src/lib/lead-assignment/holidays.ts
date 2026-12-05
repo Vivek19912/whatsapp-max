@@ -73,6 +73,61 @@ export function rangesOverlap(
   return aStart <= bEnd && bStart <= aEnd;
 }
 
+/** Add whole calendar days to a YYYY-MM-DD date (wall-calendar math, UTC-based to avoid DST shifts). */
+export function addDaysToIsoDate(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+}
+
+/**
+ * Upcoming-leave window for the "Upcoming Leave / Next 7 days" KPI.
+ * True when the record starts after today and within `windowDays`
+ * calendar days (inclusive), and is not cancelled. Active windows
+ * (start <= today) are never upcoming — they belong to On Holiday.
+ * Completed/cancelled rows are excluded by the same check.
+ */
+export function isUpcomingLeaveWindow(
+  h: Pick<HolidayWindow, "start_date" | "end_date" | "cancelled_at">,
+  today: string,
+  windowDays = 7,
+): boolean {
+  if (h.cancelled_at) return false;
+  if (h.start_date <= today) return false;
+  const upper = addDaysToIsoDate(today, windowDays);
+  return h.start_date <= upper;
+}
+
+/**
+ * Count distinct upcoming-leave records within the window.
+ * Dedupes by `id` so a record can never be counted twice.
+ */
+export function countUpcomingLeaves(
+  rows: ReadonlyArray<
+    Pick<HolidayWindow, "id" | "start_date" | "end_date" | "cancelled_at">
+  >,
+  today: string,
+  windowDays = 7,
+): number {
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (typeof r.id !== "string" || r.id === "") continue;
+    if (typeof r.start_date !== "string" || typeof r.end_date !== "string") continue;
+    if (seen.has(r.id)) continue;
+    if (isUpcomingLeaveWindow(r, today, windowDays)) seen.add(r.id);
+  }
+  return seen.size;
+}
+
+/** Display a stored YYYY-MM-DD date as DD-MM-YYYY (wall-calendar, no timezone shift). */
+export function formatDateDDMMYYYY(isoDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!m) return isoDate;
+  return `${m[3]}-${m[2]}-${m[1]}`;
+}
+
 /**
  * Strict YYYY-MM-DD calendar date (real month/day, zero-padded).
  * Returns the normalized string or null when invalid.

@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  CalendarClock,
   CalendarOff,
   CalendarPlus,
   Crown,
+  History,
   Info,
   MoreHorizontal,
   Pencil,
@@ -24,6 +26,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -79,6 +87,7 @@ interface OverviewData {
     onHoliday: number;
     availableToday: number;
     assignmentsAdjusted: number;
+    upcomingLeave?: number;
   };
   members: TeamMember[];
 }
@@ -92,18 +101,11 @@ interface PreviewTable {
 
 type MemberTab = "all" | "on_holiday" | "available";
 
-/** "Nov 25, 2026" — date-only values parsed at UTC noon so the IST wall date never shifts. */
+/** DD-MM-YYYY — date-only values are already wall-calendar dates in Asia/Kolkata, so reformat without shifting. */
 function formatDay(isoDate: string): string {
-  try {
-    return new Intl.DateTimeFormat("en-US", {
-      timeZone: "Asia/Kolkata",
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    }).format(new Date(`${isoDate}T12:00:00Z`));
-  } catch {
-    return isoDate;
-  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!m) return isoDate;
+  return `${m[3]}-${m[2]}-${m[1]}`;
 }
 
 function formatRange(start: string, end: string): string {
@@ -113,6 +115,8 @@ function formatRange(start: string, end: string): string {
 function roleLabel(role: string): string {
   return role.length > 0 ? role.charAt(0).toUpperCase() + role.slice(1) : role;
 }
+
+const HISTORY_PREVIEW_LIMIT = 5;
 
 export default function TeamAvailabilityPage() {
   const { accountRole, profileLoading } = useAuth();
@@ -135,6 +139,9 @@ export default function TeamAvailabilityPage() {
 
   const [tab, setTab] = useState<MemberTab>("all");
   const [search, setSearch] = useState("");
+
+  const [historyMemberId, setHistoryMemberId] = useState("");
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const reload = useCallback(async () => {
     if (!isOwner) return;
@@ -220,6 +227,31 @@ export default function TeamAvailabilityPage() {
       return true;
     });
   }, [members, tab, search]);
+
+  // --- Leave History (derived from the same account-scoped overview, no extra fetch) ---
+  const effectiveHistoryMemberId = useMemo(() => {
+    if (historyMemberId !== "" && members.some((m) => m.user_id === historyMemberId)) {
+      return historyMemberId;
+    }
+    return members[0]?.user_id ?? "";
+  }, [historyMemberId, members]);
+  const historyMember = useMemo(
+    () => members.find((m) => m.user_id === effectiveHistoryMemberId) ?? null,
+    [members, effectiveHistoryMemberId],
+  );
+  const historyRows = useMemo(() => {
+    const rows = historyMember?.holidays ?? [];
+    // Descending by start date, most recent first; tie-break by end date.
+    return [...rows].sort((a, b) =>
+      a.start_date === b.start_date
+        ? b.end_date.localeCompare(a.end_date)
+        : b.start_date.localeCompare(a.start_date),
+    );
+  }, [historyMember]);
+  const historyPreview = useMemo(
+    () => historyRows.slice(0, HISTORY_PREVIEW_LIMIT),
+    [historyRows],
+  );
 
   const resetForm = useCallback(() => {
     setMemberId("");
@@ -348,11 +380,12 @@ export default function TeamAvailabilityPage() {
     return (
       <div className="space-y-5">
         <h1 className="text-2xl font-bold tracking-tight text-foreground">Team Availability</h1>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <SkeletonCard key="t1" />
           <SkeletonCard key="t2" />
           <SkeletonCard key="t3" />
           <SkeletonCard key="t4" />
+          <SkeletonCard key="t5" />
         </div>
         <Skeleton className="h-64 w-full" />
       </div>
@@ -385,10 +418,17 @@ export default function TeamAvailabilityPage() {
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <KpiCard title="Total Team Members" value={loading ? 0 : (kpis?.totalMembers ?? 0)} icon={Users} loading={loading} />
         <KpiCard title="Available Today" value={loading ? 0 : (kpis?.availableToday ?? 0)} icon={UserCheck} loading={loading} />
         <KpiCard title="On Holiday" value={loading ? 0 : (kpis?.onHoliday ?? 0)} icon={CalendarOff} loading={loading} />
+        <KpiCard
+          title="Upcoming Leave"
+          value={loading ? 0 : (kpis?.upcomingLeave ?? 0)}
+          icon={CalendarClock}
+          loading={loading}
+          subtitle="Next 7 days"
+        />
         <KpiCard title="Assignments Adjusted" value={loading ? 0 : (kpis?.assignmentsAdjusted ?? 0)} icon={RefreshCw} loading={loading} />
       </div>
 
@@ -661,51 +701,205 @@ export default function TeamAvailabilityPage() {
         </div>
       )}
 
-      {/* Assignment Adjustment Preview */}
+      {/* Bottom: Assignment Adjustment Preview + Leave History */}
       {!loading && !error ? (
-        <div className="border-violet-200 bg-violet-50/50 dark:border-violet-500/20 dark:bg-violet-500/5 rounded-xl border p-5">
-          <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <div className="border-violet-200 bg-violet-50/50 dark:border-violet-500/20 dark:bg-violet-500/5 rounded-xl border p-5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-violet-700 dark:text-violet-400" aria-hidden />
+                <div>
+                  <h2 className="text-base font-semibold text-foreground">Assignment Adjustment Preview</h2>
+                  <p className="text-sm text-muted-foreground">
+                    See how assignments change automatically when a team member is on holiday.
+                  </p>
+                </div>
+              </div>
+              <Badge variant="secondary" className="gap-1 text-violet-700 dark:text-violet-300">
+                <Info className="h-3 w-3" aria-hidden />
+                {preview ? "Preview based on current configurations." : "Illustrative example."}
+              </Badge>
+            </div>
+            <div className="mt-4 grid grid-cols-1 gap-4">
+              <PreviewRoundRobin
+                tableName={preview?.rrCandidate?.tableName}
+                names={(preview?.rrCandidate?.assignees ?? []).map((a) => ({ key: String(a.user_id ?? a.id), name: a.display_name }))}
+                onHoliday={onHolidayIds}
+                illustrative={preview?.rrCandidate == null}
+              />
+              <PreviewPercentage
+                tableName={preview?.pctCandidate?.tableName}
+                assignees={(preview?.pctCandidate?.assignees ?? []).map((a) => ({
+                  key: a.id,
+                  name: a.display_name,
+                  weight: a.weight,
+                  userId: a.user_id,
+                }))}
+                onHoliday={onHolidayIds}
+                holidayName={preview?.pctCandidate ? preview.holidayName(preview.pctCandidate) : undefined}
+                illustrative={preview?.pctCandidate == null}
+              />
+            </div>
+            <p className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Info className="h-3.5 w-3.5" aria-hidden />
+              This preview does not modify your saved assignment configuration.
+            </p>
+          </div>
+
+          <div className="border-border bg-card rounded-xl border p-5">
             <div className="flex items-start gap-2">
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-violet-700 dark:text-violet-400" aria-hidden />
-              <div>
-                <h2 className="text-base font-semibold text-foreground">Assignment Adjustment Preview</h2>
+              <History className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+              <div className="min-w-0 flex-1">
+                <h2 className="text-base font-semibold text-foreground">Leave History</h2>
                 <p className="text-sm text-muted-foreground">
-                  See how assignments change automatically when a team member is on holiday.
+                  View past and upcoming leaves of a team member.
                 </p>
               </div>
             </div>
-            <Badge variant="secondary" className="gap-1 text-violet-700 dark:text-violet-300">
-              <Info className="h-3 w-3" aria-hidden />
-              {preview ? "Preview based on current configurations." : "Illustrative example."}
-            </Badge>
+            <div className="mt-4">
+              <label className="mb-1.5 block text-[13px] font-medium text-foreground" htmlFor="history-member">
+                Team Member
+              </label>
+              <Select
+                value={effectiveHistoryMemberId}
+                onValueChange={(v) => setHistoryMemberId(v ?? "")}
+              >
+                <SelectTrigger id="history-member" className="h-9 w-full text-sm">
+                  <SelectValue placeholder="Select a team member">
+                    {historyMember?.full_name}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {members.map((m) => (
+                    <SelectItem key={m.user_id} value={m.user_id}>
+                      {m.full_name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="mt-4 overflow-x-auto">
+              {historyRows.length === 0 ? (
+                <p className="rounded-lg bg-muted/60 px-3 py-6 text-center text-sm text-muted-foreground">
+                  {members.length === 0
+                    ? "No team members yet."
+                    : `No leave history for ${historyMember?.full_name ?? "this member"} yet.`}
+                </p>
+              ) : (
+                <>
+                  <Table>
+                    <TableHeader className="[&_tr]:border-b-0">
+                      <TableRow>
+                        <TableHead className="h-9 px-2 text-[13px] font-semibold whitespace-nowrap">Period</TableHead>
+                        <TableHead className="h-9 px-2 text-[13px] font-semibold whitespace-nowrap">Reason</TableHead>
+                        <TableHead className="h-9 px-2 text-[13px] font-semibold whitespace-nowrap">Status</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {historyPreview.map((h) => (
+                        <TableRow key={h.id}>
+                          <TableCell className="px-2 py-2 text-[13px] whitespace-nowrap tabular-nums">
+                            {formatRange(h.start_date, h.end_date)}
+                          </TableCell>
+                          <TableCell className="max-w-[180px] truncate px-2 py-2 text-[13px]">
+                            {h.reason?.trim() ? h.reason : "—"}
+                          </TableCell>
+                          <TableCell className="px-2 py-2 text-[13px] whitespace-nowrap">
+                            <HistoryStatusBadge status={h.status} />
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                  {historyRows.length > HISTORY_PREVIEW_LIMIT ? (
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                      <p className="text-xs text-muted-foreground">
+                        Showing {HISTORY_PREVIEW_LIMIT} of {historyRows.length}
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setHistoryOpen(true)}
+                      >
+                        View All History
+                      </Button>
+                    </div>
+                  ) : null}
+                </>
+              )}
+            </div>
+            <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
+              <DialogContent className="max-h-[80vh] overflow-hidden sm:max-w-lg">
+                <DialogHeader>
+                  <DialogTitle>
+                    Leave History — {historyMember?.full_name ?? "Team member"}
+                  </DialogTitle>
+                </DialogHeader>
+                <div className="max-h-[60vh] overflow-y-auto">
+                  <Table>
+                    <TableHeader className="[&_tr]:border-b-0">
+                      <TableRow>
+                        <TableHead className="h-9 px-2 text-[13px] font-semibold whitespace-nowrap">Period</TableHead>
+                        <TableHead className="h-9 px-2 text-[13px] font-semibold whitespace-nowrap">Reason</TableHead>
+                        <TableHead className="h-9 px-2 text-[13px] font-semibold whitespace-nowrap">Status</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {historyRows.map((h) => (
+                        <TableRow key={h.id}>
+                          <TableCell className="px-2 py-2 text-[13px] whitespace-nowrap tabular-nums">
+                            {formatRange(h.start_date, h.end_date)}
+                          </TableCell>
+                          <TableCell className="max-w-[200px] px-2 py-2 text-[13px] break-words">
+                            {h.reason?.trim() ? h.reason : "—"}
+                          </TableCell>
+                          <TableCell className="px-2 py-2 text-[13px] whitespace-nowrap">
+                            <HistoryStatusBadge status={h.status} />
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </DialogContent>
+            </Dialog>
           </div>
-          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <PreviewRoundRobin
-              tableName={preview?.rrCandidate?.tableName}
-              names={(preview?.rrCandidate?.assignees ?? []).map((a) => ({ key: String(a.user_id ?? a.id), name: a.display_name }))}
-              onHoliday={onHolidayIds}
-              illustrative={preview?.rrCandidate == null}
-            />
-            <PreviewPercentage
-              tableName={preview?.pctCandidate?.tableName}
-              assignees={(preview?.pctCandidate?.assignees ?? []).map((a) => ({
-                key: a.id,
-                name: a.display_name,
-                weight: a.weight,
-                userId: a.user_id,
-              }))}
-              onHoliday={onHolidayIds}
-              holidayName={preview?.pctCandidate ? preview.holidayName(preview.pctCandidate) : undefined}
-              illustrative={preview?.pctCandidate == null}
-            />
-          </div>
-          <p className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Info className="h-3.5 w-3.5" aria-hidden />
-            This preview does not modify your saved assignment configuration.
-          </p>
         </div>
       ) : null}
     </div>
+  );
+}
+
+function HistoryStatusBadge({ status }: { status: HolidayWindow["status"] }) {
+  if (status === "active") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+        <span className="size-1.5 rounded-full bg-amber-500" aria-hidden />
+        On Leave
+      </span>
+    );
+  }
+  if (status === "upcoming") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-500/10 px-2.5 py-1 text-xs font-medium text-blue-700 dark:text-blue-400">
+        <span className="size-1.5 rounded-full bg-blue-500" aria-hidden />
+        Upcoming
+      </span>
+    );
+  }
+  if (status === "completed") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground">
+        <span className="size-1.5 rounded-full bg-muted-foreground" aria-hidden />
+        Completed
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground">
+      Cancelled
+    </span>
   );
 }
 
