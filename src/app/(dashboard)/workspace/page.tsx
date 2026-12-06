@@ -3848,6 +3848,27 @@ export default function WorkspacePage() {
                   <>
                     <div className="border-border bg-card overflow-hidden rounded-xl border">
                       {/*
+                  Top thumb strip: a sibling ABOVE the vertical
+                  viewport and directly below the search/filter
+                  section (outside the row flow), so it stays
+                  accessible while scrolling rows. Same scroller,
+                  same styling/behaviour as the bottom strip —
+                  both read/write the viewport's scrollLeft, so
+                  they stay synchronized bidirectionally with no
+                  extra state. Hidden when there is no horizontal
+                  overflow.
+              */}
+                      <div className="border-border bg-card border-b">
+                        <TableHScrollbar
+                          getScroller={getScroller}
+                          getTable={getTable}
+                          contentKey={tableKey}
+                          label="Top table scrollbar"
+                          className="px-2 py-1"
+                          hideWhenNoOverflow
+                        />
+                      </div>
+                      {/*
                   Column drag-and-drop context wraps the whole scroll
                   viewport — never the native <table> itself. dnd-kit
                   renders screen-reader live-region divs as direct

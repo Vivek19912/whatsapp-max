@@ -50,6 +50,7 @@ export function TableHScrollbar({
   contentKey,
   label,
   className,
+  hideWhenNoOverflow,
 }: {
   getScroller: ScrollerGetter;
   getTable: ScrollerGetter;
@@ -57,7 +58,16 @@ export function TableHScrollbar({
   contentKey: string;
   label: string;
   className?: string;
+  /**
+   * When true, the whole strip hides (display:none) whenever the
+   * table has no horizontal overflow. Used for the top scrollbar
+   * only — the bottom strip keeps its legacy always-visible
+   * behaviour. Direct DOM mutation only, never React state, so
+   * showing/hiding causes no re-render.
+   */
+  hideWhenNoOverflow?: boolean;
 }) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const thumbXRef = useRef(0);
@@ -78,6 +88,17 @@ export function TableHScrollbar({
     const max = scroller.scrollWidth - scroller.clientWidth;
     const trackW = track.clientWidth;
     if (trackW <= 0) return;
+    if (hideWhenNoOverflow && rootRef.current) {
+      // No overflow → remove from layout so no empty strip shifts
+      // the header. Overflow → restore. Mutation only when the
+      // value actually flips to avoid style churn.
+      const shouldHide = max <= 0;
+      const isHidden = rootRef.current.style.display === 'none';
+      if (shouldHide !== isHidden) {
+        rootRef.current.style.display = shouldHide ? 'none' : '';
+      }
+      if (shouldHide) return;
+    }
     // ~30% longer than the proportional share (easier to grab),
     // with a track-relative floor, clamped to the track: the
     // drag-to-scroll span below is measured live off the DOM, so
@@ -93,7 +114,7 @@ export function TableHScrollbar({
     thumbXRef.current = x;
     thumb.setAttribute('aria-valuenow', String(Math.max(0, Math.round(scroller.scrollLeft))));
     thumb.setAttribute('aria-valuemax', String(Math.max(0, Math.round(max))));
-  }, [getScroller]);
+  }, [getScroller, hideWhenNoOverflow]);
 
   useEffect(() => {
     const scroller = getScroller();
@@ -108,7 +129,7 @@ export function TableHScrollbar({
       scroller.removeEventListener('scroll', syncThumb);
       ro.disconnect();
     };
-  }, [getScroller, getTable, syncThumb, contentKey]);
+  }, [getScroller, getTable, syncThumb, contentKey, hideWhenNoOverflow]);
 
   const metricsFor = () => {
     const scroller = getScroller();
@@ -168,7 +189,7 @@ export function TableHScrollbar({
   };
 
   return (
-    <div className={cn('flex items-center gap-1', className)}>
+    <div ref={rootRef} className={cn('flex items-center gap-1', className)}>
       <button
         type="button"
         aria-label="Scroll table left"

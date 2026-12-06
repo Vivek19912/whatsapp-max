@@ -2,13 +2,14 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // ---------------------------------------------------------------------------
-// Workspace horizontal scrolling: exactly ONE visible scrollbar — a
-// sticky bottom thumb strip driving the table's own scroller — with
-// frozen No. + Name columns, Shift+wheel, and native trackpad
-// swipes. The grid renders only in the browser, so (like the grid
-// tests) this pins the architecture as source assertions: no top
-// strips, no strip rows, a shared scroller, ref-driven sync (no
-// per-scroll renders), measured offsets, and scoped wheel input.
+// Workspace horizontal scrolling: top + bottom thumb strips driving
+// the table's own scroller — with frozen No. + Name columns,
+// Shift+wheel, and native trackpad swipes. The grid renders only in
+// the browser, so (like the grid tests) this pins the architecture
+// as source assertions: two synchronized strips (top auto-hides
+// when no overflow), no strip rows, a shared scroller, ref-driven
+// sync (no per-scroll renders), measured offsets, and scoped wheel
+// input.
 // ---------------------------------------------------------------------------
 
 const root = process.cwd();
@@ -21,10 +22,29 @@ const syncSrc = readFileSync(
   "utf8"
 );
 
-describe("both top scrollbars are gone", () => {
-  it("renders no top strip above the table", () => {
-    expect(pageSrc).not.toContain('label="Top table scrollbar"');
+describe("top + bottom scrollbars coexist and stay synchronized", () => {
+  it("renders a top strip above the table and a bottom strip below it", () => {
+    expect(pageSrc).toContain('label="Top table scrollbar"');
+    expect(pageSrc).toContain('label="Bottom table scrollbar"');
+    expect(pageSrc).not.toContain('label="Secondary table scrollbar"');
     expect(pageSrc).not.toContain("sticky top-0 left-0 z-30");
+    // Top sits before the viewport (outside the vertical scroll
+    // flow so it stays accessible); bottom sits after it.
+    const topIdx = pageSrc.indexOf('label="Top table scrollbar"');
+    const viewportIdx = pageSrc.indexOf("workspace-table-viewport");
+    const bottomIdx = pageSrc.indexOf('label="Bottom table scrollbar"');
+    expect(topIdx).toBeGreaterThan(-1);
+    expect(viewportIdx).toBeGreaterThan(topIdx);
+    expect(bottomIdx).toBeGreaterThan(viewportIdx);
+  });
+
+  it("top hides when there is no horizontal overflow, bottom stays", () => {
+    expect(pageSrc).toContain("hideWhenNoOverflow");
+    expect(syncSrc).toContain("hideWhenNoOverflow");
+    // Hide is a direct DOM display toggle — never React state, so
+    // showing/hiding causes no re-render or layout loop.
+    expect(syncSrc).toContain("style.display");
+    expect(syncSrc).not.toContain("setThumb");
   });
 
   it("renders no secondary strip row below the headers", () => {
@@ -42,10 +62,10 @@ describe("both top scrollbars are gone", () => {
   });
 });
 
-describe("single bottom scrollbar, always visible", () => {
-  it("renders exactly one thumb below the vertical viewport (never in the row flow)", () => {
+describe("bottom scrollbar, always visible; top auto-hides", () => {
+  it("renders top + bottom thumbs around the vertical viewport (never in the row flow)", () => {
     expect(pageSrc).toContain('label="Bottom table scrollbar"');
-    expect(pageSrc).not.toContain('label="Top table scrollbar"');
+    expect(pageSrc).toContain('label="Top table scrollbar"');
     expect(pageSrc).not.toContain('label="Secondary table scrollbar"');
     const thumbIdx = pageSrc.indexOf('label="Bottom table scrollbar"');
     const tableEnd = pageSrc.indexOf("</Table>");
@@ -67,7 +87,7 @@ describe("single bottom scrollbar, always visible", () => {
     const thumbIdx = pageSrc.indexOf('label="Bottom table scrollbar"');
     const pagerIdx = pageSrc.indexOf("<WorkspacePagination", thumbIdx);
     expect(pagerIdx).toBeGreaterThan(thumbIdx);
-    expect(pageSrc).toContain("border-t border-border bg-card");
+    expect(pageSrc).toContain("border-border bg-card border-t");
   });
 
   it("fills the card width (aligned, never the sidebar, never overflow)", () => {
@@ -77,7 +97,7 @@ describe("single bottom scrollbar, always visible", () => {
     const thumbIdx = pageSrc.indexOf('label="Bottom table scrollbar"');
     const block = pageSrc.slice(Math.max(0, thumbIdx - 600), thumbIdx);
     expect(block).not.toContain("metrics.viewportWidth");
-    expect(block).toContain("border-t border-border bg-card");
+    expect(block).toContain("border-border bg-card border-t");
   });
 
   it("drives the table's own scroller, nothing else", () => {
@@ -97,7 +117,20 @@ describe("single bottom scrollbar, always visible", () => {
   });
 });
 
-describe("single-source synchronization", () => {
+describe("single-source synchronization (both strips, no loops)", () => {
+  it("both strips drive the same scroller and repaint from its scroll", () => {
+    // Both instances receive the same getScroller/getTable and the
+    // same contentKey, so column resize/hide/reorder, table switch,
+    // and window/sidebar resizes re-sync both via ResizeObserver.
+    // Writes happen only on user gestures (drag/track-click/keys);
+    // scroll events only repaint thumbs via direct DOM writes.
+    const topCount = pageSrc.split('label="Top table scrollbar"').length - 1;
+    const bottomCount =
+      pageSrc.split('label="Bottom table scrollbar"').length - 1;
+    expect(topCount).toBe(1);
+    expect(bottomCount).toBe(1);
+    expect(syncSrc).toContain("addEventListener('scroll', syncThumb");
+  });
   it("keeps one scroll container: no nested horizontal scrollers", () => {
     // A second overflow-x context would desynchronize positions;
     // the thumb repaints from the shared scroller instead.

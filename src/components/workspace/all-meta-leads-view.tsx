@@ -1180,6 +1180,16 @@ export function AllMetaLeadsView(props: {
       ) : (
         <>
           <div className="border-border bg-card overflow-hidden rounded-xl border">
+            <div className="border-border bg-card border-b">
+              <TableHScrollbar
+                getScroller={getScroller}
+                getTable={getTable}
+                contentKey={tableKey}
+                label="Top table scrollbar"
+                className="px-2 py-1"
+                hideWhenNoOverflow
+              />
+            </div>
             <div
               ref={viewportRef}
               className="workspace-table-viewport max-h-[70vh] overflow-x-hidden overflow-y-auto"
