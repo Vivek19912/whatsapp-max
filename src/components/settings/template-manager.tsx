@@ -296,6 +296,13 @@ export function TemplateManager() {
   } | null>(null);
   const [docDragOver, setDocDragOver] = useState(false);
   const docFileRef = useRef<HTMLInputElement>(null);
+  // Monotonic id for the in-flight PDF upload. Guards the async
+  // success path: if the user replaces/removes/closes before the
+  // XHR resolves, the stale completion is ignored (and its just-
+  // uploaded object is cleaned up) instead of overwriting the
+  // newer header_media_url back to a stale URL or resurrecting a
+  // removed file.
+  const docUploadSeqRef = useRef(0);
 
   // Body variable indices — `[1, 2, 3]` for "{{1}} {{2}} {{3}}". We
   // re-run the extractor on every render to keep the sample-value rows
@@ -325,6 +332,20 @@ export function TemplateManager() {
     }
     return null;
   }, [form.header_format, form.header_filename, form.header_media_url]);
+
+  // Missing-PDF validation for the Upload source. The staged UI is
+  // gated on header_media_url, so an empty URL means no PDF is
+  // staged (never uploaded, removed, or lost to a stale overwrite).
+  // Shown inline under the dropzone with the same wording the
+  // upload API uses, and blocks submit. Never checks the transient
+  // File object — only the persisted URL that Meta submission reads.
+  const docMissingError = useMemo(() => {
+    if (form.header_format !== 'document') return null;
+    if (docSource !== 'upload') return null;
+    if (uploadingDoc) return null;
+    if (form.header_media_url.trim() !== '') return null;
+    return 'Attach a PDF file.';
+  }, [form.header_format, form.header_media_url, docSource, uploadingDoc]);
 
   // Resize body_samples so it always has exactly bodyVarCount entries.
   // (We mutate via setForm in an effect so React owns the state.)
@@ -401,6 +422,10 @@ export function TemplateManager() {
   }
 
   function openEdit(template: MessageTemplate) {
+    // Any in-flight upload from a previous create/edit must not
+    // populate this newly opened form.
+    docUploadSeqRef.current++;
+    setUploadingDoc(false);
     setEditingId(template.id);
     const headerFormat = (template.header_type ?? 'none') as HeaderFormat;
     setDocSource(
@@ -440,6 +465,8 @@ export function TemplateManager() {
   }
 
   function openCreate() {
+    docUploadSeqRef.current++;
+    setUploadingDoc(false);
     setEditingId(null);
     setForm(emptyForm);
     setDocSource('upload');
@@ -452,6 +479,9 @@ export function TemplateManager() {
   }
 
   function resetDocState() {
+    // Invalidate any in-flight upload (dialog closed mid-upload).
+    docUploadSeqRef.current++;
+    setUploadingDoc(false);
     setDocSource('upload');
     setDocPath(null);
     setDocFileMeta(null);
@@ -469,6 +499,14 @@ export function TemplateManager() {
     // The form is preserved so the user can retry after it finishes.
     if (uploadingDoc) {
       toast.error('Wait for the PDF upload to finish before submitting.');
+      return;
+    }
+    // Document headers on the Upload source require a staged PDF.
+    // Uses the persisted URL (what Meta submission reads), never the
+    // transient File object.
+    if (docMissingError) {
+      toast.error(docMissingError);
+      setDocError((prev) => prev ?? docMissingError);
       return;
     }
     // Document headers require a valid template-level filename —
@@ -770,14 +808,24 @@ export function TemplateManager() {
     // the new upload succeeds, so a failed retry never loses the
     // working reference.
     const previousPath = docPath;
+    const mySeq = ++docUploadSeqRef.current;
     setUploadingDoc(true);
     setDocProgress(0);
     setDocError(null);
     setDocFileMeta({ name: file.name, size: file.size });
     try {
-      const { publicUrl, path } = await uploadTemplateDocument(file, (pct) =>
-        setDocProgress(pct),
-      );
+      const { publicUrl, path } = await uploadTemplateDocument(file, (pct) => {
+        // Progress from a stale upload must not overwrite the newer
+        // upload's progress.
+        if (mySeq === docUploadSeqRef.current) setDocProgress(pct);
+      });
+      // Stale completion (replaced/removed/closed while in flight):
+      // clean up the just-uploaded orphan and leave the newer state
+      // untouched — this is the "PDF disappears after upload" guard.
+      if (mySeq !== docUploadSeqRef.current) {
+        void deleteStagedDoc(path);
+        return;
+      }
       if (previousPath && previousPath !== path) void deleteStagedDoc(previousPath);
       setDocPath(path);
       setDocSource('upload');
@@ -792,6 +840,9 @@ export function TemplateManager() {
       }));
       toast.success('PDF uploaded.');
     } catch (err) {
+      // Ignore stale failures — a newer upload is already driving
+      // the UI. Only the latest upload may surface an error.
+      if (mySeq !== docUploadSeqRef.current) return;
       // Preserve the previous staged reference (if any) and every
       // other form input — only the error is surfaced.
       const message = err instanceof Error ? err.message : 'Upload failed.';
@@ -799,16 +850,20 @@ export function TemplateManager() {
       toast.error(message);
       if (!previousPath) setDocFileMeta(null);
     } finally {
-      setUploadingDoc(false);
+      if (mySeq === docUploadSeqRef.current) setUploadingDoc(false);
     }
   }
 
   function removeStagedDoc() {
+    // Invalidate any in-flight upload so its late success cannot
+    // resurrect a removed file.
+    docUploadSeqRef.current++;
     const path = docPath;
     setDocPath(null);
     setDocFileMeta(null);
     setDocError(null);
     setDocProgress(0);
+    setUploadingDoc(false);
     setForm((f) => ({ ...f, header_media_url: '' }));
     if (docFileRef.current) docFileRef.current.value = '';
     if (path) void deleteStagedDoc(path);
@@ -822,6 +877,9 @@ export function TemplateManager() {
    */
   function switchDocSource(source: 'upload' | 'url') {
     if (source === docSource) return;
+    // Switching sources invalidates any in-flight upload.
+    docUploadSeqRef.current++;
+    setUploadingDoc(false);
     if (docSource === 'upload' && docPath) {
       void deleteStagedDoc(docPath);
       setDocPath(null);
@@ -1032,7 +1090,9 @@ export function TemplateManager() {
               <Input
                 placeholder="e.g. order_confirmation"
                 value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, name: e.target.value }))
+                }
                 disabled={editingId !== null}
                 className="bg-muted border-border text-foreground placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed"
               />
@@ -1049,10 +1109,10 @@ export function TemplateManager() {
                 <Select
                   value={form.category}
                   onValueChange={(val) =>
-                    setForm({
-                      ...form,
+                    setForm((f) => ({
+                      ...f,
                       category: val as MessageTemplate['category'],
-                    })
+                    }))
                   }
                 >
                   <SelectTrigger className="w-full bg-muted border-border text-foreground">
@@ -1079,7 +1139,7 @@ export function TemplateManager() {
                   placeholder="en_US"
                   value={form.language}
                   onChange={(e) =>
-                    setForm({ ...form, language: e.target.value })
+                    setForm((f) => ({ ...f, language: e.target.value }))
                   }
                   disabled={editingId !== null}
                   className="bg-muted border-border text-foreground placeholder:text-muted-foreground disabled:opacity-60 disabled:cursor-not-allowed"
@@ -1113,10 +1173,13 @@ export function TemplateManager() {
                   // the active format, so an orphan value on a hidden
                   // field is harmless — and keeping it lets the user
                   // switch formats to compare without losing typing.
-                  setForm({
-                    ...form,
+                  // Functional update: an async PDF upload may resolve
+                  // while the user changes the format — a stale
+                  // `{ ...form }` snapshot would clobber the new URL.
+                  setForm((f) => ({
+                    ...f,
                     header_format: (val || 'none') as HeaderFormat,
-                  })
+                  }))
                 }
               >
                 <SelectTrigger className="w-full bg-muted border-border text-foreground">
@@ -1145,7 +1208,7 @@ export function TemplateManager() {
                     placeholder="Header text (max 60 chars, optional {{1}})"
                     value={form.header_content}
                     onChange={(e) =>
-                      setForm({ ...form, header_content: e.target.value })
+                      setForm((f) => ({ ...f, header_content: e.target.value }))
                     }
                     maxLength={TEMPLATE_LIMITS.headerTextMaxLength}
                     className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
@@ -1157,7 +1220,7 @@ export function TemplateManager() {
                       placeholder="Sample value for {{1}} (required for Meta review)"
                       value={form.header_sample}
                       onChange={(e) =>
-                        setForm({ ...form, header_sample: e.target.value })
+                        setForm((f) => ({ ...f, header_sample: e.target.value }))
                       }
                       className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
                     />
@@ -1340,6 +1403,11 @@ export function TemplateManager() {
                               {docError}
                             </p>
                           )}
+                          {!docError && docMissingError && (
+                            <p role="alert" className="text-xs text-red-400">
+                              {docMissingError}
+                            </p>
+                          )}
                         </div>
                       ) : (
                         <Input
@@ -1373,7 +1441,10 @@ export function TemplateManager() {
                           placeholder="e.g. Company_Profile.pdf"
                           value={form.header_filename}
                           onChange={(e) =>
-                            setForm({ ...form, header_filename: e.target.value })
+                            setForm((f) => ({
+                              ...f,
+                              header_filename: e.target.value,
+                            }))
                           }
                           className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
                         />
@@ -1394,7 +1465,7 @@ export function TemplateManager() {
                       placeholder={`https://… (or paste a public ${form.header_format} link)`}
                       value={form.header_media_url}
                       onChange={(e) =>
-                        setForm({ ...form, header_media_url: e.target.value })
+                        setForm((f) => ({ ...f, header_media_url: e.target.value }))
                       }
                       className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
                     />
@@ -1428,7 +1499,7 @@ export function TemplateManager() {
                 placeholder="Hello {{1}}, your order {{2}} is confirmed."
                 value={form.body_text}
                 onChange={(e) =>
-                  setForm({ ...form, body_text: e.target.value })
+                  setForm((f) => ({ ...f, body_text: e.target.value }))
                 }
                 rows={4}
                 maxLength={TEMPLATE_LIMITS.bodyMaxLength}
@@ -1454,9 +1525,12 @@ export function TemplateManager() {
                         placeholder={`Sample for {{${i + 1}}}`}
                         value={val}
                         onChange={(e) => {
-                          const next = [...form.body_samples];
-                          next[i] = e.target.value;
-                          setForm({ ...form, body_samples: next });
+                          const value = e.target.value;
+                          setForm((f) => {
+                            const next = [...f.body_samples];
+                            next[i] = value;
+                            return { ...f, body_samples: next };
+                          });
                         }}
                         className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
                       />
@@ -1472,7 +1546,7 @@ export function TemplateManager() {
                 placeholder="Optional footer text (max 60 chars)"
                 value={form.footer_text}
                 onChange={(e) =>
-                  setForm({ ...form, footer_text: e.target.value })
+                  setForm((f) => ({ ...f, footer_text: e.target.value }))
                 }
                 maxLength={TEMPLATE_LIMITS.footerMaxLength}
                 className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
@@ -1629,6 +1703,7 @@ export function TemplateManager() {
                 submitting ||
                 uploadingDoc ||
                 docFilenameError !== null ||
+                docMissingError !== null ||
                 form.category === 'Authentication'
               }
               className="bg-primary hover:bg-primary/90 text-primary-foreground"
