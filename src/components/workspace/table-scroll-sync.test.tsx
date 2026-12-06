@@ -129,7 +129,8 @@ describe("single-source synchronization (both strips, no loops)", () => {
       pageSrc.split('label="Bottom table scrollbar"').length - 1;
     expect(topCount).toBe(1);
     expect(bottomCount).toBe(1);
-    expect(syncSrc).toContain("addEventListener('scroll', syncThumb");
+    // Scroll repaints from cache (no layout); resize/content re-measures.
+    expect(syncSrc).toContain("addEventListener('scroll', paintThumb");
   });
   it("keeps one scroll container: no nested horizontal scrollers", () => {
     // A second overflow-x context would desynchronize positions;
@@ -143,13 +144,26 @@ describe("single-source synchronization (both strips, no loops)", () => {
   });
 
   it("repaints the thumb from scroll events without re-rendering", () => {
-    expect(syncSrc).toContain("addEventListener('scroll', syncThumb");
+    // Scroll path reads only scrollLeft (compositor-cheap) and reuses
+    // cached max/track/thumb; measure (scrollWidth/clientWidth) runs
+    // only on RO/contentKey. No forced layout per frame, no React state.
+    expect(syncSrc).toContain("addEventListener('scroll', paintThumb");
     expect(syncSrc).toContain("thumb.style.width");
     expect(syncSrc).toContain("thumb.style.transform");
+    expect(syncSrc).toContain("geomRef");
+    expect(syncSrc).toContain("measureGeom");
     // Position state never exists: no per-scroll setState anywhere
     // in the strip component.
     expect(syncSrc).not.toContain("setThumb");
     expect(syncSrc).not.toContain("setScrollLeft");
+    // Paint path must not force layout: no scrollWidth/clientWidth
+    // reads inside paintThumb (only scrollLeft + cache).
+    const paintStart = syncSrc.indexOf("const paintThumb");
+    const paintEnd = syncSrc.indexOf("const syncThumb", paintStart);
+    const paint = syncSrc.slice(paintStart, paintEnd > paintStart ? paintEnd : undefined);
+    expect(paint).not.toContain("scrollWidth");
+    expect(paint).not.toContain("clientWidth");
+    expect(paint).toContain("scrollLeft");
   });
 
   it("supports drag, track-click, and keyboard on the thumb", () => {
@@ -161,7 +175,7 @@ describe("single-source synchronization (both strips, no loops)", () => {
   });
 
   it("cleans up every listener on unmount", () => {
-    expect(syncSrc).toContain("removeEventListener('scroll', syncThumb)");
+    expect(syncSrc).toContain("removeEventListener('scroll', paintThumb)");
     expect(syncSrc).toContain("ro.disconnect()");
     expect(syncSrc).toContain("removeEventListener('wheel', onWheel)");
   });
@@ -296,11 +310,13 @@ describe("thumb visuals", () => {
   });
 
   it("keeps drag-to-scroll mapping exact at the wider width", () => {
-    // Drag math measures the LIVE thumb width off the DOM
-    // (offsetWidth) and spans the remaining track, so the wider
-    // thumb controls the complete range accurately — far-left and
-    // far-right stay reachable with no rescaling needed.
-    expect(syncSrc).toContain("thumb.offsetWidth");
+    // Drag math reuses the cached thumb width (measured on
+    // RO/contentKey, never per-pointermove) and spans the remaining
+    // track, so the wider thumb controls the complete range
+    // accurately — far-left and far-right stay reachable with no
+    // per-move forced layout.
+    expect(syncSrc).not.toContain("thumb.offsetWidth");
+    expect(syncSrc).toContain("geomRef");
     expect(syncSrc).toContain("m.trackW - m.thumbW");
     expect(syncSrc).toContain("(trackW - thumbW)");
   });

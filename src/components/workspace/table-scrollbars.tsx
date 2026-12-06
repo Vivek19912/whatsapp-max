@@ -76,38 +76,48 @@ export function TableHScrollbar({
     startScroll: number;
   } | null>(null);
 
-  // Repaint the thumb from the scroller's live geometry. Called on
-  // scroll (passive), on resize/content changes, and after mount.
-  // Direct DOM writes only — never React state, so scrolling never
-  // re-renders.
-  const syncThumb = useCallback(() => {
+  // Cached geometry — measured only on mount / resize / content
+  // change (ResizeObserver + contentKey), NEVER on scroll. Reading
+  // scrollWidth/clientWidth/track width on every scroll frame forces
+  // a synchronous layout of the whole 25x18 sticky grid; with two
+  // strips that is 6 forced layouts per frame and the classic
+  // scroll-jank source. The scroll handler below reads only
+  // scrollLeft (compositor-cheap) and reuses the cache.
+  const geomRef = useRef({ max: 0, trackW: 0, thumbW: 0 });
+
+  // Full measure: layout-forcing reads. Called from RO/contentKey
+  // only. Returns false when nothing measurable yet.
+  const measureGeom = useCallback(() => {
     const scroller = getScroller();
     const track = trackRef.current;
-    const thumb = thumbRef.current;
-    if (!scroller || !track || !thumb) return;
+    if (!scroller || !track) return false;
     const max = scroller.scrollWidth - scroller.clientWidth;
     const trackW = track.clientWidth;
-    if (trackW <= 0) return;
-    if (hideWhenNoOverflow && rootRef.current) {
-      // No overflow → remove from layout so no empty strip shifts
-      // the header. Overflow → restore. Mutation only when the
-      // value actually flips to avoid style churn.
-      const shouldHide = max <= 0;
-      const isHidden = rootRef.current.style.display === 'none';
-      if (shouldHide !== isHidden) {
-        rootRef.current.style.display = shouldHide ? 'none' : '';
-      }
-      if (shouldHide) return;
-    }
-    // ~30% longer than the proportional share (easier to grab),
-    // with a track-relative floor, clamped to the track: the
-    // drag-to-scroll span below is measured live off the DOM, so
-    // the wider thumb stays exact at any width and both ends
-    // remain reachable.
+    if (trackW <= 0) return false;
     const minW = Math.max(40, Math.round(trackW * 0.12));
     const proportional = (trackW * scroller.clientWidth) / scroller.scrollWidth;
     const thumbW =
       max > 0 ? Math.min(trackW, Math.max(minW, proportional * 1.3)) : trackW;
+    geomRef.current = { max, trackW, thumbW };
+    return true;
+  }, [getScroller]);
+
+  // Repaint the thumb from cached geometry + live scrollLeft.
+  // Called on scroll (passive). Direct DOM writes only — never React
+  // state, so scrolling never re-renders. No layout-forcing reads
+  // here besides scrollLeft. Hide state is owned by syncThumb (RO /
+  // contentKey); scroll only respects the cache.
+  const paintThumb = useCallback(() => {
+    const scroller = getScroller();
+    const thumb = thumbRef.current;
+    if (!scroller || !thumb) return;
+    const { max, trackW, thumbW } = geomRef.current;
+    if (trackW <= 0) return;
+    if (hideWhenNoOverflow && max <= 0) return;
+    // ~30% longer than the proportional share (easier to grab),
+    // with a track-relative floor, clamped to the track. Geometry
+    // comes from the RO/contentKey cache so both ends remain
+    // reachable without per-frame measurement.
     const x = max > 0 ? (scroller.scrollLeft / max) * (trackW - thumbW) : 0;
     thumb.style.width = `${thumbW}px`;
     thumb.style.transform = `translateX(${x}px)`;
@@ -116,29 +126,52 @@ export function TableHScrollbar({
     thumb.setAttribute('aria-valuemax', String(Math.max(0, Math.round(max))));
   }, [getScroller, hideWhenNoOverflow]);
 
+  const syncThumb = useCallback(() => {
+    // Top strip hide/show must work even while display:none (track
+    // then measures 0). Decide from scroller overflow first, restore
+    // layout before measuring the track.
+    if (hideWhenNoOverflow && rootRef.current) {
+      const scroller = getScroller();
+      if (!scroller) return;
+      const max = scroller.scrollWidth - scroller.clientWidth;
+      const shouldHide = max <= 0;
+      const isHidden = rootRef.current.style.display === 'none';
+      if (shouldHide !== isHidden) {
+        rootRef.current.style.display = shouldHide ? 'none' : '';
+      }
+      if (shouldHide) {
+        geomRef.current = { max, trackW: 0, thumbW: 0 };
+        return;
+      }
+      // If we just unhid, fall through to measure with layout restored.
+    }
+    if (!measureGeom()) return;
+    paintThumb();
+  }, [measureGeom, paintThumb, getScroller, hideWhenNoOverflow]);
+
   useEffect(() => {
     const scroller = getScroller();
     if (!scroller) return;
     syncThumb();
-    scroller.addEventListener('scroll', syncThumb, { passive: true });
+    // Scroll: repaint only (cached geometry + live scrollLeft).
+    // Resize/content: re-measure then repaint.
+    scroller.addEventListener('scroll', paintThumb, { passive: true });
     const ro = new ResizeObserver(syncThumb);
     ro.observe(scroller);
     const table = getTable();
     if (table) ro.observe(table);
     return () => {
-      scroller.removeEventListener('scroll', syncThumb);
+      scroller.removeEventListener('scroll', paintThumb);
       ro.disconnect();
     };
-  }, [getScroller, getTable, syncThumb, contentKey, hideWhenNoOverflow]);
+  }, [getScroller, getTable, syncThumb, paintThumb, contentKey, hideWhenNoOverflow]);
 
   const metricsFor = () => {
     const scroller = getScroller();
-    const track = trackRef.current;
-    const thumb = thumbRef.current;
-    if (!scroller || !track || !thumb) return null;
-    const max = scroller.scrollWidth - scroller.clientWidth;
-    const trackW = track.clientWidth;
-    const thumbW = thumb.offsetWidth;
+    if (!scroller) return null;
+    // Drag uses cached geometry (measured on RO/contentKey) so
+    // pointermove never forces layout mid-drag.
+    const { max, trackW, thumbW } = geomRef.current;
     if (max <= 0 || trackW <= thumbW) return null;
     return { scroller, max, trackW, thumbW };
   };

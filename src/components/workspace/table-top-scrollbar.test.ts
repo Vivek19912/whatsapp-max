@@ -56,8 +56,10 @@ describe('synchronization without loops or re-renders', () => {
       expect(src).toContain('getTable={getTable}');
       expect(src).toContain('contentKey={tableKey}');
     }
-    expect(syncSrc).toContain("addEventListener('scroll', syncThumb");
+    // Scroll repaints from cache; resize/content re-measures.
+    expect(syncSrc).toContain("addEventListener('scroll', paintThumb");
     expect(syncSrc).toContain('thumb.style.transform');
+    expect(syncSrc).toContain('geomRef');
   });
 
   it('scroll position never touches React state', () => {
