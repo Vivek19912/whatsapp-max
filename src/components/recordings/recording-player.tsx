@@ -1,6 +1,6 @@
 'use client';
 
-import { Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { Pause, Play, RotateCcw, RotateCw, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
@@ -8,11 +8,27 @@ import { cn } from '@/lib/utils';
 
 const SPEEDS = [1, 1.25, 1.5, 2] as const;
 
+/** Fixed skip distance for the rewind / forward buttons. */
+export const SEEK_STEP_SECONDS = 10;
+
 function fmtClock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * Clamp a relative seek to the playable range: never before 0:00,
+ * never past the loaded duration. Unknown durations (metadata not
+ * loaded yet) only clamp the lower bound. Pure — unit-tested.
+ */
+export function clampSeek(currentTime: number, deltaSeconds: number, duration: number): number {
+  const base = Number.isFinite(currentTime) ? currentTime : 0;
+  const target = base + deltaSeconds;
+  if (target <= 0) return 0;
+  if (Number.isFinite(duration) && duration > 0) return Math.min(target, duration);
+  return target;
 }
 
 /**
@@ -62,6 +78,29 @@ export function RecordingPlayer({
     else void el.play().catch(() => undefined);
   };
 
+  /**
+   * Relative seek on the SAME audio element (+10s / -10s). Setting
+   * currentTime never restarts the element and never touches
+   * playbackRate, volume, or muted, so speed, volume, and the
+   * playing/paused state are all preserved. The time state is set
+   * synchronously so the bar and timestamp update immediately;
+   * the element's own timeupdate keeps it exact afterwards.
+   * Works identically while playing or paused, and repeated clicks
+   * simply re-apply from the live currentTime.
+   */
+  const seekBy = (deltaSeconds: number) => {
+    const el = audioRef.current;
+    if (!el) return;
+    try {
+      const next = clampSeek(el.currentTime, deltaSeconds, el.duration);
+      el.currentTime = next;
+      setTime(next);
+    } catch {
+      // Seek-only guard: a detached element can throw on seek;
+      // the timeupdate listener recovers the display anyway.
+    }
+  };
+
   return (
     <div className="w-full min-w-0 rounded-xl border border-border bg-muted/40 p-4">
       <audio
@@ -77,12 +116,42 @@ export function RecordingPlayer({
       />
       <div className="flex min-w-0 items-center gap-3">
         <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Back 10 seconds"
+          title="Back 10 seconds"
+          onClick={() => seekBy(-SEEK_STEP_SECONDS)}
+          className="h-9 w-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+        >
+          <span className="relative inline-flex items-center justify-center" aria-hidden="true">
+            <RotateCcw className="h-5 w-5" />
+            <span className="absolute inset-0 flex items-center justify-center text-[8px] font-bold leading-none">
+              10
+            </span>
+          </span>
+        </Button>
+        <Button
           size="icon"
           aria-label={playing ? 'Pause' : 'Play'}
           onClick={toggle}
           className="h-11 w-11 shrink-0 rounded-full bg-blue-600 hover:bg-blue-600"
         >
           {playing ? <Pause className="h-5 w-5" /> : <Play className="ml-0.5 h-5 w-5" />}
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Forward 10 seconds"
+          title="Forward 10 seconds"
+          onClick={() => seekBy(SEEK_STEP_SECONDS)}
+          className="h-9 w-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+        >
+          <span className="relative inline-flex items-center justify-center" aria-hidden="true">
+            <RotateCw className="h-5 w-5" />
+            <span className="absolute inset-0 flex items-center justify-center text-[8px] font-bold leading-none">
+              10
+            </span>
+          </span>
         </Button>
         <input
           type="range"

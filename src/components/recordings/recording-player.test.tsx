@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { RecordingPlayer } from "./recording-player";
+import { clampSeek, RecordingPlayer, SEEK_STEP_SECONDS } from "./recording-player";
 
 // ---------------------------------------------------------------------------
 // RecordingPlayer — the single full audio player shared by every
@@ -60,5 +60,79 @@ describe("RecordingPlayer controls", () => {
     expect(out).toContain("min-w-0 flex-1");
     expect(out).toContain("flex-wrap");
     expect(out).not.toContain("w-24");
+  });
+});
+
+describe("RecordingPlayer 10-second skip controls", () => {
+  it("renders rewind and forward buttons flanking Play/Pause", () => {
+    const out = html();
+    const backIdx = out.indexOf('aria-label="Back 10 seconds"');
+    const playIdx = out.indexOf('aria-label="Play"');
+    const fwdIdx = out.indexOf('aria-label="Forward 10 seconds"');
+    expect(backIdx).toBeGreaterThan(-1);
+    expect(fwdIdx).toBeGreaterThan(-1);
+    // Order: rewind | play | forward — the skip buttons never
+    // detach from the transport they control.
+    expect(backIdx).toBeLessThan(playIdx);
+    expect(playIdx).toBeLessThan(fwdIdx);
+  });
+
+  it("labels tooltips and 10 Badges on circular arrows", () => {
+    const out = html();
+    expect(out).toContain('title="Back 10 seconds"');
+    expect(out).toContain('title="Forward 10 seconds"');
+    const badges = out.match(/>10</g) ?? [];
+    expect(badges.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("keeps every pre-existing control untouched", () => {
+    const out = html();
+    // Play/Pause, seek bar + readout, speeds, mute + volume, and
+    // the secure endpoint all survive the skip-button addition.
+    expect(out).toContain('aria-label="Play"');
+    expect(out).toContain('aria-label="Seek"');
+    expect(out).toContain("0:00 / 0:00");
+    expect(out).toContain('aria-label="Playback speed"');
+    expect(out).toContain('aria-label="Mute"');
+    expect(out).toContain('aria-label="Volume"');
+    expect(out).toContain('src="/api/recordings/r-1/audio"');
+  });
+});
+
+describe("clampSeek", () => {
+  it("uses a fixed 10-second step", () => {
+    expect(SEEK_STEP_SECONDS).toBe(10);
+  });
+
+  it("moves within the playable range", () => {
+    // 4:29 / 5:04 sample from the player screenshot.
+    expect(clampSeek(269, -10, 304)).toBe(259);
+    expect(clampSeek(269, 10, 304)).toBe(279);
+  });
+
+  it("never seeks before 0:00", () => {
+    expect(clampSeek(5, -10, 304)).toBe(0);
+    expect(clampSeek(0, -10, 304)).toBe(0);
+    expect(clampSeek(0, 10, 304)).toBe(10);
+  });
+
+  it("never seeks past the recording duration", () => {
+    expect(clampSeek(300, 10, 304)).toBe(304);
+    expect(clampSeek(304, 10, 304)).toBe(304);
+    expect(clampSeek(299.4, 10, 304)).toBe(304);
+  });
+
+  it("handles unknown durations and repeated seeks", () => {
+    // Metadata not loaded yet: only the lower bound applies.
+    expect(clampSeek(30, -10, Number.NaN)).toBe(20);
+    expect(clampSeek(5, -10, Number.NaN)).toBe(0);
+    // Repeated clicks re-apply from the live position — no
+    // restarts, no drift beyond the clamps.
+    let t = 100;
+    t = clampSeek(t, -10, 120);
+    t = clampSeek(t, -10, 120);
+    expect(t).toBe(80);
+    expect(clampSeek(115, 10, 120)).toBe(120);
+    expect(clampSeek(0, -10, 0)).toBe(0);
   });
 });
