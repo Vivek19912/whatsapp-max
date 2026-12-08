@@ -114,4 +114,44 @@ describe('WorkspaceMobileSheet editor rows', () => {
     expect(out).not.toContain('data-slot="popover-trigger"');
     expect(out).not.toContain('Ctrl/Cmd');
   });
+
+  it('renders the assignee once as a compact tappable row (no duplicate section)', () => {
+    const d = detail();
+    (d as { editors: unknown }).editors = [
+      editor('f-assign', 'Assigned To', 'single_select' as never, null),
+    ];
+    const out = renderToStaticMarkup(
+      <WorkspaceMobileSheet
+        detail={d}
+        open
+        onClose={vi.fn()}
+        members={[]}
+        crmAllowedFlowIds={null}
+      />,
+    );
+    expect(out).toContain('Assigned To');
+    expect(out).toContain('Unassigned');
+    expect(out).not.toContain('Assigned User');
+    // Compact row is tappable and opens the user sheet.
+    expect(out).toContain('data-mws-field="f-assign"');
+    expect(out).toContain('aria-label="Edit Assigned To (empty)"');
+  });
+
+  it('shows the assigned member name once with its badge', () => {
+    const d = detail();
+    (d as { editors: unknown }).editors = [
+      editor('f-assign', 'Assigned To', 'single_select' as never, 'Unassigned'),
+    ];
+    const out = renderToStaticMarkup(
+      <WorkspaceMobileSheet
+        detail={{ ...d, assignedDisplay: 'Interscale Marketing' }}
+        open
+        onClose={vi.fn()}
+        members={[{ user_id: 'u-1', full_name: 'Interscale Marketing' }]}
+        crmAllowedFlowIds={null}
+      />,
+    );
+    expect(out).toContain('Assigned To');
+    expect(out).not.toContain('Assigned User');
+  });
 });

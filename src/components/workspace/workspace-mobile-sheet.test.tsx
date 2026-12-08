@@ -95,11 +95,13 @@ describe('WorkspaceMobileSheet', () => {
     expect(out).toContain('disabled');
   });
 
-  it('renders meta details and the assigned-user section', () => {
+  it('renders meta details and the compact assigned row', () => {
     const out = html(detail());
     expect(out).toContain('Meta Lead ID');
-    expect(out).toContain('Assigned User');
+    expect(out).toContain('Assigned To');
     expect(out).toContain('Unassigned');
+    // No duplicate expandable section: the name appears once.
+    expect(out).not.toContain('Assigned User');
   });
 
   it('keeps the sheet labelled, modal, and swipe affordances', () => {

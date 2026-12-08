@@ -125,7 +125,7 @@ describe('placeholderFor', () => {
 });
 
 describe('MobileFieldRow', () => {
-  it('renders the entire row as one tappable button with label + placeholder + chevron', () => {
+  it('renders the entire row as one tappable button with label + placeholder and no edit icons', () => {
     const ed = editor({ stored: null });
     const out = renderToStaticMarkup(
       <MobileFieldRow editor={ed} members={members} onOpen={() => {}} />,
@@ -135,8 +135,10 @@ describe('MobileFieldRow', () => {
     expect(out).toContain('Select');
     expect(out).toContain('aria-label="Edit Follow-Up Status (empty)"');
     expect(out).toContain('data-mws-field="f-1"');
+    // No chevron/pencil/calendar affordances — the whole row is the target.
+    expect(out).not.toContain('<svg');
   });
-  it('shows the saved value with a pencil for text fields', () => {
+  it('shows the saved value for text fields without edit icons', () => {
     const ed = editor({
       field: { ...editor().field, name: 'Customer Response', field_type: 'text' },
       stored: 'Called back',
@@ -147,8 +149,9 @@ describe('MobileFieldRow', () => {
     expect(out).toContain('Customer Response');
     expect(out).toContain('Called back');
     expect(out).toContain('aria-label="Edit Customer Response: Called back"');
+    expect(out).not.toContain('<svg');
   });
-  it('shows a calendar affordance for date fields with date placeholder', () => {
+  it('shows the date placeholder without a calendar icon', () => {
     const ed = editor({
       field: { ...editor().field, name: 'Last Contact Date', field_type: 'date' },
       stored: null,
@@ -157,6 +160,7 @@ describe('MobileFieldRow', () => {
       <MobileFieldRow editor={ed} members={members} onOpen={() => {}} />,
     );
     expect(out).toContain('Select date');
+    expect(out).not.toContain('<svg');
   });
   it('renders read-only fields without a button or edit indicator', () => {
     const ed = editor({ canEdit: false, stored: 'x' });

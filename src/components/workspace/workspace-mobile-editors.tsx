@@ -3,11 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
-  CalendarDays,
   Check,
-  ChevronDown,
   Loader2,
-  Pencil,
   X,
 } from 'lucide-react';
 
@@ -222,27 +219,32 @@ export function MobileFieldRow({
   members,
   onOpen,
   saving,
+  leadingIcon,
+  emptyText,
 }: {
   editor: MobileFieldEditor;
   members: readonly { user_id: string; full_name: string | null }[];
   onOpen: (editor: MobileFieldEditor) => void;
   saving?: boolean;
+  /**
+   * Optional leading adornment (e.g. the user icon for the compact
+   * Assigned To row). Rendered before the label; purely visual.
+   */
+  leadingIcon?: React.ReactNode;
+  /**
+   * Optional empty-state text override (e.g. "Unassigned" for the
+   * assignee row instead of the generic "Select" placeholder).
+   * Rendered in the value style (not the muted placeholder style).
+   */
+  emptyText?: string;
 }) {
   const kind = getMobileFieldKind(editor);
   const label = editor.labelOverride ?? editor.field.name;
   const display = formatMobileFieldValue(editor, members);
-  const placeholder = placeholderFor(editor, kind);
+  const placeholder = emptyText ?? placeholderFor(editor, kind);
+  const placeholderMuted = emptyText == null;
   const isEmpty = display === null || display === '';
   const readonly = kind === 'readonly';
-
-  const icon = (() => {
-    if (readonly) return null;
-    if (isDropdownKind(kind) || kind === 'intercept')
-      return <ChevronDown className="size-4" aria-hidden />;
-    if (kind === 'date' || kind === 'datetime')
-      return <CalendarDays className="size-4" aria-hidden />;
-    return <Pencil className="size-4" aria-hidden />;
-  })();
 
   const chip = (() => {
     if (isEmpty || kind === 'assignee' || kind === 'leadQuality') return null;
@@ -252,13 +254,18 @@ export function MobileFieldRow({
 
   const content = (
     <>
+      {leadingIcon ? (
+        <span className={styles.icon} aria-hidden>
+          {leadingIcon}
+        </span>
+      ) : null}
       <span className={styles.label}>{label}</span>
       <span className={styles.valueWrap}>
         <span
           className={cn(
             styles.value,
             editor.field.field_type === 'text' && styles.valueMultiline,
-            isEmpty && styles.placeholder,
+            isEmpty && placeholderMuted && styles.placeholder,
           )}
         >
           {isEmpty ? (
@@ -276,13 +283,7 @@ export function MobileFieldRow({
             className="size-4 shrink-0 animate-spin text-muted-foreground"
             aria-label="Saving"
           />
-        ) : (
-          icon && (
-            <span className={styles.icon} aria-hidden>
-              {icon}
-            </span>
-          )
-        )}
+        ) : null}
       </span>
     </>
   );
@@ -362,16 +363,35 @@ export function MobileBottomSheet({
 }) {
   const [closing, setClosing] = useState(false);
   const closeRef = useRef<HTMLButtonElement | null>(null);
-  const closingTimer = useRef<number | null>(null);
+  // Guard + timer live in refs (never in effect cleanup): the close
+  // timer must survive the re-render caused by `closing` turning true.
+  // (A previous revision cleared the pending timer inside the same
+  // effect that subscribed Escape/focus, so X/backdrop/Escape armed a
+  // fade-out that never called onClose — a zombie invisible overlay
+  // kept swallowing every tap and editors could only open once.)
+  const closingRef = useRef(false);
+  const closeTimer = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   const requestClose = useCallback(() => {
-    if (closing) return;
+    if (closingRef.current) return;
+    closingRef.current = true;
     setClosing(true);
-    closingTimer.current = window.setTimeout(onClose, 170);
-  }, [closing, onClose]);
+    closeTimer.current = window.setTimeout(() => {
+      onCloseRef.current();
+    }, 170);
+  }, []);
 
+  // Focus the visible X on mount (never the search input, so the
+  // mobile keyboard stays closed until the user taps Search).
   useEffect(() => {
     closeRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -379,12 +399,17 @@ export function MobileBottomSheet({
       }
     };
     document.addEventListener('keydown', onKey, true);
-    return () => {
-      document.removeEventListener('keydown', onKey, true);
-      if (closingTimer.current !== null)
-        window.clearTimeout(closingTimer.current);
-    };
+    return () => document.removeEventListener('keydown', onKey, true);
   }, [requestClose]);
+
+  // Timer cleanup runs only on unmount — never on re-render — so a
+  // close in flight is never cancelled by its own animation frame.
+  useEffect(() => {
+    return () => {
+      if (closeTimer.current !== null)
+        window.clearTimeout(closeTimer.current);
+    };
+  }, []);
 
   return (
     <div

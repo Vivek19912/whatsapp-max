@@ -223,4 +223,141 @@ describe('buildMobileLeadDetail (flow tables)', () => {
     const mq = d.editors.find((e) => e.field.id === 'f-lq')!;
     expect(mq.labelOverride).toBe('Meta Event');
   });
+
+  it('hides the verified answer from flow-table Answers and its count', () => {
+    const input = baseInput();
+    const d = buildMobileLeadDetail({
+      ...input,
+      payload: {
+        meta: {
+          flowId: 'flow-1',
+          flowName: 'Bhutan Leads',
+          kind: 'meta_lead_ads',
+          completionNodeId: null,
+          view: 'all',
+          total: 1,
+          page: 1,
+          pageSize: 25,
+        },
+        columns: [
+          { key: 'company', label: 'Company name', system: false },
+          { key: 'phone_number_verified', label: 'phone number verified', system: false },
+        ],
+        rows: [],
+      } as never,
+      selected: {
+        runId: 'run-9',
+        contactId: 'c-9',
+        conversationId: null,
+        name: 'A',
+        phone: '1',
+        startedAt: '2026-12-08T10:00:00.000Z',
+        lastAdvancedAt: null,
+        completedAt: null,
+        status: 'completed',
+        runStatus: 'completed',
+        answers: { company: 'Open Earth', phone_number_verified: 'true' },
+      },
+    })!;
+    expect(d.formAnswersTitle).toBe('Answers (1)');
+    expect(d.formAnswers).toHaveLength(1);
+    expect(d.formAnswers[0].question).toBe('Company name');
+  });
+});
+
+describe('buildMobileLeadDetail (phone number verified)', () => {
+  it('hides the verified answer from All-view Form Answers and its count', () => {
+    const input = baseInput();
+    const row = {
+      runId: 'run-1',
+      flowId: 'flow-1',
+      flowName: 'Bhutan Leads',
+      tableName: 'Bhutan Leads',
+      metaLeadId: '111',
+      contactId: 'c-1',
+      conversationId: null,
+      name: 'A',
+      phone: '1',
+      startedAt: '2026-12-08T10:55:00.000Z',
+      source: 'Facebook',
+      formAnswers: [
+        { key: 'company', question: 'Company name', answer: 'Open Earth', legacy: false },
+        { key: 'phone_number_verified', question: 'phone number verified', answer: 'true', legacy: true },
+      ],
+      assignedTo: null,
+      type: null,
+      stage: null,
+      callStatus: null,
+      followUpStatus: null,
+      nextFollowUp: null,
+      fieldIds: {
+        assignedTo: null,
+        type: null,
+        stage: null,
+        callStatus: null,
+        followUpStatus: null,
+        nextFollowUp: null,
+      },
+    };
+    const d = buildMobileLeadDetail({
+      ...input,
+      allPayload: { rows: [], customValues: {}, fieldsByFlow: {} },
+      selected: { ...row, originFlowId: 'flow-1', originTableName: 'Bhutan Leads' },
+    })!;
+    expect(d.formAnswersTitle).toBe('Form Answers (1)');
+    expect(d.formAnswers).toHaveLength(1);
+    expect(d.formAnswers[0].question).toBe('Company name');
+    // Stored input untouched (UI-only filter).
+    expect(row.formAnswers).toHaveLength(2);
+  });
+
+  it('matches question case/separator variations in All view', () => {
+    const input = baseInput();
+    const base = {
+      runId: 'run-1',
+      flowId: 'flow-1',
+      flowName: 'F',
+      tableName: 'T',
+      contactId: null,
+      conversationId: null,
+      name: null,
+      phone: null,
+      startedAt: '2026-12-08T10:00:00.000Z',
+      source: null,
+      assignedTo: null,
+      type: null,
+      stage: null,
+      callStatus: null,
+      followUpStatus: null,
+      nextFollowUp: null,
+      fieldIds: {
+        assignedTo: null,
+        type: null,
+        stage: null,
+        callStatus: null,
+        followUpStatus: null,
+        nextFollowUp: null,
+      },
+    };
+    for (const question of [
+      'Phone Number Verified',
+      'PHONE NUMBER VERIFIED',
+      'phone_number_verified',
+      '  phone   number verified  ',
+    ]) {
+      const d = buildMobileLeadDetail({
+        ...input,
+        allPayload: { rows: [], customValues: {}, fieldsByFlow: {} },
+        selected: {
+          ...base,
+          metaLeadId: null,
+          formAnswers: [{ key: 'q', question, answer: 'true', legacy: true }],
+          originFlowId: 'flow-1',
+          originTableName: 'T',
+        },
+      })!;
+      expect(d.formAnswers).toHaveLength(0);
+      expect(d.formAnswersTitle).toBe('Form Answers (0)');
+    }
+  });
 });

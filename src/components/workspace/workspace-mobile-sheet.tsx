@@ -396,23 +396,13 @@ export function WorkspaceMobileSheet({
             </div>
           </dl>
 
-          <SheetSection
-            icon={<User className="size-4" aria-hidden />}
-            title="Assigned User"
-            action={
-              <span className="text-foreground text-sm font-semibold">
-                {detail.assignedDisplay ?? 'Unassigned'}
-              </span>
-            }
-          >
-            <MobileAssigneeRow
-              editors={detail.editors}
-              members={members}
-              activeId={activeFieldId}
-              checkboxSaving={checkboxSaving}
-              onOpen={openEditorFor}
-            />
-          </SheetSection>
+          <MobileAssigneeCompactRow
+            editors={detail.editors}
+            members={members}
+            assignedDisplay={detail.assignedDisplay}
+            checkboxSaving={checkboxSaving}
+            onOpen={openEditorFor}
+          />
 
           <SheetSection
             icon={<Layers className="size-4" aria-hidden />}
@@ -568,33 +558,50 @@ function isLeadQualityLocked(
   return allowed != null && !allowed.includes(editor.flowId);
 }
 
-/** Assigned-user row rendered through the mobile tappable row (same save path). */
-function MobileAssigneeRow({
+/** Compact Assigned To row (single line, no expandable section). */
+function MobileAssigneeCompactRow({
   editors,
   members,
-  activeId,
+  assignedDisplay,
   checkboxSaving,
   onOpen,
 }: {
   editors: MobileFieldEditor[];
   members: readonly AssigneeMember[];
-  activeId: string | null;
+  assignedDisplay: string | null;
   checkboxSaving: string | null;
   onOpen: (editor: MobileFieldEditor) => void;
 }) {
   const assignee = editors.find(
     (e) => e.field.name.trim().toLowerCase() === 'assigned to',
   );
-  if (!assignee)
-    return <p className="text-muted-foreground text-sm">Unassigned</p>;
-  void activeId;
+  if (!assignee) {
+    return (
+      <div className="border-border border-b py-1">
+        <div
+          className="text-muted-foreground flex min-h-[44px] items-center gap-3 text-sm"
+          aria-label={`Assigned To: ${assignedDisplay ?? 'Unassigned'}`}
+        >
+          <User className="size-4 shrink-0" aria-hidden />
+          <span className="shrink-0">Assigned To</span>
+          <span className="text-foreground min-w-0 flex-1 truncate text-right font-semibold">
+            {assignedDisplay ?? 'Unassigned'}
+          </span>
+        </div>
+      </div>
+    );
+  }
   return (
-    <MobileFieldRow
-      editor={assignee}
-      members={assignee.members ?? members}
-      saving={checkboxSaving === assignee.field.id}
-      onOpen={onOpen}
-    />
+    <div className="border-border border-b py-1">
+      <MobileFieldRow
+        editor={assignee}
+        members={assignee.members ?? members}
+        saving={checkboxSaving === assignee.field.id}
+        onOpen={onOpen}
+        leadingIcon={<User className="size-4" aria-hidden />}
+        emptyText="Unassigned"
+      />
+    </div>
   );
 }
 

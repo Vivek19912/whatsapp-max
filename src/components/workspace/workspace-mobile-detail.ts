@@ -150,6 +150,30 @@ function nameMatches(field: { name: string }, target: string): boolean {
   return field.name.trim().toLowerCase() === target;
 }
 
+/**
+ * Mobile UI-only exclusion for the Meta "phone number verified"
+ * form answer (sales noise — the screenshot shows it as a trailing
+ * "phone number verified / true" row). Matches the internal vars
+ * key (`phone_number_verified`) plus the humanized question text
+ * in any case/separator variation. Stored data, ingestion, and
+ * verification logic are untouched — the bundle just omits it
+ * from the displayed list (and its count).
+ */
+function isPhoneNumberVerifiedFormAnswer(answer: {
+  key?: string | null;
+  question: string;
+}): boolean {
+  const key = (answer.key ?? '').trim().toLowerCase().replace(/[-_]+/g, '_');
+  if (key === 'phone_number_verified') return true;
+  const q = (answer.question ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return q === 'phone number verified';
+}
+
 function canEditCustomField(
   opts: Pick<
     MobileDetailInput,
@@ -446,6 +470,11 @@ export function buildMobileLeadDetail(
         displayWorkspaceValue(field, stored) ?? defaultBusinessValue(field)
       );
     };
+    // UI-only: hide the "phone number verified" form answer (sales
+    // noise). Stored data untouched; count reflects the visible list.
+    const visibleFormAnswers = allRow.formAnswers.filter(
+      (a) => !isPhoneNumberVerifiedFormAnswer(a),
+    );
     return {
       runId: allRow.runId,
       contactId: allRow.contactId,
@@ -465,8 +494,8 @@ export function buildMobileLeadDetail(
         resolveAssigneeDisplay(assignedStored, teamMembers) ??
         allRow.assignedTo ??
         'Unassigned',
-      formAnswersTitle: `Form Answers (${allRow.formAnswers.length})`,
-      formAnswers: allRow.formAnswers.map((a) => ({
+      formAnswersTitle: `Form Answers (${visibleFormAnswers.length})`,
+      formAnswers: visibleFormAnswers.map((a) => ({
         question: a.question,
         answer: a.answer,
       })),
@@ -493,6 +522,7 @@ export function buildMobileLeadDetail(
     ? payload.columns
         .filter((c) => !c.system)
         .map((c) => ({
+          key: c.key,
           question: resolveMetaHeaderDisplayLabel({
             flowKind: payload.meta.kind,
             column: c,
@@ -501,6 +531,11 @@ export function buildMobileLeadDetail(
           }),
           answer: display[c.key] ?? '—',
         }))
+        // UI-only: hide the "phone number verified" form answer
+        // (sales noise). Stored data untouched; count below reflects
+        // the visible list.
+        .filter((a) => !isPhoneNumberVerifiedFormAnswer(a))
+        .map(({ question, answer }) => ({ question, answer }))
     : [];
   const leadReceivedDisplay = leadReceivedField
     ? (displayWorkspaceValue(
