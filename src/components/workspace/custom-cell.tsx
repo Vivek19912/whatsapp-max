@@ -41,7 +41,7 @@ import {
   type SelectChip,
 } from "@/lib/flows/workspace-select-chips";
 import { defaultBusinessValue, isLeadQualityField } from "@/lib/flows/workspace-defaults";
-import { LEAD_QUALITY_OPTIONS, leadQualityToEvent, serializeCrmRequestBody, type CrmRequestBody } from "@/lib/meta-crm/lead-quality";
+import { LEAD_QUALITY_OPTIONS, INITIAL_LEAD_DISPLAY, leadQualityToEvent, serializeCrmRequestBody, type CrmRequestBody } from "@/lib/meta-crm/lead-quality";
 import { TextCellPopover } from "./text-cell-popover";
 
 /**
@@ -420,11 +420,105 @@ function LeadQualitySelect({
    * claims one deduplicated delivery. Already-recorded options
    * report their status instead of submitting.
    */
+  /**
+   * Manual Initial Lead send. Intentionally separate from status
+   * saves: it never calls onPick, never writes workspace_values,
+   * and never changes, clears, or replaces the stored Lead Quality
+   * value. The backend maps the request to the canonical `Lead`
+   * event (wire name `initial_lead`) and deduplicates against the
+   * recorded ledger, so repeats, double-clicks, and concurrent taps
+   * collapse to the single recorded delivery. A failed delivery is
+   * reported with guidance to the Event History retry flow — the
+   * existing deliberate-retry path — never silently resent here.
+   */
+  async function handleInitialLeadSend(): Promise<void> {
+    const recorded = states["Lead"];
+    if (recorded === "sent") {
+      toast.info("Initial Lead has already been sent to Meta for this lead.");
+      return;
+    }
+    if (recorded === "pending") {
+      toast.info("Initial Lead is already queued for delivery to Meta.");
+      return;
+    }
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      const res = await fetch("/api/integrations/meta-crm/workspace-direct-send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          flow_id: flowId,
+          run_id: runId,
+          value: INITIAL_LEAD_DISPLAY,
+        }),
+      });
+      const json = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        already?: boolean;
+        queued?: boolean;
+        deduplicated?: boolean;
+        deliveryStatus?: string;
+        delivery?: {
+          state?: string;
+          deliveryStatus?: string;
+          deduplicated?: boolean;
+          reason?: string;
+          message?: string;
+        };
+        error?: string;
+        reason?: string;
+      } | null;
+      if (!res.ok || !json?.ok) {
+        throw new Error(
+          typeof json?.error === "string" && json.error !== ""
+            ? json.error
+            : `Submission failed (${res.status}).`,
+        );
+      }
+      const delivery = json.delivery;
+      if (json.already || delivery?.state === "duplicate") {
+        const status = json.deliveryStatus ?? delivery?.deliveryStatus ?? "";
+        if (status === "sent") {
+          toast.info("Initial Lead has already been sent to Meta for this lead.");
+        } else if (status === "pending") {
+          toast.info("Initial Lead is already queued for delivery to Meta.");
+        } else if (status === "failed" || status === "skipped") {
+          toast.error(
+            "The Initial Lead delivery failed. Retry it from Settings → Meta → CRM Integration → Event History.",
+          );
+        } else {
+          toast.info(`Initial Lead was already recorded (${status || "recorded"}).`);
+        }
+      } else if (json.deduplicated || delivery?.deduplicated) {
+        toast.success("Initial Lead is already queued for delivery to Meta.");
+      } else if (json.queued || delivery?.state === "queued") {
+        toast.success("Initial Lead queued for delivery to Meta.");
+      } else if (delivery?.state === "blocked" || delivery?.state === "none") {
+        toast.info(
+          typeof delivery.message === "string" && delivery.message !== ""
+            ? delivery.message
+            : "Initial Lead cannot be sent right now.",
+        );
+      }
+      void fetchStates();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Submission failed.");
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }
+
   async function handleActivate(value: string): Promise<void> {
     if (sendingRef.current || sending || saving) return;
     if (value === "__clear__") {
       await onPick(null);
       void fetchStates();
+      return;
+    }
+    if (value === INITIAL_LEAD_DISPLAY) {
+      await handleInitialLeadSend();
       return;
     }
     const eventName = leadQualityToEvent(value);
@@ -575,6 +669,15 @@ function LeadQualitySelect({
             <SelectItem value="__clear__" disabled title={CRM_TABLE_READONLY_OPTION_HINT}>
               <span className="text-muted-foreground">Clear</span>
             </SelectItem>
+            <SelectItem
+              value={INITIAL_LEAD_DISPLAY}
+              disabled
+              title={CRM_TABLE_READONLY_OPTION_HINT}
+              aria-label={`Initial Lead. ${CRM_TABLE_READONLY_OPTION_HINT}`}
+            >
+              <span className="text-muted-foreground">Initial Lead</span>
+              {deliverySuffix(states["Lead"])}
+            </SelectItem>
             {showOptionSearch && (
               <OptionSearchBox
                 query={optionQuery}
@@ -644,6 +747,22 @@ function LeadQualitySelect({
               }}
             >
               <span className="text-muted-foreground">Clear</span>
+            </SelectItem>
+            <SelectItem
+              value={INITIAL_LEAD_DISPLAY}
+              disabled={states["Lead"] === "sent"}
+              title={
+                states["Lead"] === "sent"
+                  ? "Initial Lead has already been sent to Meta for this lead."
+                  : "Send the initial Lead event to Meta without changing the status"
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleActivate(INITIAL_LEAD_DISPLAY);
+              }}
+            >
+              <span>Initial Lead</span>
+              {deliverySuffix(states["Lead"])}
             </SelectItem>
             {showOptionSearch && (
               <OptionSearchBox

@@ -61,6 +61,15 @@ export function isCrmEventName(value: unknown): value is CrmEventName {
  */
 export const INITIAL_LEAD_OUTBOUND_EVENT = "initial_lead" as const;
 
+/**
+ * Workspace dropdown label for the manual initial-event action.
+ * Display-only: it is never saved as a status, never mapped by
+ * leadQualityToEvent (which returns null for it), and never
+ * written to the ledger. The direct-send route translates a pick
+ * of this label into the canonical "Lead" event.
+ */
+export const INITIAL_LEAD_DISPLAY = "Initial Lead" as const;
+
 /** Any event_name the CRM may actually transmit to Meta. */
 export type OutboundCrmEventName = CrmEventName | typeof INITIAL_LEAD_OUTBOUND_EVENT;
 

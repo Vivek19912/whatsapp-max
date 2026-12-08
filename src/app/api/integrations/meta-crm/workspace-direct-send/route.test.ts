@@ -600,3 +600,274 @@ describe("POST /api/integrations/meta-crm/workspace-direct-send", () => {
     expect(h.tables.meta_crm_events ?? []).toHaveLength(0);
   });
 });
+
+describe("POST /api/integrations/meta-crm/workspace-direct-send — manual Initial Lead", () => {
+  const CREATED_AT = "2026-11-20T10:00:00.000Z";
+  const META_CREATED = "2026-11-20T09:59:30.000Z";
+  const RUN_STARTED = "2026-11-20T09:55:00.000Z";
+
+  function seedInitial(o: {
+    stored?: string | null;
+    submission?: boolean;
+    events?: Row[];
+    metaCreatedAt?: string | null;
+    submittedAt?: string | null;
+    runStartedAt?: string | null;
+  } = {}) {
+    seed({ stored: o.stored ?? null, submission: o.submission ?? true });
+    const run = (h.tables.flow_runs ?? [])[0] as Row | undefined;
+    if (run) run.started_at = o.runStartedAt !== undefined ? o.runStartedAt : RUN_STARTED;
+    const sub = (h.tables.meta_lead_submissions ?? [])[0] as Row | undefined;
+    if (sub) {
+      if (o.metaCreatedAt !== undefined) sub.meta_created_time = o.metaCreatedAt;
+      else sub.meta_created_time = META_CREATED;
+      if (o.submittedAt !== undefined) sub.created_at = o.submittedAt;
+      else sub.created_at = CREATED_AT;
+    }
+    for (const e of o.events ?? []) (h.tables.meta_crm_events ??= []).push(e);
+  }
+
+  function initialBody() {
+    return { flow_id: FLOW, run_id: RUN, value: "Initial Lead" };
+  }
+
+  it("sends the initial event with the lead creation time, without touching the stored status", async () => {
+    seedInitial({ stored: null });
+    const res = await POST(post(initialBody()));
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      ok: boolean;
+      delivery: { state: string; kind: string; deduplicated: boolean; eventId?: string };
+    };
+    expect(json.ok).toBe(true);
+    expect(json.delivery.state).toBe("queued");
+    expect(json.delivery.kind).toBe("ledger");
+    expect(json.delivery.deduplicated).toBe(false);
+    const rows = h.tables.meta_crm_events ?? [];
+    expect(rows).toHaveLength(1);
+    // Same occurrence the automatic path would use — never the send moment.
+    expect(rows[0]).toMatchObject({
+      event_name: "Lead",
+      to_quality: "Lead",
+      event_time: META_CREATED,
+      dataset_id: "DS-Y",
+      status: "pending",
+    });
+    // No stored Lead Quality value was read or written.
+    expect(h.tables.workspace_values ?? []).toHaveLength(0);
+    expect(h.drains).toHaveLength(1);
+    expect(h.drains[0]).toMatchObject({ accountId: "acct-1" });
+  });
+
+  it("works when no Lead Quality status is stored at all", async () => {
+    seedInitial({ stored: null });
+    const json = (await (await POST(post(initialBody()))).json()) as {
+      ok: boolean;
+      delivery: { state: string };
+    };
+    expect(json.ok).toBe(true);
+    expect(json.delivery.state).toBe("queued");
+  });
+
+  it("does not change, clear, or replace an existing qualification status", async () => {
+    seedInitial({ stored: "Junk" });
+    const json = (await (await POST(post(initialBody()))).json()) as {
+      ok: boolean;
+      delivery: { state: string };
+    };
+    expect(json.delivery.state).toBe("queued");
+    const values = (h.tables.workspace_values ?? []) as Row[];
+    expect(values).toHaveLength(1);
+    expect(values[0].value_text).toBe("Junk");
+    const rows = h.tables.meta_crm_events ?? [];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ event_name: "Lead", to_quality: "Lead" });
+  });
+
+  it("uses ingestion and run times only when Meta creation time is missing", async () => {
+    seedInitial({ stored: null, metaCreatedAt: null, submittedAt: "2026-11-21T08:00:00.000Z" });
+    const json = (await (await POST(post(initialBody()))).json()) as {
+      delivery: { state: string };
+    };
+    expect(json.delivery.state).toBe("queued");
+    expect((h.tables.meta_crm_events ?? [])[0].event_time).toBe("2026-11-21T08:00:00.000Z");
+  });
+
+  it("fails closed instead of fabricating a timestamp", async () => {
+    seedInitial({ stored: null, metaCreatedAt: null, submittedAt: null, runStartedAt: null });
+    const res = await POST(post(initialBody()));
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error?: string; reason?: string };
+    expect(json.reason).toBe("invalid_timestamp");
+    expect(h.tables.meta_crm_events ?? []).toHaveLength(0);
+  });
+
+  it("reports an automatically sent initial event instead of duplicating", async () => {
+    seedInitial({
+      stored: null,
+      events: [
+        {
+          id: "evt-auto",
+          account_id: "acct-1",
+          flow_run_id: RUN,
+          meta_lead_id: LEAD,
+          event_name: "Lead",
+          from_quality: "",
+          to_quality: "Lead",
+          event_time: META_CREATED,
+          dataset_id: "DS-Y",
+          status: "sent",
+          created_at: META_CREATED,
+        },
+      ],
+    });
+    const res = await POST(post(initialBody()));
+    const json = (await res.json()) as {
+      ok: boolean;
+      already: boolean;
+      deliveryStatus: string;
+      delivery: { eventName: string; deliveryStatus: string };
+    };
+    expect(json.ok).toBe(true);
+    expect(json.already).toBe(true);
+    expect(json.deliveryStatus).toBe("sent");
+    expect(json.delivery.eventName).toBe("Lead");
+    expect(h.tables.meta_crm_events).toHaveLength(1);
+    expect(h.drains).toHaveLength(0);
+  });
+
+  it("treats a legacy initial_lead row as the same sent occurrence", async () => {
+    seedInitial({
+      stored: null,
+      events: [
+        {
+          id: "evt-legacy",
+          account_id: "acct-1",
+          flow_run_id: RUN,
+          meta_lead_id: LEAD,
+          event_name: "initial_lead",
+          from_quality: "",
+          to_quality: "Lead",
+          event_time: META_CREATED,
+          dataset_id: "DS-Y",
+          status: "sent",
+          created_at: META_CREATED,
+        },
+      ],
+    });
+    const json = (await (await POST(post(initialBody()))).json()) as {
+      already: boolean;
+      deliveryStatus: string;
+    };
+    expect(json.already).toBe(true);
+    expect(json.deliveryStatus).toBe("sent");
+    expect(h.tables.meta_crm_events).toHaveLength(1);
+  });
+
+  it("reports a pending initial event without resending", async () => {
+    seedInitial({
+      stored: null,
+      events: [
+        {
+          id: "evt-p",
+          account_id: "acct-1",
+          flow_run_id: RUN,
+          meta_lead_id: LEAD,
+          event_name: "Lead",
+          event_time: META_CREATED,
+          dataset_id: "DS-Y",
+          status: "pending",
+          created_at: META_CREATED,
+        },
+      ],
+    });
+    const json = (await (await POST(post(initialBody()))).json()) as {
+      already: boolean;
+      deliveryStatus: string;
+    };
+    expect(json.already).toBe(true);
+    expect(json.deliveryStatus).toBe("pending");
+    expect(h.tables.meta_crm_events).toHaveLength(1);
+  });
+
+  it("reports a failed initial event for Event History retry instead of resending", async () => {
+    seedInitial({
+      stored: null,
+      events: [
+        {
+          id: "evt-f",
+          account_id: "acct-1",
+          flow_run_id: RUN,
+          meta_lead_id: LEAD,
+          event_name: "Lead",
+          event_time: META_CREATED,
+          dataset_id: "DS-Y",
+          status: "failed",
+          last_error: "boom",
+          created_at: META_CREATED,
+        },
+      ],
+    });
+    const json = (await (await POST(post(initialBody()))).json()) as {
+      already: boolean;
+      deliveryStatus: string;
+    };
+    expect(json.already).toBe(true);
+    expect(json.deliveryStatus).toBe("failed");
+    expect(h.tables.meta_crm_events).toHaveLength(1);
+    expect(h.drains).toHaveLength(0);
+  });
+
+  it("concurrent double submits create exactly one ledger row", async () => {
+    seedInitial({ stored: null });
+    const body = initialBody();
+    const [a, b] = await Promise.all([POST(post(body)), POST(post(body))]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(h.tables.meta_crm_events ?? []).toHaveLength(1);
+    const jb = (await b.json()) as { already?: boolean; delivery?: { state?: string } };
+    expect(jb.already === true || jb.delivery?.state === "queued").toBe(true);
+  });
+
+  it("manual initial send works while automatic sending is off", async () => {
+    // auto_send_lead defaults off in the seeded config row.
+    seedInitial({ stored: "Qualified" });
+    const json = (await (await POST(post(initialBody()))).json()) as {
+      delivery: { state: string };
+    };
+    expect(json.delivery.state).toBe("queued");
+    const rows = h.tables.meta_crm_events ?? [];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ event_name: "Lead", to_quality: "Lead" });
+  });
+
+  it("manual initial send works for an already-Qualified lead", async () => {
+    seedInitial({ stored: "Qualified" });
+    const json = (await (await POST(post(initialBody()))).json()) as {
+      delivery: { state: string };
+    };
+    expect(json.delivery.state).toBe("queued");
+    expect((h.tables.workspace_values ?? [])[0].value_text).toBe("Qualified");
+  });
+
+  it("respects the table allowlist", async () => {
+    seedInitial({ stored: null });
+    (h.tables.meta_crm_config as Row[])[0].allowed_flow_ids = ["flow-other"];
+    const json = (await (await POST(post(initialBody()))).json()) as {
+      delivery: { state: string; reason: string };
+    };
+    expect(json.delivery.state).toBe("blocked");
+    expect(json.delivery.reason).toBe("table_not_selected");
+    expect(h.tables.meta_crm_events ?? []).toHaveLength(0);
+  });
+
+  it("requires a Meta Lead ID like every other send", async () => {
+    seed({ stored: null, submission: false });
+    const json = (await (await POST(post(initialBody()))).json()) as {
+      delivery: { state: string; reason: string };
+    };
+    expect(json.delivery.state).toBe("blocked");
+    expect(json.delivery.reason).toBe("no_meta_lead");
+    expect(h.tables.meta_crm_events ?? []).toHaveLength(0);
+  });
+});

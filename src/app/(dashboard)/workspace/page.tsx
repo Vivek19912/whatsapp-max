@@ -214,10 +214,6 @@ import {
 } from '@/lib/flows/workspace-hidden-tables';
 import { formatPhoneForDisplay } from '@/lib/whatsapp/phone-utils';
 import {
-  formatRecordingDuration,
-  type CallRecording,
-} from '@/lib/recordings/recordings';
-import {
   applyVisibility,
   useWorkspaceVisibility,
 } from '@/lib/flows/workspace-visibility';
@@ -228,7 +224,24 @@ import {
 } from '@/lib/flows/workspace-selected-flow';
 import { EmptyState } from '@/components/dashboard/empty-state';
 import { Skeleton } from '@/components/dashboard/skeleton';
-import { RecordingPlayerPopover } from '@/components/recordings/recording-player-popover';
+import { LeadRecordings, formatDateTime, formatMetaYesNo } from '@/components/workspace/lead-recordings';
+import { useIsMobile } from '@/hooks/use-is-mobile';
+import {
+  WorkspaceMobileList,
+  WorkspaceMobilePagination,
+  type MobileLeadListItem,
+} from '@/components/workspace/workspace-mobile-list';
+import { WorkspaceMobileSheet } from '@/components/workspace/workspace-mobile-sheet';
+import {
+  buildMobileLeadDetail,
+  type MobileLeadDetail,
+} from '@/components/workspace/workspace-mobile-detail';
+import type { AllMetaViewRow } from '@/components/workspace/all-meta-leads-view';
+import { displayWorkspaceValue } from '@/lib/flows/workspace-fields';
+import {
+  defaultBusinessValue,
+  isStageField,
+} from '@/lib/flows/workspace-defaults';
 
 interface FlowOption {
   id: string;
@@ -345,122 +358,7 @@ const VIEWS: Array<{ id: Exclude<FlowTableView, 'all'>; label: string }> = [
   { id: 'incomplete', label: 'Incomplete' },
 ];
 
-function formatDateTime(iso: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleString(undefined, {
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
-/**
- * Meta drawer "Additional Meta Details" helpers (Meta tables only).
- * Missing values stay missing — callers omit those rows, never
- * render placeholders or invent values. Long ids wrap (break-all)
- * instead of breaking the layout.
- */
-function formatMetaYesNo(raw: string | null | undefined): string | null {
-  if (raw === null || raw === undefined) return null;
-  const t = String(raw).trim();
-  if (t === '') return null;
-  const lowered = t.toLowerCase();
-  if (['yes', 'true', '1', 'verified', 'y'].includes(lowered)) return 'Yes';
-  if (['no', 'false', '0', 'unverified', 'n'].includes(lowered)) return 'No';
-  return t;
-}
-
 import { LatestRecordingCell } from '@/components/workspace/latest-recording-cell';
-
-/**
- * Lead recordings section for the row drawer: every recording
- * for `contactId`, newest first, each playable through the same
- * authenticated audio proxy as the table cell. Fetches the
- * contact-scoped list (`GET /api/recordings?contact_id=`) only
- * when the drawer opens on a linked contact.
- */
-function LeadRecordings({ contactId }: { contactId: string }) {
-  const [recordings, setRecordings] = useState<CallRecording[] | null>(null);
-  // Single floating player across the drawer list — opening one
-  // recording unmounts (and pauses) any other.
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [autoplay, setAutoplay] = useState(false);
-  const closePlayer = () => {
-    setOpenId(null);
-    setAutoplay(false);
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch(
-      `/api/recordings?contact_id=${encodeURIComponent(contactId)}&limit=50`
-    )
-      .then((res) => (res.ok ? res.json() : null))
-      .then((body) => {
-        if (!cancelled) {
-          setRecordings((body?.recordings ?? []) as CallRecording[]);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setRecordings([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [contactId]);
-
-  return (
-    <div>
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-foreground text-sm font-semibold">
-          Call Recordings
-        </h3>
-        <Link
-          href={`/recordings/contact/${encodeURIComponent(contactId)}`}
-          className="text-primary hover:text-primary/80 text-xs"
-        >
-          View All Recordings
-        </Link>
-      </div>
-      {recordings === null ? (
-        <p className="text-muted-foreground mt-1 text-sm">Loading…</p>
-      ) : recordings.length === 0 ? (
-        <p className="text-muted-foreground mt-1 text-sm">
-          No recordings for this lead yet.
-        </p>
-      ) : (
-        <ul className="mt-2 space-y-3">
-          {recordings.map((r) => (
-            <li key={r.id} className="space-y-1">
-              <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs">
-                <span className="tabular-nums">
-                  {formatDateTime(r.recorded_at ?? r.created_at)}
-                </span>
-                <span className="truncate">{r.uploader_name ?? 'Unknown'}</span>
-              </div>
-              <RecordingPlayerPopover
-                recordingId={r.id}
-                open={openId === r.id}
-                autoplay={openId === r.id && autoplay}
-                onOpenChange={(next) => {
-                  if (next) setOpenId(r.id);
-                  else if (openId === r.id) closePlayer();
-                }}
-                onPlayIntent={() => setAutoplay(true)}
-                onClose={closePlayer}
-                playLabel={`Play recording from ${formatDateTime(r.recorded_at ?? r.created_at)}`}
-                durationText={formatRecordingDuration(r.duration_seconds)}
-              />
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
 
 function StatusBadge({ status }: { status: FlowTableRow['status'] }) {
   const completed = status === 'completed';
@@ -655,6 +553,9 @@ export default function WorkspacePage() {
   // account leads; without it, only their own assigned leads. Inbox
   // assignment + Manage Assignments stay separate.
   const isAgent = accountRole === 'agent';
+  // Mobile-only Workspace layout (lead list + bottom sheet) below the
+  // Tailwind `md` breakpoint. Tablet and desktop keep the table.
+  const isMobile = useIsMobile();
   // Manage Assignments grant (same permission as Inbox reassignment):
   // agents holding it may reassign Workspace Meta leads to any
   // salesperson. Fetched once; owner/admin always allowed (true).
@@ -2258,7 +2159,151 @@ export default function WorkspacePage() {
     [payload, hiddenIdSet, pinnedIds]
   );
 
-  // No pinned/frozen columns: every column scrolls horizontally
+  // ---------- Mobile-only Workspace (list + bottom sheet) ----------
+  // Normalizes both table modes into one compact shape. Desktop
+  // rendering below is untouched; these memos only feed the mobile
+  // list/sheet rendered under `isMobile`. The bottom-sheet bundle
+  // itself lives in workspace-mobile-detail so the page keeps a
+  // single inline header-override resolver (in the desktop drawer).
+  const stageFieldForFlow = useMemo(
+    () => customFieldsScoped.find((f) => isStageField(f)) ?? null,
+    [customFieldsScoped]
+  );
+
+  const storedCustomFor = useCallback(
+    (runId: string, field: WorkspaceField): string | null => {
+      // `null` fallback keeps this callback referentially stable
+      // instead of allocating a fresh empty object per render.
+      const map =
+        valueOverrides.key === requestKey ? valueOverrides.map : null;
+      return (
+        map?.[runId]?.[field.id] ??
+        payload?.customValues?.[runId]?.[field.id] ??
+        (leadReceivedField?.id === field.id
+          ? (receivedDefaults[runId] ?? null)
+          : null)
+      );
+    },
+    [valueOverrides, requestKey, payload, leadReceivedField, receivedDefaults]
+  );
+
+  const flowMobileItems = useMemo<MobileLeadListItem[]>(
+    () =>
+      visibleRows.map((row) => {
+        let stage: string | null = null;
+        if (stageFieldForFlow) {
+          stage =
+            displayWorkspaceValue(
+              stageFieldForFlow,
+              storedCustomFor(row.runId, stageFieldForFlow)
+            ) ?? defaultBusinessValue(stageFieldForFlow);
+        }
+        return {
+          runId: row.runId,
+          contactId: row.contactId,
+          name: row.name,
+          phone: row.phone,
+          startedAt: row.startedAt,
+          stage,
+        };
+      }),
+    [visibleRows, stageFieldForFlow, storedCustomFor]
+  );
+
+  const allMobileItems = useMemo<MobileLeadListItem[]>(
+    () =>
+      allVisibleRows.map((row) => ({
+        runId: row.runId,
+        contactId: row.contactId,
+        name: row.name,
+        phone: row.phone,
+        startedAt: row.startedAt,
+        stage: row.stage,
+      })),
+    [allVisibleRows]
+  );
+
+  // All Meta Leads: row click mapping shared by the desktop table and
+  // the mobile list so both open the identical record.
+  const selectAllRow = useCallback(
+    (row: AllMetaViewRow) => {
+      setSelected({
+        ...row,
+        originFlowId: row.flowId,
+        originTableName: row.tableName,
+        metaDetails:
+          (allPayload?.rows.find((r) => r.runId === row.runId)
+            ?.metaDetails ?? null) as FlowTableRow['metaDetails'],
+        answers: {},
+        status: 'completed' as const,
+        runStatus: 'completed',
+        lastAdvancedAt: row.startedAt ?? null,
+        completedAt: null,
+      } as unknown as SelectedLead);
+    },
+    [allPayload]
+  );
+
+  // Bottom-sheet bundle for the selected lead (both table modes).
+  // Built by the shared mobile-detail module so the page keeps a
+  // single inline header-override resolver (in the desktop drawer).
+  const mobileDetail: MobileLeadDetail | null = useMemo(
+    () =>
+      buildMobileLeadDetail({
+        selected,
+        flowId,
+        activeFlowName,
+        payload,
+        allPayload,
+        customFieldsScoped,
+        headerLabels,
+        valueOverrides,
+        allRequestKey,
+        stageFieldForFlow,
+        storedCustomFor,
+        handleCustomSaved,
+        handleAllCustomSaved,
+        manualAssignMetaLead,
+        openFollowupForRow,
+        handleTravelCrmSynced,
+        crmPreviewBump,
+        isMetaTable,
+        followupFieldId,
+        leadReceivedField,
+        teamMembers,
+        crmAllowedFlowIds,
+        canSendMessages,
+        isAgent,
+        canManageAssignments,
+      }),
+    [
+      selected,
+      flowId,
+      activeFlowName,
+      payload,
+      allPayload,
+      customFieldsScoped,
+      headerLabels,
+      valueOverrides,
+      allRequestKey,
+      stageFieldForFlow,
+      storedCustomFor,
+      handleCustomSaved,
+      handleAllCustomSaved,
+      manualAssignMetaLead,
+      openFollowupForRow,
+      handleTravelCrmSynced,
+      crmPreviewBump,
+      isMetaTable,
+      followupFieldId,
+      leadReceivedField,
+      teamMembers,
+      crmAllowedFlowIds,
+      canSendMessages,
+      isAgent,
+      canManageAssignments,
+    ]
+  );
   // as one unified grid. Only the header row sticks vertically
   // (top-0) so column titles stay visible while rows scroll.
   // The row-number column hides exactly like any other column.
@@ -3434,6 +3479,54 @@ export default function WorkspacePage() {
       ) : (
         <>
           {isAllMetaLeads ? (
+            isMobile ? (
+              <div className="flex flex-col gap-3">
+                {allLoading && !allPayload ? (
+                  <Skeleton className="h-64 w-full" />
+                ) : allTableError ? (
+                  <p className="text-destructive text-sm" role="alert">
+                    {allTableError}
+                  </p>
+                ) : allVisibleRows.length === 0 ? (
+                  <EmptyState
+                    icon={Table2}
+                    title={
+                      kpiBucket !== null
+                        ? KPI_EMPTY_TITLES[kpiBucket]
+                        : 'No runs yet'
+                    }
+                    hint="New leads appear here automatically."
+                  />
+                ) : (
+                  <>
+                    <WorkspaceMobileList
+                      items={allMobileItems}
+                      selectedRunId={selected?.runId ?? null}
+                      highlightContactId={highlightContactId}
+                      onSelect={(runId) => {
+                        const row = allVisibleRows.find(
+                          (r) => r.runId === runId
+                        );
+                        if (row) selectAllRow(row);
+                      }}
+                    />
+                    <WorkspaceMobilePagination
+                      page={page}
+                      totalPages={Math.max(
+                        1,
+                        Math.ceil((allPayload?.meta.total ?? 0) / pageSize)
+                      )}
+                      total={allPayload?.meta.total ?? 0}
+                      pageSize={pageSize}
+                      rowsOnPage={allVisibleRows.length}
+                      disabled={allLoading}
+                      onPage={setPage}
+                      onPageSize={(size) => selectPageSize(String(size))}
+                    />
+                  </>
+                )}
+              </div>
+            ) : (
             <AllMetaLeadsView
               search={search}
               onSearchChange={setSearch}
@@ -3518,22 +3611,7 @@ export default function WorkspacePage() {
               hiddenRows={allHiddenRows}
               onRestoreRow={handleAllRestoreRow}
               onRestoreAllHidden={handleAllRestoreAllHidden}
-              onRowSelect={(row) =>
-                setSelected({
-                  ...row,
-                  originFlowId: row.flowId,
-                  originTableName: row.tableName,
-                  metaDetails: (allPayload?.rows.find(
-                    (r) => r.runId === row.runId
-                  )?.metaDetails ??
-                    null) as unknown as FlowTableRow['metaDetails'],
-                  answers: {},
-                  status: 'completed' as const,
-                  runStatus: 'completed',
-                  lastAdvancedAt: row.startedAt ?? null,
-                  completedAt: null,
-                } as unknown as SelectedLead)
-              }
+              onRowSelect={selectAllRow}
               canSendMessages={canSendMessages}
               isAgent={isAgent}
               canManageAssignments={canManageAssignments}
@@ -3561,6 +3639,7 @@ export default function WorkspacePage() {
               }
               onClearKpiBucket={() => selectKpiBucket(null)}
             />
+            )
           ) : (
             <>
               {/* Meta Lead Ads tables show one unified table (view=all),
@@ -3846,6 +3925,7 @@ export default function WorkspacePage() {
                   )
                 ) : (
                   <>
+                    {!isMobile && (
                     <div className="border-border bg-card overflow-hidden rounded-xl border">
                       {/*
                   Top thumb strip: a sibling ABOVE the vertical
@@ -4014,6 +4094,32 @@ export default function WorkspacePage() {
                         onPageSize={(size) => selectPageSize(String(size))}
                       />
                     </div>
+                    )}
+                    {isMobile && (
+                      <>
+                        <WorkspaceMobileList
+                          items={flowMobileItems}
+                          selectedRunId={selected?.runId ?? null}
+                          highlightContactId={highlightContactId}
+                          onSelect={(runId) => {
+                            const row = visibleRows.find(
+                              (r) => r.runId === runId
+                            );
+                            if (row) setSelected(row);
+                          }}
+                        />
+                        <WorkspaceMobilePagination
+                          page={page}
+                          totalPages={totalPages}
+                          total={payload?.meta.total ?? 0}
+                          pageSize={pageSize}
+                          rowsOnPage={payload?.rows.length ?? 0}
+                          disabled={loading}
+                          onPage={setPage}
+                          onPageSize={(size) => selectPageSize(String(size))}
+                        />
+                      </>
+                    )}
                   </>
                 )}
               </>
@@ -4081,7 +4187,7 @@ export default function WorkspacePage() {
       ) : null}
 
       <Sheet
-        open={selected !== null}
+        open={selected !== null && !isMobile}
         onOpenChange={(v) => !v && setSelected(null)}
       >
         <SheetContent side="right" className="w-full sm:max-w-md">
@@ -4407,6 +4513,20 @@ export default function WorkspacePage() {
           )}
         </SheetContent>
       </Sheet>
+
+      {/* Mobile-only lead bottom sheet. The desktop drawer above is
+          gated off on mobile; both read the same `selected` record so
+          opening, closing, and realtime selection updates stay in
+          sync across viewports. */}
+      {isMobile ? (
+        <WorkspaceMobileSheet
+          detail={mobileDetail}
+          open={selected !== null}
+          onClose={() => setSelected(null)}
+          members={teamMembers}
+          crmAllowedFlowIds={crmAllowedFlowIds}
+        />
+      ) : null}
 
       {/* Meta-only single Schedule Follow-up modal: opened
           directly by clicking the follow-up cell (no inline

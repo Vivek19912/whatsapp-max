@@ -142,7 +142,7 @@ export interface AllMetaFieldDef {
 type BusinessKind = 'assignedTo' | 'type' | 'stage' | 'callStatus' | 'followUp';
 
 /** All-view business kind → AllMetaViewRow.fieldIds key. */
-const BUSINESS_FIELD_ID_KEY: Record<
+export const BUSINESS_FIELD_ID_KEY: Record<
   BusinessKind,
   'assignedTo' | 'type' | 'stage' | 'callStatus' | 'nextFollowUp'
 > = {
@@ -178,7 +178,9 @@ const SELECT_ALL_TYPES = 'all';
  * lacks the field entirely, the canonical business spec stands in
  * read-only — stored values stay readable, nothing is written.
  */
-function allRowField(
+export type { BusinessKind as AllBusinessKind };
+
+export function allRowField(
   row: AllMetaViewRow,
   kind: BusinessKind,
   fieldsByFlow: Record<string, AllMetaFieldDef[] | undefined>
@@ -208,7 +210,7 @@ function allRowField(
   };
 }
 
-function businessFallback(
+export function businessFallback(
   row: AllMetaViewRow,
   kind: BusinessKind
 ): string | null {

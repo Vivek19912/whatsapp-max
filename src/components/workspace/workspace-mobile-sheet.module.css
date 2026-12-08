@@ -1,0 +1,185 @@
+/* Mobile Workspace bottom sheet — scoped styles (module). */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgb(0 0 0 / 0.55);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  animation: mws-fade-in 0.2s ease-out;
+}
+
+.overlayClosing {
+  animation: mws-fade-out 0.22s ease-in forwards;
+}
+
+.sheet {
+  width: 100%;
+  max-width: 32rem;
+  max-height: 88dvh;
+  background: var(--background);
+  color: var(--foreground);
+  border-top-left-radius: 1.25rem;
+  border-top-right-radius: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  touch-action: pan-y;
+  animation: mws-slide-up 0.24s ease-out;
+  will-change: transform;
+}
+
+.sheetClosing {
+  animation: mws-slide-down 0.22s ease-in forwards;
+}
+
+.sheetExpanded {
+  max-height: 94dvh;
+  height: 94dvh;
+}
+
+.handleZone {
+  padding: 0.65rem 0 0.35rem;
+  cursor: grab;
+  touch-action: none;
+  flex: none;
+}
+
+.handle {
+  display: block;
+  width: 2.75rem;
+  height: 0.3rem;
+  margin: 0 auto;
+  border-radius: 9999px;
+  background: var(--muted-foreground);
+  opacity: 0.45;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.25rem 1rem 0.75rem;
+  flex: none;
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 1rem 1rem;
+}
+
+.footer {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  background: var(--background);
+}
+
+/* The shared DialAction renders its own compact trigger (button or
+   link inside a wrapper span). Stretch it to fill the sticky Call
+   slot and reveal its label on mobile without touching the
+   component — desktop rendering is untouched. */
+.dialWrap {
+  display: flex;
+}
+
+.dialWrap > span {
+  display: flex;
+  flex: 1;
+}
+
+.dialWrap button,
+.dialWrap a {
+  flex: 1;
+  min-height: 3rem;
+  justify-content: center;
+  font-size: 1rem;
+  border-radius: 0.9rem;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: transparent;
+}
+
+.dialWrap button span,
+.dialWrap a span {
+  display: inline;
+}
+
+.whatsapp,
+.whatsappDisabled {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 3rem;
+  border-radius: 0.9rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.whatsapp {
+  background: #22a06b;
+  color: #fff;
+}
+
+.whatsappDisabled {
+  background: var(--muted);
+  color: var(--muted-foreground);
+  cursor: not-allowed;
+}
+
+@keyframes mws-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mws-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes mws-slide-up {
+  from {
+    transform: translateY(2rem);
+    opacity: 0.6;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes mws-slide-down {
+  from {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  to {
+    transform: translateY(3rem);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay,
+  .sheet,
+  .sheetClosing,
+  .overlayClosing {
+    animation: none;
+  }
+}

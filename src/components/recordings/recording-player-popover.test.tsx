@@ -82,10 +82,16 @@ describe('Calls Recent Calls integration', () => {
 
 describe('Workspace recording header integration', () => {
   const page = () => src('src/app/(dashboard)/workspace/page.tsx');
+  const drawerList = () =>
+    src('src/components/workspace/lead-recordings.tsx');
 
   it('uses the shared player popover in the header cell and drawer list', () => {
-    expect(page()).toContain('RecordingPlayerPopover');
-    expect(page()).toContain('recording-player-popover');
+    // The drawer list lives in its own shared module (also reused by
+    // the mobile bottom sheet); the page drawer renders that module.
+    expect(drawerList()).toContain('RecordingPlayerPopover');
+    expect(drawerList()).toContain('recording-player-popover');
+    expect(drawerList()).not.toContain('<audio');
+    expect(page()).toContain('lead-recordings');
     expect(page()).not.toContain('<audio');
   });
 
@@ -94,6 +100,6 @@ describe('Workspace recording header integration', () => {
   });
 
   it('keeps the No recording state', () => {
-    expect(page()).toContain('No recording');
+    expect(drawerList()).toContain('No recording');
   });
 });

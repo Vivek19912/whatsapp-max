@@ -35,7 +35,7 @@ import {
   enqueueLeadQualityEvent,
   planWorkspaceSend,
 } from "@/lib/meta-crm/feedback";
-import { leadQualityToEvent } from "@/lib/meta-crm/lead-quality";
+import { INITIAL_LEAD_DISPLAY, leadQualityToEvent } from "@/lib/meta-crm/lead-quality";
 import { resolveLeadMatchHashes } from "@/lib/meta-crm/matching";
 import { enqueueReplay, getReplayEligibility } from "@/lib/meta-crm/replays";
 import {
@@ -121,6 +121,41 @@ function duplicateMessage(deliveryStatus: string, eventName: string): string {
   return `${eventName} was already recorded (${deliveryStatus}).`;
 }
 
+/**
+ * Occurrence instant for a manual initial Lead send: the lead's own
+ * creation moment (Meta creation instant, then ingestion, then the
+ * run start), mirroring the preview assembly's fallback chain.
+ * Returns null when nothing usable exists — callers must fail
+ * closed rather than fabricate a timestamp.
+ */
+async function resolveInitialOccurrenceIso(
+  db: Parameters<typeof planWorkspaceSend>[0],
+  args: { accountId: string; flowId: string; runId: string },
+): Promise<string | null> {
+  const { data: run } = await db
+    .from("flow_runs")
+    .select("started_at")
+    .eq("id", args.runId)
+    .eq("account_id", args.accountId)
+    .eq("flow_id", args.flowId)
+    .maybeSingle();
+  const { data: sub } = await db
+    .from("meta_lead_submissions")
+    .select("meta_created_time, created_at")
+    .eq("account_id", args.accountId)
+    .eq("flow_run_id", args.runId)
+    .maybeSingle();
+  const s = sub as { meta_created_time?: unknown; created_at?: unknown } | null;
+  const r = run as { started_at?: unknown } | null;
+  const raw =
+    (typeof s?.meta_created_time === "string" && s.meta_created_time) ||
+    (typeof s?.created_at === "string" && s.created_at) ||
+    (typeof r?.started_at === "string" && r.started_at) ||
+    null;
+  if (!raw || Number.isNaN(Date.parse(raw))) return null;
+  return raw;
+}
+
 export async function POST(request: Request) {
   try {
     const { supabase, accountId, userId, role } = await requireRole("agent");
@@ -145,6 +180,18 @@ export async function POST(request: Request) {
       );
     }
     const displayValue = value.trim();
+
+    // Manual Initial Lead action: the dropdown sends the display
+    // label "Initial Lead" without persisting any status. It maps
+    // to the canonical "Lead" event (wire name `initial_lead`).
+    // Unlike status picks, nothing is read from or written to
+    // workspace_values — the stored qualification stays untouched.
+    const isInitialLead = displayValue === INITIAL_LEAD_DISPLAY;
+    // to_quality stays canonical ("Lead"), exactly like automatic
+    // initial sends. `displayValue` ("Initial Lead" here) is only
+    // ever used for user-facing messages — never for mapping or
+    // storage.
+    const planValue = isInitialLead ? "Lead" : displayValue;
 
     // Same tenant + ownership rules as the status save path: the
     // run must belong to this account + flow, and agents on Meta
@@ -175,7 +222,7 @@ export async function POST(request: Request) {
       }
     }
 
-    const eventName = leadQualityToEvent(displayValue);
+    const eventName = isInitialLead ? "Lead" : leadQualityToEvent(displayValue);
     if (!eventName) {
       // Unmapped pick: the save path already persisted the status;
       // there is simply nothing to submit.
@@ -194,22 +241,26 @@ export async function POST(request: Request) {
     // submission: the save must have landed (or nothing changed)
     // before any delivery is claimed. A concurrent edit fails here
     // with 409 instead of sending for a stale value.
-    const live = await readLiveStored(supabase, { accountId, flowId, runId });
-    if (!live.hasColumn) {
-      return NextResponse.json(
-        { ok: true, saved: false, delivery: blocked("no_column") },
-        { status: 200 },
-      );
-    }
-    if (live.stored !== displayValue) {
-      return NextResponse.json(
-        {
-          error:
-            "The status changed before the send completed. Re-select the value to send it.",
-          reason: "stale_state",
-        },
-        { status: 409 },
-      );
+    // Skipped for manual initial sends: no status is read or
+    // written, so there is no saved value to drift against.
+    if (!isInitialLead) {
+      const live = await readLiveStored(supabase, { accountId, flowId, runId });
+      if (!live.hasColumn) {
+        return NextResponse.json(
+          { ok: true, saved: false, delivery: blocked("no_column") },
+          { status: 200 },
+        );
+      }
+      if (live.stored !== displayValue) {
+        return NextResponse.json(
+          {
+            error:
+              "The status changed before the send completed. Re-select the value to send it.",
+            reason: "stale_state",
+          },
+          { status: 409 },
+        );
+      }
     }
 
     // Optional pre-save display value for transition fidelity
@@ -218,15 +269,16 @@ export async function POST(request: Request) {
     // re-derive from live server state, so a tampered value can
     // never widen delivery — at worst it mislabels one ledger row
     // the caller could already mislabel by saving display values.
-    const fromDisplay = fromDisplayRaw.trim().slice(0, 200);
-    const isTransition = fromDisplay !== "" && fromDisplay !== displayValue;
+    // Manual initial sends carry no transition (no from_display).
+    const fromDisplay = isInitialLead ? "" : fromDisplayRaw.trim().slice(0, 200);
+    const isTransition = fromDisplay !== "" && fromDisplay !== planValue;
 
     const plan = await planWorkspaceSend(supabase, {
       accountId,
       flowId,
       runId,
       eventName,
-      displayValue,
+      displayValue: planValue,
     });
 
     if (plan.kind === "blocked") {
@@ -345,14 +397,34 @@ export async function POST(request: Request) {
     // Fresh delivery for Y. The internal token pins the exact
     // occurrence + bytes and is verified before any write, exactly
     // like the confirm flow — except the user never sees it.
-    const nowIso = new Date().toISOString();
+    // Manual initial sends carry the lead's own creation instant as
+    // the occurrence (same fallback chain as the preview path),
+    // never the send moment. Status changes keep using now.
+    let occurrenceIso = new Date().toISOString();
+    if (isInitialLead) {
+      const created = await resolveInitialOccurrenceIso(supabase, {
+        accountId,
+        flowId,
+        runId,
+      });
+      if (!created) {
+        return NextResponse.json(
+          {
+            error: "The lead creation time is unavailable, so the initial event cannot be sent without inventing a timestamp.",
+            reason: "invalid_timestamp",
+          },
+          { status: 400 },
+        );
+      }
+      occurrenceIso = created;
+    }
     const match = await resolveLeadMatchHashes(supabase, { accountId, runId });
     const prepared = prepareDeliveryPreview({
       kind: isTransition ? "transition" : "ledger-first",
       accountId,
       datasetId: plan.currentDatasetId,
       eventName: plan.eventName,
-      eventTimeIso: nowIso,
+      eventTimeIso: occurrenceIso,
       metaLeadId: plan.metaLeadId,
       match: { em: match.em, ph: match.ph },
       fromQuality: isTransition ? fromDisplay : plan.fromQuality,
