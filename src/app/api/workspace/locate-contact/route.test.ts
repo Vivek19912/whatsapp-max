@@ -205,7 +205,7 @@ describe("GET /api/workspace/locate-contact", () => {
     // Pages scanned ascending with the default page size.
     const calledPages = h.rpcCalls.map((c) => c.args.p_page);
     expect(calledPages).toEqual([0, 1, 2, 3]);
-    expect(h.rpcCalls[0]?.args.p_page_size).toBe(25);
+    expect(h.rpcCalls[0]?.args.p_page_size).toBe(50);
   });
 
   it("finds the contact in another flow (most-recent flow first)", async () => {
@@ -261,7 +261,7 @@ describe("GET /api/workspace/locate-contact", () => {
     await get(
       `https://app.test/api/workspace/locate-contact?contact_id=${C1}&page_size=bogus`,
     );
-    expect(h.rpcCalls[0]?.args.p_page_size).toBe(25);
+    expect(h.rpcCalls[0]?.args.p_page_size).toBe(50);
   });
 
   it("rejects a malformed contact id", async () => {

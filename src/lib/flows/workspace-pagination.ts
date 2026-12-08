@@ -3,23 +3,36 @@
 //
 // The table is paginated SERVER-side (page + pageSize ride the
 // table request key); these helpers only describe the page-size
-// control and its display. Default 25; changing size always
+// control and its display. Default 50; changing size always
 // restarts at page 1 so the index can never go stale.
 // ============================================================
 
 /** The exact page-size options offered by the Workspace control. */
-export const WORKSPACE_PAGE_SIZES = [25, 50, 75, 100] as const;
+export const WORKSPACE_PAGE_SIZES = [50, 75, 100] as const;
 
 export type WorkspacePageSize = (typeof WORKSPACE_PAGE_SIZES)[number];
 
 /** Rows per page when the user hasn't chosen otherwise. */
-export const DEFAULT_WORKSPACE_PAGE_SIZE: WorkspacePageSize = 25;
+export const DEFAULT_WORKSPACE_PAGE_SIZE: WorkspacePageSize = 50;
 
 export function isWorkspacePageSize(value: unknown): value is WorkspacePageSize {
   return (
     typeof value === "number" &&
     (WORKSPACE_PAGE_SIZES as readonly number[]).includes(value)
   );
+}
+
+/**
+ * Normalize one incoming page size to a usable Workspace size.
+ * The legacy 25-row size (previous default) maps to the current
+ * default so existing saved preferences keep working; any other
+ * invalid value yields null so the caller keeps current state.
+ */
+export function normalizeWorkspacePageSize(
+  value: unknown,
+): WorkspacePageSize | null {
+  if (value === 25) return DEFAULT_WORKSPACE_PAGE_SIZE;
+  return isWorkspacePageSize(value) ? value : null;
 }
 
 export interface WorkspacePage {
@@ -54,7 +67,7 @@ export function workspaceRowNumber(args: {
 }
 
 /**
- * "1–25 of 5,581" range line for the pagination header. `page` is
+ * "1–50 of 5,581" range line for the pagination header. `page` is
  * zero-based; `rowsOnPage` is how many rows the current page
  * actually holds (last page may be short).
  */

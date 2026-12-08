@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import { WorkspaceMobileSheet } from './workspace-mobile-sheet';
+import {
+  WorkspaceMobileSheet,
+  whatsappUnavailableReason,
+} from './workspace-mobile-sheet';
 import type { MobileLeadDetail } from './workspace-mobile-detail';
 
 // ---------------------------------------------------------------------------
@@ -153,5 +156,56 @@ describe('WorkspaceMobileSheet editor rows', () => {
     );
     expect(out).toContain('Assigned To');
     expect(out).not.toContain('Assigned User');
+  });
+});
+
+describe('WorkspaceMobileSheet WhatsApp footer', () => {
+  function sheetHtml(overrides: Partial<MobileLeadDetail> = {}) {
+    return renderToStaticMarkup(
+      <WorkspaceMobileSheet
+        detail={{ ...detail(), ...overrides }}
+        open
+        onClose={vi.fn()}
+        members={[]}
+        crmAllowedFlowIds={null}
+      />,
+    );
+  }
+
+  it('links to the Inbox conversation with an icon when linked', () => {
+    const out = sheetHtml({ conversationId: 'conv-1' });
+    expect(out).toContain('href="/inbox?c=conv-1"');
+    // Icon beside the text in both states.
+    expect(out).toContain('WhatsApp');
+  });
+
+  it('stays tappable with the icon and a visible reason when unlinked', () => {
+    const out = sheetHtml({ conversationId: null });
+    // Tappable (no disabled attribute on the WhatsApp button itself)
+    // with an accessible reason — hover-only titles never surface on
+    // touch screens.
+    const idx = out.indexOf('aria-disabled="true"');
+    expect(idx).toBeGreaterThan(-1);
+    const tagStart = out.lastIndexOf('<button', idx);
+    const tag = out.slice(tagStart, out.indexOf('>', idx) + 1);
+    expect(tag).not.toContain(' disabled');
+    expect(tag).toContain('title="No WhatsApp conversation linked for this lead yet."');
+    expect(out).toContain('aria-disabled="true"');
+    expect(out).toContain('No WhatsApp conversation linked for this lead yet.');
+  });
+
+  it('reports a missing or invalid phone number instead', () => {
+    expect(
+      whatsappUnavailableReason({ conversationId: null, phone: null }),
+    ).toBe('No valid phone number for this lead.');
+    expect(
+      whatsappUnavailableReason({ conversationId: null, phone: 'abc' }),
+    ).toBe('No valid phone number for this lead.');
+    expect(
+      whatsappUnavailableReason({ conversationId: null, phone: '918448914982' }),
+    ).toBe('No WhatsApp conversation linked for this lead yet.');
+    expect(
+      whatsappUnavailableReason({ conversationId: 'conv-1', phone: '918448914982' }),
+    ).toBeNull();
   });
 });

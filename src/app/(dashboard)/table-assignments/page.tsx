@@ -54,7 +54,7 @@ import { WorkspacePagination } from "@/components/workspace/workspace-pagination
 import { TableAssignmentDialog } from "@/components/workspace/table-assignment-dialog";
 import {
   DEFAULT_WORKSPACE_PAGE_SIZE,
-  isWorkspacePageSize,
+  normalizeWorkspacePageSize,
   workspaceRowNumber,
   type WorkspacePageSize,
 } from "@/lib/flows/workspace-pagination";
@@ -574,8 +574,11 @@ export default function TableAssignmentsPage() {
               disabled={false}
               onPage={setPage}
               onPageSize={(size) => {
-                if (!isWorkspacePageSize(size)) return;
-                setPageSize(size);
+                // Legacy 25 migrates to the current default; other
+                // invalid values are ignored.
+                const normalized = normalizeWorkspacePageSize(size);
+                if (normalized === null) return;
+                setPageSize(normalized);
                 setPage(0);
               }}
             />

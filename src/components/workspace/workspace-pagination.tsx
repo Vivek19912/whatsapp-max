@@ -26,7 +26,7 @@ import {
 /**
  * Enterprise pagination footer for the Workspace table.
  *
- * Layout: [rows-per-page + "1–25 of 80"] … [‹‹ ‹ pages › ››] … [Page x of y].
+ * Layout: [rows-per-page + "1–50 of 80"] … [‹‹ ‹ pages › ››] … [Page x of y].
  * Renders OUTSIDE the horizontally scrolling table viewport (the
  * page places it after that container), so controls never scroll
  * away or overflow. Page numbers collapse below the `sm`

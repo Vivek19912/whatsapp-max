@@ -125,7 +125,7 @@ describe("table assignments — listing contract", () => {
     const src = pageSrc();
     expect(src).toContain("WorkspacePagination");
     expect(src).toContain("workspaceRowNumber");
-    expect(src).toContain("isWorkspacePageSize");
+    expect(src).toContain("normalizeWorkspacePageSize");
     expect(src).toContain("KpiCard");
     expect(src).toContain("EmptyState");
   });

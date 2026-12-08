@@ -202,7 +202,8 @@ export interface LatestRecordingEntry {
   uploader_name: string | null;
 }
 
-export const FLOW_TABLE_PAGE_SIZE = 25;
+/** Default page size for the Workspace table APIs (leads per page). */
+export const FLOW_TABLE_PAGE_SIZE = 50;
 
 /**
  * One media message in a conversation (the subset the Workspace

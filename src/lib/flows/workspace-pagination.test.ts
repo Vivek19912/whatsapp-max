@@ -6,23 +6,35 @@ import {
   formatWorkspaceRange,
   getWorkspacePageItems,
   isWorkspacePageSize,
+  normalizeWorkspacePageSize,
   workspaceRowNumber,
 } from "./workspace-pagination";
 
 describe("workspace pagination", () => {
-  it("defaults to 25 rows per page", () => {
-    expect(DEFAULT_WORKSPACE_PAGE_SIZE).toBe(25);
+  it("defaults to 50 rows per page", () => {
+    expect(DEFAULT_WORKSPACE_PAGE_SIZE).toBe(50);
   });
 
-  it("offers exactly 25, 50, 75, 100", () => {
-    expect([...WORKSPACE_PAGE_SIZES]).toEqual([25, 50, 75, 100]);
-    expect(isWorkspacePageSize(25)).toBe(true);
+  it("offers exactly 50, 75, 100", () => {
+    expect([...WORKSPACE_PAGE_SIZES]).toEqual([50, 75, 100]);
+    expect(isWorkspacePageSize(25)).toBe(false);
     expect(isWorkspacePageSize(50)).toBe(true);
     expect(isWorkspacePageSize(75)).toBe(true);
     expect(isWorkspacePageSize(100)).toBe(true);
     expect(isWorkspacePageSize(10)).toBe(false);
     expect(isWorkspacePageSize(200)).toBe(false);
     expect(isWorkspacePageSize("50")).toBe(false);
+  });
+
+  it("migrates the legacy 25-row size to the default and keeps other sizes", () => {
+    expect(normalizeWorkspacePageSize(25)).toBe(50);
+    expect(normalizeWorkspacePageSize("25")).toBe(null);
+    expect(normalizeWorkspacePageSize(50)).toBe(50);
+    expect(normalizeWorkspacePageSize(75)).toBe(75);
+    expect(normalizeWorkspacePageSize(100)).toBe(100);
+    expect(normalizeWorkspacePageSize(10)).toBe(null);
+    expect(normalizeWorkspacePageSize(200)).toBe(null);
+    expect(normalizeWorkspacePageSize(undefined)).toBe(null);
   });
 
   it("changing page size restarts at page 1 without touching anything else", () => {
@@ -130,17 +142,17 @@ describe("getWorkspacePageItems (compact deterministic page buttons)", () => {
   });
 
   it("recalculates correctly when page size changes the totals", () => {
-    // 80 rows: 25/page → 4 pages, 50/page → 2 pages; size change
+    // 100 rows: 50/page → 2 pages, 100/page → 1 page; size change
     // restarts at page 1 in both cases.
-    expect(Math.ceil(80 / 25)).toBe(4);
-    expect(Math.ceil(80 / 50)).toBe(2);
+    expect(Math.ceil(100 / 50)).toBe(2);
+    expect(Math.ceil(100 / 100)).toBe(1);
     expect(applyWorkspacePageSizeChange(50)).toEqual({ page: 0, pageSize: 50 });
     expect(getWorkspacePageItems(0, 4)).toEqual([1, 2, 3, 4]);
   });
 
-  it("formats the 1–25 of 80 style range", () => {
+  it("formats the 1–50 of 100 style range", () => {
     expect(
-      formatWorkspaceRange({ page: 0, pageSize: 25, total: 80, rowsOnPage: 25 })
-    ).toBe("1–25 of 80");
+      formatWorkspaceRange({ page: 0, pageSize: 50, total: 100, rowsOnPage: 50 })
+    ).toBe("1–50 of 100");
   });
 });

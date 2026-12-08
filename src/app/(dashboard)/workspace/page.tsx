@@ -190,7 +190,7 @@ import { adSourcePlatform } from '@/lib/flows/workspace-ad-source';
 import {
   DEFAULT_WORKSPACE_PAGE_SIZE,
   applyWorkspacePageSizeChange,
-  isWorkspacePageSize,
+  normalizeWorkspacePageSize,
   workspaceRowNumber,
   type WorkspacePageSize,
 } from '@/lib/flows/workspace-pagination';
@@ -1255,8 +1255,10 @@ export default function WorkspacePage() {
 
   const selectPageSize = useCallback((value: string | null) => {
     if (value === null) return;
-    const size = Number(value);
-    if (!isWorkspacePageSize(size)) return;
+    // Legacy 25 migrates to the current default; other invalid
+    // values are ignored so current state is preserved.
+    const size = normalizeWorkspacePageSize(Number(value));
+    if (size === null) return;
     const next = applyWorkspacePageSizeChange(size);
     setPageSize(next.pageSize);
     setPage(next.page);

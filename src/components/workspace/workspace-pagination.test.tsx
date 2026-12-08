@@ -17,10 +17,10 @@ function render(
   return renderToStaticMarkup(
     <WorkspacePagination
       page={0}
-      totalPages={4}
-      total={80}
-      pageSize={25}
-      rowsOnPage={25}
+      totalPages={9}
+      total={450}
+      pageSize={50}
+      rowsOnPage={50}
       onPage={vi.fn()}
       onPageSize={vi.fn()}
       {...overrides}
@@ -51,8 +51,8 @@ function allButtonTags(html: string): string[] {
 
 describe("WorkspacePagination", () => {
   it("first page: First/Previous disabled, Next/Last enabled, page 1 active", () => {
-    const html = render({ page: 0, totalPages: 18, total: 450 });
-    expect(html).toContain("1–25 of 450");
+    const html = render({ page: 0, totalPages: 18, total: 900 });
+    expect(html).toContain("1–50 of 900");
     expect(html).toContain("Page 1 of 18");
     expect(html).toContain('aria-current="page"');
     expect(buttonTag(html, "First page")).toContain("disabled=");
@@ -62,8 +62,8 @@ describe("WorkspacePagination", () => {
   });
 
   it("middle page: nothing disabled, window with ellipsis", () => {
-    const html = render({ page: 9, totalPages: 18, total: 450 });
-    expect(html).toContain("226–250 of 450");
+    const html = render({ page: 9, totalPages: 18, total: 900 });
+    expect(html).toContain("451–500 of 900");
     expect(html).toContain("Page 10 of 18");
     for (const tag of allButtonTags(html)) {
       expect(tag).not.toContain("disabled=");
@@ -72,19 +72,19 @@ describe("WorkspacePagination", () => {
   });
 
   it("final page: Next/Last disabled, First/Previous enabled", () => {
-    const html = render({ page: 17, totalPages: 18, total: 450, rowsOnPage: 25 });
+    const html = render({ page: 17, totalPages: 18, total: 900, rowsOnPage: 50 });
     expect(html).toContain("Page 18 of 18");
     expect(buttonTag(html, "Next page")).toContain("disabled=");
     expect(buttonTag(html, "Last page")).toContain("disabled=");
     expect(buttonTag(html, "First page")).not.toContain("disabled=");
   });
 
-  it("offers the 25/50/75/100 page sizes with an accessible label", () => {
+  it("offers the 50/75/100 page sizes with an accessible label", () => {
     const html = render();
     expect(html).toContain('aria-label="Rows per page"');
     // Closed Radix select shows the current size; the full option
     // list renders from WORKSPACE_PAGE_SIZES on open.
-    expect(html).toContain(">25<");
+    expect(html).toContain(">50<");
     const src = readFileSync(
       `${process.cwd()}/src/components/workspace/workspace-pagination.tsx`,
       "utf8"

@@ -379,7 +379,7 @@ describe("Workspace pagination footer", () => {
     Array.from({ length: n }, (_, i) => recording({ id: `r-${i}` }));
 
   it("renders first/previous/numbered/next/last controls", () => {
-    const out = html(many(25), { page: 2, total: 204, pageSize: 25 });
+    const out = html(many(50), { page: 2, total: 204, pageSize: 50 });
     for (const label of [
       "First page",
       "Previous page",
@@ -391,16 +391,16 @@ describe("Workspace pagination footer", () => {
   });
 
   it("highlights the current page and shows the range", () => {
-    const out = html(many(25), { page: 0, total: 204, pageSize: 25 });
+    const out = html(many(50), { page: 0, total: 204, pageSize: 50 });
     expect(out).toContain('aria-current="page"');
-    expect(out).toContain("1–25 of 204");
-    expect(out).toContain("Page 1 of 9");
+    expect(out).toContain("1–50 of 204");
+    expect(out).toContain("Page 1 of 5");
   });
 
   it("offers the Workspace rows-per-page options", () => {
     // Base UI Select renders the trigger server-side; options
     // come from the shared WORKSPACE_PAGE_SIZES model.
-    const out = html(many(25), { page: 0, total: 204, pageSize: 25 });
+    const out = html(many(50), { page: 0, total: 204, pageSize: 50 });
     expect(out).toContain('aria-label="Rows per page"');
   });
 

@@ -148,7 +148,7 @@ export async function GET(request: Request) {
     const search = url.searchParams.get('search')?.slice(0, 120) ?? '';
     const page = Math.max(Number(url.searchParams.get('page') ?? 0) || 0, 0);
     const pageSize = Math.min(
-      Math.max(Number(url.searchParams.get('pageSize') ?? 25) || 25, 1),
+      Math.max(Number(url.searchParams.get('pageSize') ?? 50) || 50, 1),
       100
     );
 

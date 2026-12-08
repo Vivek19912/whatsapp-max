@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
+import { toast } from 'sonner';
+import { isDialablePhoneNumber } from '@/lib/dial/validation';
 import type { AssigneeMember } from '@/lib/flows/workspace-assignee';
 import { isAssigneeField } from '@/lib/flows/workspace-assignee';
 import { DialAction } from '@/components/workspace/dial-action';
@@ -44,15 +46,6 @@ import type {
   MobileLeadDetail,
 } from '@/components/workspace/workspace-mobile-detail';
 import styles from './workspace-mobile-sheet.module.css';
-
-function initialsFor(name: string | null, phone: string | null): string {
-  const parts = (name ?? '').trim().split(/\s+/).filter(Boolean);
-  if (parts.length >= 2)
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  const digits = (phone ?? '').replace(/\D/g, '');
-  return digits.length >= 2 ? digits.slice(-2) : '?';
-}
 
 function checkboxShown(editor: MobileFieldEditor): string {
   const shown =
@@ -305,10 +298,6 @@ export function WorkspaceMobileSheet({
 
   if (!render || !detail) return null;
 
-  const whatsappHref = detail.conversationId
-    ? `/inbox?c=${encodeURIComponent(detail.conversationId)}`
-    : null;
-
   const activeEditor =
     activeFieldId !== null
       ? (detail.editors.find((e) => e.field.id === activeFieldId) ?? null)
@@ -343,12 +332,6 @@ export function WorkspaceMobileSheet({
         </div>
 
         <div className={styles.header}>
-          <span
-            aria-hidden
-            className="bg-primary/15 text-primary flex size-12 shrink-0 items-center justify-center rounded-full text-base font-bold"
-          >
-            {initialsFor(detail.name, detail.phone)}
-          </span>
           <span className="min-w-0 flex-1">
             <span className="text-foreground block truncate text-lg leading-tight font-bold">
               {detail.name ?? 'Unknown'}
@@ -521,21 +504,7 @@ export function WorkspaceMobileSheet({
               runId={detail.runId}
             />
           </div>
-          {whatsappHref ? (
-            <a href={whatsappHref} className={styles.whatsapp}>
-              <WhatsappIcon size={20} className="mr-2" aria-hidden />
-              WhatsApp
-            </a>
-          ) : (
-            <button
-              type="button"
-              disabled
-              className={styles.whatsappDisabled}
-              title="No conversation linked"
-            >
-              WhatsApp
-            </button>
-          )}
+          <MobileWhatsappButton detail={detail} />
         </div>
         {activeEditor ? (
           <ActiveFieldEditor
@@ -546,6 +515,48 @@ export function WorkspaceMobileSheet({
         ) : null}
       </div>
     </div>
+  );
+}
+
+/** Visible reason when the WhatsApp button can't open a chat (null = available). */
+export function whatsappUnavailableReason(
+  detail: Pick<MobileLeadDetail, 'conversationId' | 'phone'>,
+): string | null {
+  if (detail.conversationId) return null;
+  if (!isDialablePhoneNumber(detail.phone))
+    return 'No valid phone number for this lead.';
+  return 'No WhatsApp conversation linked for this lead yet.';
+}
+
+/** Mobile footer WhatsApp action: Inbox deep link when linked, reason toast otherwise. */
+function MobileWhatsappButton({ detail }: { detail: MobileLeadDetail }) {
+  const href = detail.conversationId
+    ? `/inbox?c=${encodeURIComponent(detail.conversationId)}`
+    : null;
+  if (href) {
+    return (
+      <a href={href} className={styles.whatsapp}>
+        <WhatsappIcon size={20} className="mr-2" aria-hidden />
+        WhatsApp
+      </a>
+    );
+  }
+  const reason =
+    whatsappUnavailableReason(detail) ?? 'WhatsApp is unavailable for this lead.';
+  return (
+    <button
+      type="button"
+      aria-disabled="true"
+      title={reason}
+      className={styles.whatsappDisabled}
+      onClick={(e) => {
+        e.stopPropagation();
+        toast.info(reason);
+      }}
+    >
+      <WhatsappIcon size={20} className="mr-2" aria-hidden />
+      WhatsApp
+    </button>
   );
 }
 
