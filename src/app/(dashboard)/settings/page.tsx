@@ -4,6 +4,7 @@ import { useEffect, useMemo, type ReactNode } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 
 import { useAuth } from '@/hooks/use-auth';
+import { useIsMobile } from '@/hooks/use-is-mobile';
 import { useTheme } from '@/hooks/use-theme';
 import { FONTS } from '@/lib/themes';
 import { canEditSettings } from '@/lib/auth/roles';
@@ -24,6 +25,7 @@ import { MetaIntegrationSettings } from '@/components/settings/meta-integration-
 import { MetaLeadSheetsSettings } from '@/components/settings/meta-lead-sheets-settings';
 import { SettingsPanelHead } from '@/components/settings/settings-panel-head';
 import { FieldsAndTagsPanel } from '@/components/settings/fields-and-tags-panel';
+import { MobileWhatsappPrefCard } from '@/components/workspace/workspace-mobile-whatsapp';
 import { DealsSettings } from '@/components/settings/deals-settings';
 import { ApiKeysSettings } from '@/components/settings/api-keys-settings';
 import { WebhookSettings } from '@/components/settings/webhook-settings';
@@ -38,6 +40,7 @@ export default function SettingsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { accountRole } = useAuth();
+  const isMobileViewport = useIsMobile();
   const { mode, font } = useTheme();
   const fontName = FONTS.find((item) => item.id === font)?.name ?? font;
   const isAdmin = accountRole ? canEditSettings(accountRole) : false;
@@ -134,6 +137,13 @@ export default function SettingsPage() {
           Everything in one place — your account and your workspace. Pick a
           section to manage it.
         </p>
+        {/* Mobile-only: which app the mobile Workspace WhatsApp
+            button opens. Desktop and tablet render nothing here. */}
+        {isMobileViewport ? (
+          <div className="mt-6">
+            <MobileWhatsappPrefCard />
+          </div>
+        ) : null}
       </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[236px_minmax(0,1fr)] lg:items-start">

@@ -33,9 +33,10 @@
   max-width: 42%;
   font-size: 0.875rem;
   color: var(--muted-foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* Full field names always visible: long labels wrap naturally
+     (row height grows) instead of truncating with an ellipsis. */
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .valueWrap {

@@ -7,17 +7,20 @@ import {
   ChevronUp,
   Layers,
   Phone,
-  User,
   X,
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
-import { toast } from 'sonner';
-import { isDialablePhoneNumber } from '@/lib/dial/validation';
-import type { AssigneeMember } from '@/lib/flows/workspace-assignee';
+import {
+  ASSIGNED_TO_UNASSIGNED,
+  type AssigneeMember,
+} from '@/lib/flows/workspace-assignee';
 import { isAssigneeField } from '@/lib/flows/workspace-assignee';
+import {
+  assigneeChipFor,
+  UNASSIGNED_CHIP,
+} from '@/lib/flows/workspace-select-chips';
 import { DialAction } from '@/components/workspace/dial-action';
-import { WhatsappIcon } from '@/components/icons/whatsapp-icon';
 import { TravelCrmAction } from '@/components/workspace/travel-crm-action';
 import { MetaCrmSendSection } from '@/components/workspace/meta-crm-send-section';
 import { LeadRecordings } from '@/components/workspace/lead-recordings';
@@ -31,6 +34,7 @@ import {
   isLeadQualityField,
 } from '@/lib/flows/workspace-defaults';
 import {
+  formatMobileFieldValue,
   getMobileFieldKind,
   MobileAssigneeSheet,
   MobileDateSheet,
@@ -116,6 +120,15 @@ export function WorkspaceMobileSheet({
   const pushedEditorRef = useRef<string | null>(null);
   const [activeFieldId, setActiveFieldId] = useState<string | null>(null);
   const [checkboxSaving, setCheckboxSaving] = useState<string | null>(null);
+  // Call Recordings visibility: hidden only on positively confirmed
+  // zero recordings (successful fetch returning []). Loading and
+  // failed requests keep the section visible — never hide on a
+  // guess. Keyed per contact so switching leads never leaks another
+  // lead's empty state; reopening refetches and reveals new
+  // recordings automatically.
+  const [recordingsEmptyByContact, setRecordingsEmptyByContact] = useState<
+    Record<string, boolean>
+  >({});
 
   // Open/close transitions use the render-phase adjustment pattern
   // (compare + set during render, never synchronously in an effect):
@@ -264,6 +277,9 @@ export function WorkspaceMobileSheet({
 
   if (!render || !detail) return null;
 
+  const recordingsKnownEmpty =
+    recordingsEmptyByContact[detail.contactId ?? ''] ?? false;
+
   const activeEditor =
     activeFieldId !== null
       ? (detail.editors.find((e) => e.field.id === activeFieldId) ?? null)
@@ -285,7 +301,9 @@ export function WorkspaceMobileSheet({
         <div className={styles.header}>
           <span className="min-w-0 flex-1">
             <span className="text-foreground block truncate text-lg leading-tight font-bold">
-              {detail.name ?? 'Unknown'}
+              {detail.serialNumber != null
+                ? `${detail.serialNumber}. ${detail.name ?? 'Unknown'}`
+                : (detail.name ?? 'Unknown')}
             </span>
             <span className="text-muted-foreground mt-0.5 flex items-center gap-1.5 text-sm">
               <Phone className="size-4 shrink-0" aria-hidden />
@@ -310,33 +328,37 @@ export function WorkspaceMobileSheet({
                 {formatMobileDateTime(detail.startedAt)}
               </dd>
             </div>
-            <div className="border-border border-r pr-2">
-              <dt className="text-muted-foreground text-xs">Source</dt>
-              <dd className="text-foreground truncate text-sm font-semibold">
-                {detail.sourceLabel ?? '—'}
-              </dd>
-            </div>
+            <MobileAssigneeGridCell
+              editors={detail.editors}
+              members={members}
+              assignedDisplay={detail.assignedDisplay}
+              onOpen={openEditorFor}
+            />
             <div>
               <dt className="text-muted-foreground text-xs">Stage</dt>
               <dd>
                 {detail.stageDisplay ? (
-                  <span className="inline-flex items-center rounded-full bg-blue-600/15 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:text-blue-300">
-                    {detail.stageDisplay}
-                  </span>
+                  detail.stageChip ? (
+                    <span
+                      className="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
+                      style={{
+                        backgroundColor: detail.stageChip.background,
+                        color: detail.stageChip.color,
+                      }}
+                    >
+                      {detail.stageDisplay}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center rounded-full bg-blue-600/15 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:text-blue-300">
+                      {detail.stageDisplay}
+                    </span>
+                  )
                 ) : (
                   <span className="text-muted-foreground text-sm">—</span>
                 )}
               </dd>
             </div>
           </dl>
-
-          <MobileAssigneeCompactRow
-            editors={detail.editors}
-            members={members}
-            assignedDisplay={detail.assignedDisplay}
-            checkboxSaving={checkboxSaving}
-            onOpen={openEditorFor}
-          />
 
           <SheetSection
             icon={<Layers className="size-4" aria-hidden />}
@@ -388,11 +410,19 @@ export function WorkspaceMobileSheet({
             </div>
           </SheetSection>
 
-          {detail.contactId ? (
+          {detail.contactId && !recordingsKnownEmpty ? (
             <div className="border-border border-b py-3">
               <LeadRecordings
                 key={detail.contactId}
                 contactId={detail.contactId}
+                onHasRecordingsChange={(has) => {
+                  if (!has && detail.contactId) {
+                    const cid = detail.contactId;
+                    setRecordingsEmptyByContact((m) =>
+                      m[cid] ? m : { ...m, [cid]: true }
+                    );
+                  }
+                }}
               />
             </div>
           ) : null}
@@ -455,7 +485,11 @@ export function WorkspaceMobileSheet({
               runId={detail.runId}
             />
           </div>
-          <MobileWhatsappButton detail={detail} />
+          <MobileWhatsappLauncher
+            phone={detail.phone}
+            className={styles.whatsapp}
+            disabledClassName={styles.whatsappDisabled}
+          />
         </div>
         {activeEditor ? (
           <ActiveFieldEditor
@@ -469,47 +503,9 @@ export function WorkspaceMobileSheet({
   );
 }
 
-/** Visible reason when the WhatsApp button can't open a chat (null = available). */
-export function whatsappUnavailableReason(
-  detail: Pick<MobileLeadDetail, 'conversationId' | 'phone'>,
-): string | null {
-  if (detail.conversationId) return null;
-  if (!isDialablePhoneNumber(detail.phone))
-    return 'No valid phone number for this lead.';
-  return 'No WhatsApp conversation linked for this lead yet.';
-}
-
-/** Mobile footer WhatsApp action: Inbox deep link when linked, reason toast otherwise. */
-function MobileWhatsappButton({ detail }: { detail: MobileLeadDetail }) {
-  const href = detail.conversationId
-    ? `/inbox?c=${encodeURIComponent(detail.conversationId)}`
-    : null;
-  if (href) {
-    return (
-      <a href={href} className={styles.whatsapp}>
-        <WhatsappIcon size={20} className="mr-2" aria-hidden />
-        WhatsApp
-      </a>
-    );
-  }
-  const reason =
-    whatsappUnavailableReason(detail) ?? 'WhatsApp is unavailable for this lead.';
-  return (
-    <button
-      type="button"
-      aria-disabled="true"
-      title={reason}
-      className={styles.whatsappDisabled}
-      onClick={(e) => {
-        e.stopPropagation();
-        toast.info(reason);
-      }}
-    >
-      <WhatsappIcon size={20} className="mr-2" aria-hidden />
-      WhatsApp
-    </button>
-  );
-}
+import {
+  MobileWhatsappLauncher,
+} from '@/components/workspace/workspace-mobile-whatsapp';
 
 function isLeadQualityLocked(
   editor: MobileFieldEditor,
@@ -520,49 +516,80 @@ function isLeadQualityLocked(
   return allowed != null && !allowed.includes(editor.flowId);
 }
 
-/** Compact Assigned To row (single line, no expandable section). */
-function MobileAssigneeCompactRow({
+/** Assigned To cell inside the top info grid (Submission Time |
+ * Assigned To | Stage). The whole value area is one tappable target
+ * opening the existing mobile user-selection sheet; long names wrap
+ * instead of truncating. Read-only when the user lacks permission. */
+export function MobileAssigneeGridCell({
   editors,
   members,
   assignedDisplay,
-  checkboxSaving,
   onOpen,
 }: {
   editors: MobileFieldEditor[];
   members: readonly AssigneeMember[];
   assignedDisplay: string | null;
-  checkboxSaving: string | null;
   onOpen: (editor: MobileFieldEditor) => void;
 }) {
   const assignee = editors.find(
     (e) => e.field.name.trim().toLowerCase() === 'assigned to',
   );
-  if (!assignee) {
+  const label = 'Assigned To';
+  if (!assignee || getMobileFieldKind(assignee) === 'readonly') {
+    const display =
+      (assignee
+        ? formatMobileFieldValue(assignee, assignee.members ?? members)
+        : null) ??
+      assignedDisplay ??
+      'Unassigned';
     return (
-      <div className="border-border border-b py-1">
-        <div
-          className="text-muted-foreground flex min-h-[44px] items-center gap-3 text-sm"
-          aria-label={`Assigned To: ${assignedDisplay ?? 'Unassigned'}`}
-        >
-          <User className="size-4 shrink-0" aria-hidden />
-          <span className="shrink-0">Assigned To</span>
-          <span className="text-foreground min-w-0 flex-1 truncate text-right font-semibold">
-            {assignedDisplay ?? 'Unassigned'}
-          </span>
-        </div>
+      <div className="border-border border-r pr-2">
+        <dt className="text-muted-foreground text-xs">{label}</dt>
+        <dd className="text-foreground max-w-full text-sm font-semibold break-words">
+          {display}
+        </dd>
       </div>
     );
   }
+  const display =
+    formatMobileFieldValue(assignee, assignee.members ?? members) ??
+    'Unassigned';
+  const base = (assignee.stored ?? '').trim();
+  const rosterIds = (assignee.members ?? members).map((m) => m.user_id);
+  const chip =
+    base === ASSIGNED_TO_UNASSIGNED
+      ? UNASSIGNED_CHIP
+      : base
+        ? assigneeChipFor(base, rosterIds)
+        : null;
   return (
-    <div className="border-border border-b py-1">
-      <MobileFieldRow
-        editor={assignee}
-        members={assignee.members ?? members}
-        saving={checkboxSaving === assignee.field.id}
-        onOpen={onOpen}
-        leadingIcon={<User className="size-4" aria-hidden />}
-        emptyText="Unassigned"
-      />
+    <div className="border-border border-r pr-2">
+      <dt className="text-muted-foreground text-xs">{label}</dt>
+      <dd className="min-w-0">
+        <button
+          type="button"
+          data-mws-field={assignee.field.id}
+          aria-label={`Edit ${label}: ${display}`}
+          onClick={() => onOpen(assignee)}
+          className="flex min-h-[44px] w-full items-center justify-start"
+        >
+          {chip ? (
+            <span
+              className="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
+              style={{
+                backgroundColor: chip.background,
+                color: chip.color,
+              }}
+            >
+              <span className="break-words">{display}</span>
+            </span>
+          ) : (
+            <span className="text-foreground max-w-full text-sm font-semibold break-words">
+              {display}
+            </span>
+          )}
+        </button>
+      </dd>
     </div>
   );
 }

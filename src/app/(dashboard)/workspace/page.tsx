@@ -138,7 +138,11 @@ import {
   type AllMetaFormAnswer,
 } from '@/lib/workspace/all-meta-leads';
 import { AllMetaAnswersCell } from '@/components/workspace/all-meta-answers-cell';
-import { AllMetaLeadsView } from '@/components/workspace/all-meta-leads-view';
+import {
+  AllMetaLeadsView,
+  allRowField,
+  businessFallback,
+} from '@/components/workspace/all-meta-leads-view';
 import {
   Select,
   SelectContent,
@@ -242,6 +246,7 @@ import {
   defaultBusinessValue,
   isStageField,
 } from '@/lib/flows/workspace-defaults';
+import { getSelectChip } from '@/lib/flows/workspace-select-chips';
 
 interface FlowOption {
   id: string;
@@ -2207,22 +2212,60 @@ export default function WorkspacePage() {
           phone: row.phone,
           startedAt: row.startedAt,
           stage,
+          // Same resolver as the desktop cell/option: the badge
+          // tracks the just-saved value immediately (override-aware
+          // via storedCustomFor above).
+          stageChip:
+            stageFieldForFlow && stage
+              ? getSelectChip(stageFieldForFlow.name, stage)
+              : null,
         };
       }),
     [visibleRows, stageFieldForFlow, storedCustomFor]
   );
 
   const allMobileItems = useMemo<MobileLeadListItem[]>(
-    () =>
-      allVisibleRows.map((row) => ({
-        runId: row.runId,
-        contactId: row.contactId,
-        name: row.name,
-        phone: row.phone,
-        startedAt: row.startedAt,
-        stage: row.stage,
-      })),
-    [allVisibleRows]
+    () => {
+      // Same override-aware resolution as the desktop All-view cell
+      // and the mobile detail bundle: badge + label track the
+      // just-saved value immediately, per the row's own table.
+      const fieldsByFlow = allPayload?.fieldsByFlow ?? {};
+      const overrides =
+        valueOverrides.key === allRequestKey ? valueOverrides.map : {};
+      const storedAll = (runId: string, fieldId: string | null, fallback: string | null) => {
+        if (!fieldId) return fallback;
+        const ov = overrides[runId] ?? {};
+        if (fieldId in ov) return ov[fieldId] ?? null;
+        const custom = allPayload?.customValues?.[runId] ?? {};
+        if (fieldId in custom) return custom[fieldId] ?? fallback;
+        return fallback;
+      };
+      return allVisibleRows.map((row) => {
+        const stageField = allRowField(row, 'stage', fieldsByFlow);
+        const stored = storedAll(
+          row.runId,
+          row.fieldIds.stage,
+          businessFallback(row, 'stage')
+        );
+        const stage = stageField
+          ? (displayWorkspaceValue(stageField, stored) ??
+            defaultBusinessValue(stageField))
+          : stored;
+        return {
+          runId: row.runId,
+          contactId: row.contactId,
+          name: row.name,
+          phone: row.phone,
+          startedAt: row.startedAt,
+          stage,
+          stageChip:
+            stageField && stage
+              ? getSelectChip(stageField.name, stage)
+              : null,
+        };
+      });
+    },
+    [allVisibleRows, allPayload, valueOverrides, allRequestKey]
   );
 
   // All Meta Leads: row click mapping shared by the desktop table and
@@ -2249,10 +2292,26 @@ export default function WorkspacePage() {
   // Bottom-sheet bundle for the selected lead (both table modes).
   // Built by the shared mobile-detail module so the page keeps a
   // single inline header-override resolver (in the desktop drawer).
-  const mobileDetail: MobileLeadDetail | null = useMemo(
-    () =>
-      buildMobileLeadDetail({
-        selected,
+  const mobileDetail: MobileLeadDetail | null = useMemo(() => {
+    // 1-based serial matching the visible mobile list (same order
+    // the user sees: sort/filter/pagination aware). Null when the
+    // selected lead isn't in the current list.
+    let serialNumber: number | null = null;
+    if (selected) {
+      const maybeOrigin = selected as unknown as { originFlowId?: unknown };
+      if (typeof maybeOrigin.originFlowId === 'string') {
+        const idx = allVisibleRows.findIndex(
+          (r) => r.runId === selected.runId
+        );
+        if (idx >= 0) serialNumber = page * pageSize + idx + 1;
+      } else {
+        const idx = visibleRows.findIndex((r) => r.runId === selected.runId);
+        if (idx >= 0) serialNumber = page * pageSize + idx + 1;
+      }
+    }
+    return buildMobileLeadDetail({
+      selected,
+      serialNumber,
         flowId,
         activeFlowName,
         payload,
@@ -2277,7 +2336,8 @@ export default function WorkspacePage() {
         canSendMessages,
         isAgent,
         canManageAssignments,
-      }),
+      });
+    },
     [
       selected,
       flowId,
@@ -2304,6 +2364,10 @@ export default function WorkspacePage() {
       canSendMessages,
       isAgent,
       canManageAssignments,
+      allVisibleRows,
+      visibleRows,
+      page,
+      pageSize,
     ]
   );
   // as one unified grid. Only the header row sticks vertically

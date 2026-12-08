@@ -16,6 +16,7 @@ import {
 
 const baseInput = (): MobileDetailInput => ({
   selected: null,
+  serialNumber: null,
   flowId: 'flow-1',
   activeFlowName: 'Bhutan Leads',
   payload: null,
@@ -167,6 +168,34 @@ describe('buildMobileLeadDetail (All Meta Leads)', () => {
     expect(t!.labelOverride).toBe('Type');
   });
 
+  it('resolves the stage chip from the row’s own table (turquoise Contacted)', () => {
+    const d = detail()!;
+    expect(d.stageDisplay).toBe('New Lead');
+    expect(d.stageChip).toEqual({ background: '#dbeafe', color: '#1e40af' });
+  });
+
+  it('updates the stage badge immediately from overrides (no refetch)', () => {
+    const d = detail({
+      valueOverrides: {
+        key: 'all|',
+        map: { 'run-1': { 'f-b-stage': 'Contacted' } },
+      },
+    })!;
+    expect(d.stageDisplay).toBe('Contacted');
+    expect(d.stageChip).toEqual({ background: '#ccfbf1', color: '#0f766e' });
+  });
+
+  it('falls back to the neutral pill for custom stages without a colour', () => {
+    const d = detail({
+      valueOverrides: {
+        key: 'all|',
+        map: { 'run-1': { 'f-b-stage': 'My Custom Stage' } },
+      },
+    })!;
+    expect(d.stageDisplay).toBe('My Custom Stage');
+    expect(d.stageChip).toBeNull();
+  });
+
   it('resolves stored values from customValues, honoring overrides', () => {
     const input = baseInput();
     const d = buildMobileLeadDetail({
@@ -257,6 +286,33 @@ describe('buildMobileLeadDetail (flow tables)', () => {
     expect(t.labelOverride).toBe('Type');
   });
 
+  it('resolves the stage chip from the table field (turquoise Contacted)', () => {
+    const input = baseInput();
+    const d = buildMobileLeadDetail({
+      ...input,
+      customFieldsScoped: [
+        field({ id: 'f-s', name: 'Stage', field_type: 'single_select', options: ['New Lead', 'Contacted'] }),
+      ],
+      stageFieldForFlow: field({ id: 'f-s', name: 'Stage', field_type: 'single_select' }),
+      storedCustomFor: () => 'Contacted',
+      selected: {
+        runId: 'run-9',
+        contactId: 'c-9',
+        conversationId: null,
+        name: 'A',
+        phone: '1',
+        startedAt: '2026-12-08T10:00:00.000Z',
+        lastAdvancedAt: null,
+        completedAt: null,
+        status: 'completed',
+        runStatus: 'completed',
+        answers: {},
+      },
+    })!;
+    expect(d.stageDisplay).toBe('Contacted');
+    expect(d.stageChip).toEqual({ background: '#ccfbf1', color: '#0f766e' });
+  });
+
   it('hides the verified answer from flow-table Answers and its count', () => {
     const input = baseInput();
     const d = buildMobileLeadDetail({
@@ -292,9 +348,74 @@ describe('buildMobileLeadDetail (flow tables)', () => {
         answers: { company: 'Open Earth', phone_number_verified: 'true' },
       },
     })!;
-    expect(d.formAnswersTitle).toBe('Answers (1)');
-    expect(d.formAnswers).toHaveLength(1);
+    expect(d.formAnswersTitle).toBe('Form Answers');
+    expect(d.formAnswers).toHaveLength(2);
     expect(d.formAnswers[0].question).toBe('Company name');
+    expect(d.formAnswers[1]).toEqual({ question: 'Source', answer: '—' });
+  });
+});
+
+describe('buildMobileLeadDetail (serial number + Source footer)', () => {
+  it('passes the list serial through in both table modes', () => {
+    const flowInput = baseInput();
+    const flow = buildMobileLeadDetail({
+      ...flowInput,
+      serialNumber: 7,
+      customFieldsScoped: [],
+      selected: {
+        runId: 'run-9',
+        contactId: 'c-9',
+        conversationId: null,
+        name: 'A',
+        phone: '1',
+        startedAt: '2026-12-08T10:00:00.000Z',
+        lastAdvancedAt: null,
+        completedAt: null,
+        status: 'completed',
+        runStatus: 'completed',
+        answers: {},
+      },
+    })!;
+    expect(flow.serialNumber).toBe(7);
+
+    const allInput = baseInput();
+    const all = buildMobileLeadDetail({
+      ...allInput,
+      serialNumber: 23,
+      allPayload: { rows: [], customValues: {}, fieldsByFlow: {} },
+      selected: {
+        runId: 'run-1',
+        flowId: 'flow-1',
+        flowName: 'F',
+        tableName: 'T',
+        contactId: null,
+        conversationId: null,
+        name: null,
+        phone: null,
+        startedAt: '2026-12-08T10:00:00.000Z',
+        source: null,
+        formAnswers: [],
+        assignedTo: null,
+        type: null,
+        stage: null,
+        callStatus: null,
+        followUpStatus: null,
+        nextFollowUp: null,
+        fieldIds: {
+          assignedTo: null,
+          type: null,
+          stage: null,
+          callStatus: null,
+          followUpStatus: null,
+          nextFollowUp: null,
+        },
+        originFlowId: 'flow-1',
+        originTableName: 'T',
+      },
+    })!;
+    expect(all.serialNumber).toBe(23);
+    expect(all.formAnswersTitle).toBe('Form Answers');
+    expect(all.formAnswers).toEqual([{ question: 'Source', answer: '—' }]);
   });
 });
 
@@ -337,10 +458,11 @@ describe('buildMobileLeadDetail (phone number verified)', () => {
       allPayload: { rows: [], customValues: {}, fieldsByFlow: {} },
       selected: { ...row, originFlowId: 'flow-1', originTableName: 'Bhutan Leads' },
     })!;
-    expect(d.formAnswersTitle).toBe('Form Answers (1)');
-    expect(d.formAnswers).toHaveLength(1);
+    expect(d.formAnswersTitle).toBe('Form Answers');
+    expect(d.formAnswers).toHaveLength(2);
     expect(d.formAnswers[0].question).toBe('Company name');
-    // Stored input untouched (UI-only filter).
+    expect(d.formAnswers[1]).toEqual({ question: 'Source', answer: 'Facebook' });
+    // Stored input untouched (UI-only filter + appended display copy).
     expect(row.formAnswers).toHaveLength(2);
   });
 
@@ -389,8 +511,9 @@ describe('buildMobileLeadDetail (phone number verified)', () => {
           originTableName: 'T',
         },
       })!;
-      expect(d.formAnswers).toHaveLength(0);
-      expect(d.formAnswersTitle).toBe('Form Answers (0)');
+      expect(d.formAnswers).toHaveLength(1);
+      expect(d.formAnswers[0]).toEqual({ question: 'Source', answer: '—' });
+      expect(d.formAnswersTitle).toBe('Form Answers');
     }
   });
 });

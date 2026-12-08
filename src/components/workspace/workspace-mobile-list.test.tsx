@@ -86,6 +86,34 @@ describe('WorkspaceMobileList', () => {
   it('hints that tapping a row opens details, call, and WhatsApp', () => {
     expect(html()).toContain('Tap a lead to view details');
   });
+
+  it('paints the resolved stage chip instead of the default blue', () => {
+    const out = html({
+      items: [
+        {
+          ...ITEMS[0],
+          stage: 'Contacted',
+          stageChip: { background: '#ccfbf1', color: '#0f766e' },
+        },
+      ],
+    });
+    expect(out).toContain('background-color:#ccfbf1');
+    expect(out).toContain('color:#0f766e');
+    expect(out).not.toContain('bg-blue-600/15');
+  });
+
+  it('keeps the neutral blue pill when no chip resolves', () => {
+    const out = html();
+    expect(out).toContain('bg-blue-600/15');
+  });
+
+  it('falls back to blue for custom stages without a configured colour', () => {
+    const out = html({
+      items: [{ ...ITEMS[0], stage: 'My Custom Stage', stageChip: null }],
+    });
+    expect(out).toContain('My Custom Stage');
+    expect(out).toContain('bg-blue-600/15');
+  });
 });
 
 describe('formatMobileDateTime', () => {

@@ -16,6 +16,7 @@ import type { MobileLeadDetail } from './workspace-mobile-detail';
 function detail(overrides: Partial<MobileLeadDetail> = {}): MobileLeadDetail {
   return {
     runId: 'run-1',
+    serialNumber: 1,
     contactId: 'c-1',
     conversationId: 'conv-1',
     name: 'Dr. Khushali Shukla',
@@ -25,17 +26,19 @@ function detail(overrides: Partial<MobileLeadDetail> = {}): MobileLeadDetail {
     flowName: 'Bhutan',
     sourceLabel: 'Website Form',
     stageDisplay: 'New Lead',
+    stageChip: null,
     typeDisplay: 'Fresh',
     callStatusDisplay: null,
     followUpStatusDisplay: null,
     nextFollowUpDisplay: null,
     assignedDisplay: 'Unassigned',
-    formAnswersTitle: 'Form Answers (3)',
+    formAnswersTitle: 'Form Answers',
     formAnswers: [
       {
         question: 'What service are you interested in?',
         answer: 'Bhutan Trip Package',
       },
+      { question: 'Source', answer: 'Website Form' },
     ],
     editors: [],
     showTravelCrm: false,
@@ -66,37 +69,105 @@ describe('WorkspaceMobileSheet', () => {
     expect(html(null, true)).toBe('');
   });
 
-  it('shows identity, submission time, source, and stage', () => {
+  it('shows identity with the list serial, submission time, and stage', () => {
     const out = html(detail());
-    expect(out).toContain('Dr. Khushali Shukla');
+    expect(out).toContain('1. Dr. Khushali Shukla');
     expect(out).toContain('9737379895');
     expect(out).toContain('Submission Time');
-    expect(out).toContain('Website Form');
     expect(out).toContain('New Lead');
     expect(out).toContain('aria-label="Close lead details"');
   });
 
-  it('shows form answers expanded with their count', () => {
+  it('omits the serial prefix when the position is unknown', () => {
+    const out = html(detail({ serialNumber: null }));
+    expect(out).toContain('Dr. Khushali Shukla');
+    expect(out).not.toContain('null.');
+  });
+
+  it('paints the header stage badge with the resolved chip colours', () => {
+    const out = html(
+      detail({
+        stageDisplay: 'Contacted',
+        stageChip: { background: '#ccfbf1', color: '#0f766e' },
+      })
+    );
+    expect(out).toContain('Contacted');
+    expect(out).toContain('background-color:#ccfbf1');
+    expect(out).toContain('color:#0f766e');
+  });
+
+  it('falls back to the neutral blue header badge without a chip', () => {
     const out = html(detail());
-    expect(out).toContain('Form Answers (3)');
+    expect(out).toContain('New Lead');
+    expect(out).toContain('bg-blue-600/15');
+  });
+
+  it('shows form answers expanded without a count', () => {
+    const out = html(detail());
+    expect(out).toContain('Form Answers</span>');
+    expect(out).not.toContain('Form Answers (');
     expect(out).toContain('What service are you interested in?');
     expect(out).toContain('Bhutan Trip Package');
   });
 
-  it('links WhatsApp to the conversation and Call to the dialer', () => {
+  it('orders the top grid Submission Time, Assigned To, Stage', () => {
     const out = html(detail());
-    expect(out).toContain('href="/inbox?c=conv-1"');
+    const submission = out.indexOf('Submission Time');
+    const assigned = out.indexOf('Assigned To');
+    const stage = out.indexOf('>Stage<');
+    expect(submission).toBeGreaterThan(-1);
+    expect(assigned).toBeGreaterThan(submission);
+    expect(stage).toBeGreaterThan(assigned);
+  });
+
+  it('moves Source into Form Answers as the last item', () => {
+    const out = html(detail());
+    // Top info grid holds Submission Time, Assigned To, Stage only.
+    const gridStart = out.indexOf('grid grid-cols-3');
+    const grid = out.slice(gridStart, out.indexOf('</dl>', gridStart));
+    for (const label of ['Submission Time', 'Assigned To', 'Stage']) {
+      expect(grid).toContain(label);
+    }
+    expect(grid).not.toContain('Source');
+    expect(grid.indexOf('Submission Time')).toBeLessThan(grid.indexOf('Assigned To'));
+    expect(grid.indexOf('Assigned To')).toBeLessThan(grid.indexOf('Stage'));
+    // Source renders last inside Form Answers with its value.
+    expect(out).toContain('Form Answers');
+    const sourceLabel = out.lastIndexOf('>Source</dt>');
+    const websiteForm = out.lastIndexOf('Website Form');
+    expect(sourceLabel).toBeGreaterThan(-1);
+    expect(websiteForm).toBeGreaterThan(sourceLabel);
+    // The answers section itself still renders above the footer.
+    expect(out.indexOf('Form Answers')).toBeLessThan(websiteForm);
+  });
+
+  it('keeps the Call Recordings section while loading (never hides on a guess)', () => {
+    const out = html(detail());
+    expect(out).toContain('Call Recordings');
+    expect(out).toContain('View All Recordings');
+    expect(out).toContain('Loading…');
+  });
+
+  it('renders no recordings section without a linked contact', () => {
+    const out = html(detail({ contactId: null }));
+    expect(out).not.toContain('Call Recordings');
+    expect(out).not.toContain('View All Recordings');
+  });
+
+  it('shows a tappable WhatsApp button and Call to the dialer (no Inbox link)', () => {
+    const out = html(detail());
+    expect(out).not.toContain('/inbox?c=');
     expect(out).toContain('WhatsApp');
     expect(out).toContain('Dial');
   });
 
-  it('disables WhatsApp without inventing a conversation', () => {
-    const out = html(detail({ conversationId: null }));
+  it('keeps WhatsApp tappable with the reason when the number is invalid', () => {
+    const out = html(detail({ conversationId: null, phone: 'not-a-number' }));
     expect(out).not.toContain('/inbox?c=');
-    expect(out).toContain('disabled');
+    expect(out).toContain('No valid phone number for this lead.');
   });
 
-  it('renders meta details and the compact assigned row', () => {
+  it('renders meta details and the grid Assigned To cell', () => {
     const out = html(detail());
     expect(out).toContain('Meta Lead ID');
     expect(out).toContain('Assigned To');

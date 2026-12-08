@@ -26,6 +26,7 @@ import {
   orderBusinessColumns,
 } from '@/lib/flows/workspace-defaults';
 import { resolveAssigneeDisplay } from '@/lib/flows/workspace-assignee';
+import { getSelectChip, type SelectChip } from '@/lib/flows/workspace-select-chips';
 import { isWorkspaceFollowupFieldName } from '@/lib/followups/workspace-link';
 import {
   resolveFlowAnswers,
@@ -63,6 +64,8 @@ export interface MobileSheetAnswer {
 
 export interface MobileLeadDetail {
   runId: string;
+  /** 1-based position in the current list (sort/filter/page aware). */
+  serialNumber: number | null;
   contactId: string | null;
   conversationId: string | null;
   name: string | null;
@@ -72,6 +75,12 @@ export interface MobileLeadDetail {
   flowName: string | null;
   sourceLabel: string | null;
   stageDisplay: string | null;
+  /**
+   * Resolved chip for the stage (same resolver as the desktop
+   * dropdown/table). Null → existing neutral blue pill, so unknown
+   * or custom-unmapped stages render exactly as before.
+   */
+  stageChip: SelectChip | null;
   typeDisplay: string | null;
   callStatusDisplay: string | null;
   followUpStatusDisplay: string | null;
@@ -95,6 +104,8 @@ export interface MobileLeadDetail {
 
 export interface MobileDetailInput {
   selected: unknown;
+  /** 1-based position in the current list (sort/filter/page aware). */
+  serialNumber: number | null;
   flowId: string | null;
   activeFlowName: string | null;
   payload: FlowTablePayload | null;
@@ -253,6 +264,7 @@ export function buildMobileLeadDetail(
 ): MobileLeadDetail | null {
   const {
     selected,
+    serialNumber,
     flowId,
     activeFlowName,
     payload,
@@ -481,8 +493,27 @@ export function buildMobileLeadDetail(
     const visibleFormAnswers = allRow.formAnswers.filter(
       (a) => !isPhoneNumberVerifiedFormAnswer(a),
     );
+    // Override-aware stage (same resolution as the editors above):
+    // the header badge tracks the just-saved value immediately,
+    // exactly like the desktop table cell.
+    const stageField = allRowField(allRow, 'stage', fieldsByFlow);
+    const stageStored = (() => {
+      const realId = allRow.fieldIds.stage;
+      const overrides =
+        valueOverrides.key === allRequestKey ? valueOverrides.map : {};
+      const ov = overrides[allRow.runId] ?? {};
+      const st = allPayload?.customValues?.[allRow.runId] ?? {};
+      if (realId && realId in ov) return ov[realId] ?? null;
+      if (realId && realId in st) return st[realId] ?? allRow.stage;
+      return allRow.stage;
+    })();
+    const stageShown = stageField
+      ? (displayWorkspaceValue(stageField, stageStored) ??
+        defaultBusinessValue(stageField))
+      : stageStored;
     return {
       runId: allRow.runId,
+      serialNumber,
       contactId: allRow.contactId,
       conversationId: allRow.conversationId,
       name: allRow.name,
@@ -491,7 +522,11 @@ export function buildMobileLeadDetail(
       originTableName: allRow.tableName,
       flowName: allRow.flowName,
       sourceLabel: allRow.source,
-      stageDisplay: displayOf('stage'),
+      stageDisplay: stageShown,
+      stageChip:
+        stageField && stageShown
+          ? getSelectChip(stageField.name, stageShown)
+          : null,
       typeDisplay: displayOf('type'),
       callStatusDisplay: displayOf('callStatus'),
       followUpStatusDisplay: allRow.followUpStatus,
@@ -500,11 +535,16 @@ export function buildMobileLeadDetail(
         resolveAssigneeDisplay(assignedStored, teamMembers) ??
         allRow.assignedTo ??
         'Unassigned',
-      formAnswersTitle: `Form Answers (${visibleFormAnswers.length})`,
-      formAnswers: visibleFormAnswers.map((a) => ({
-        question: a.question,
-        answer: a.answer,
-      })),
+      formAnswersTitle: 'Form Answers',
+      // Source always trails the form answers (display-only copy;
+      // stored answers and source data are untouched).
+      formAnswers: [
+        ...visibleFormAnswers.map((a) => ({
+          question: a.question,
+          answer: a.answer,
+        })),
+        { question: 'Source', answer: allRow.source ?? '—' },
+      ],
       editors: buildAllEditors(),
       showTravelCrm: flowIdForActions !== null,
       flowIdForActions,
@@ -567,8 +607,13 @@ export function buildMobileLeadDetail(
   const assigneeStored = assigneeField
     ? storedCustomFor(row.runId, assigneeField)
     : null;
+  // Same stored value feeds the label and the chip, so the header
+  // badge tracks the just-saved stage immediately (override-aware).
+  const flowStageStored = storedOf(stageFieldForFlow);
+  const flowStageShown = displayOf(stageFieldForFlow, flowStageStored);
   return {
     runId: row.runId,
+    serialNumber,
     contactId: row.contactId,
     conversationId: row.conversationId,
     name: row.name,
@@ -577,7 +622,11 @@ export function buildMobileLeadDetail(
     originTableName: null,
     flowName: activeFlowName,
     sourceLabel: leadReceivedDisplay,
-    stageDisplay: displayOf(stageFieldForFlow, storedOf(stageFieldForFlow)),
+    stageDisplay: flowStageShown,
+    stageChip:
+      stageFieldForFlow && flowStageShown
+        ? getSelectChip(stageFieldForFlow.name, flowStageShown)
+        : null,
     typeDisplay: displayOf(typeField, storedOf(typeField)),
     callStatusDisplay: displayOf(callStatusField, storedOf(callStatusField)),
     followUpStatusDisplay: displayOf(
@@ -590,8 +639,13 @@ export function buildMobileLeadDetail(
     ),
     assignedDisplay:
       resolveAssigneeDisplay(assigneeStored, teamMembers) ?? 'Unassigned',
-    formAnswersTitle: `Answers (${formAnswers.length})`,
-    formAnswers,
+    formAnswersTitle: 'Form Answers',
+    // Source always trails the form answers (display-only copy;
+    // stored answers and source data are untouched).
+    formAnswers: [
+      ...formAnswers,
+      { question: 'Source', answer: leadReceivedDisplay ?? '—' },
+    ],
     editors: buildFlowEditors(),
     showTravelCrm: flowIdForActions !== null,
     flowIdForActions,

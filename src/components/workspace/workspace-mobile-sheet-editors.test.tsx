@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import {
-  WorkspaceMobileSheet,
-  whatsappUnavailableReason,
-} from './workspace-mobile-sheet';
+import { WorkspaceMobileSheet } from './workspace-mobile-sheet';
 import type { MobileLeadDetail } from './workspace-mobile-detail';
 
 // ---------------------------------------------------------------------------
@@ -44,6 +41,7 @@ function editor(id: string, name: string, field_type: never, stored: string | nu
 function detail(): MobileLeadDetail {
   return {
     runId: 'run-1',
+    serialNumber: null,
     contactId: 'c-1',
     conversationId: 'conv-1',
     name: 'Debashree De',
@@ -53,6 +51,7 @@ function detail(): MobileLeadDetail {
     flowName: 'Bhutan',
     sourceLabel: 'Website Form',
     stageDisplay: 'New Lead',
+    stageChip: null,
     typeDisplay: 'Fresh',
     callStatusDisplay: null,
     followUpStatusDisplay: null,
@@ -118,7 +117,7 @@ describe('WorkspaceMobileSheet editor rows', () => {
     expect(out).not.toContain('Ctrl/Cmd');
   });
 
-  it('renders the assignee once as a compact tappable row (no duplicate section)', () => {
+  it('renders the assignee once as a tappable grid cell (no duplicate section)', () => {
     const d = detail();
     (d as { editors: unknown }).editors = [
       editor('f-assign', 'Assigned To', 'single_select' as never, null),
@@ -135,9 +134,9 @@ describe('WorkspaceMobileSheet editor rows', () => {
     expect(out).toContain('Assigned To');
     expect(out).toContain('Unassigned');
     expect(out).not.toContain('Assigned User');
-    // Compact row is tappable and opens the user sheet.
+    // Grid value is tappable and opens the user sheet.
     expect(out).toContain('data-mws-field="f-assign"');
-    expect(out).toContain('aria-label="Edit Assigned To (empty)"');
+    expect(out).toContain('aria-label="Edit Assigned To: Unassigned"');
   });
 
   it('shows the assigned member name once with its badge', () => {
@@ -157,9 +156,36 @@ describe('WorkspaceMobileSheet editor rows', () => {
     expect(out).toContain('Assigned To');
     expect(out).not.toContain('Assigned User');
   });
+
+  it('wraps long assigned-user names instead of truncating them', () => {
+    const longName = 'A Very Long Member Name That Should Wrap';
+    const d = detail();
+    (d as { editors: unknown }).editors = [
+      {
+        ...editor('f-assign', 'Assigned To', 'single_select' as never, 'u-1'),
+        members: [{ user_id: 'u-1', full_name: longName }],
+      },
+    ];
+    const out = renderToStaticMarkup(
+      <WorkspaceMobileSheet
+        detail={d}
+        open
+        onClose={vi.fn()}
+        members={[{ user_id: 'u-1', full_name: longName }]}
+        crmAllowedFlowIds={null}
+      />,
+    );
+    expect(out).toContain(longName);
+    const btnStart = out.indexOf('data-mws-field="f-assign"');
+    const btnTagEnd = out.indexOf('</button>', btnStart);
+    const btnHtml = out.slice(out.lastIndexOf('<button', btnStart), btnTagEnd);
+    expect(btnHtml).toContain('break-words');
+    expect(btnHtml).not.toContain('truncate');
+    expect(out).toContain('data-mws-field="f-assign"');
+  });
 });
 
-describe('WorkspaceMobileSheet WhatsApp footer', () => {
+describe('WorkspaceMobileSheet WhatsApp footer (external app)', () => {
   function sheetHtml(overrides: Partial<MobileLeadDetail> = {}) {
     return renderToStaticMarkup(
       <WorkspaceMobileSheet
@@ -172,40 +198,26 @@ describe('WorkspaceMobileSheet WhatsApp footer', () => {
     );
   }
 
-  it('links to the Inbox conversation with an icon when linked', () => {
-    const out = sheetHtml({ conversationId: 'conv-1' });
-    expect(out).toContain('href="/inbox?c=conv-1"');
-    // Icon beside the text in both states.
-    expect(out).toContain('WhatsApp');
+  it('renders a tappable green WhatsApp button with its icon, never an Inbox link', () => {
+    for (const conversationId of ['conv-1', null]) {
+      const out = sheetHtml({ conversationId });
+      expect(out).not.toContain('/inbox?c=');
+      expect(out).toContain('WhatsApp');
+      // Green available state, icon beside the text.
+      expect(out).toContain('data-icon="whatsapp-brand"');
+    }
   });
 
-  it('stays tappable with the icon and a visible reason when unlinked', () => {
-    const out = sheetHtml({ conversationId: null });
-    // Tappable (no disabled attribute on the WhatsApp button itself)
-    // with an accessible reason — hover-only titles never surface on
-    // touch screens.
-    const idx = out.indexOf('aria-disabled="true"');
-    expect(idx).toBeGreaterThan(-1);
-    const tagStart = out.lastIndexOf('<button', idx);
-    const tag = out.slice(tagStart, out.indexOf('>', idx) + 1);
+  it('keeps the button tappable with the actual reason when the number is invalid', () => {
+    const out = sheetHtml({ conversationId: null, phone: 'abc' });
+    // Locate the WhatsApp footer button via its own label (the Dial
+    // control also exposes aria-disabled upstream in the markup).
+    const end = out.indexOf('>WhatsApp</button>');
+    expect(end).toBeGreaterThan(-1);
+    const tagStart = out.lastIndexOf('<button', end);
+    const tag = out.slice(tagStart, out.indexOf('>', tagStart) + 1);
     expect(tag).not.toContain(' disabled');
-    expect(tag).toContain('title="No WhatsApp conversation linked for this lead yet."');
-    expect(out).toContain('aria-disabled="true"');
-    expect(out).toContain('No WhatsApp conversation linked for this lead yet.');
-  });
-
-  it('reports a missing or invalid phone number instead', () => {
-    expect(
-      whatsappUnavailableReason({ conversationId: null, phone: null }),
-    ).toBe('No valid phone number for this lead.');
-    expect(
-      whatsappUnavailableReason({ conversationId: null, phone: 'abc' }),
-    ).toBe('No valid phone number for this lead.');
-    expect(
-      whatsappUnavailableReason({ conversationId: null, phone: '918448914982' }),
-    ).toBe('No WhatsApp conversation linked for this lead yet.');
-    expect(
-      whatsappUnavailableReason({ conversationId: 'conv-1', phone: '918448914982' }),
-    ).toBeNull();
+    expect(tag).toContain('aria-disabled="true"');
+    expect(tag).toContain('title="No valid phone number for this lead."');
   });
 });

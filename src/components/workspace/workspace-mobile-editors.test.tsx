@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -375,5 +376,51 @@ describe('saveMobileFieldValue', () => {
     expect(saveAssignee).toHaveBeenCalledWith('user-1');
     expect(fetchMock).not.toHaveBeenCalled();
     expect(onSaved).toHaveBeenCalledWith(ed.field.id, ed.runId, 'user-1');
+  });
+});
+
+describe('field-row label wrapping (no ellipsis)', () => {
+  const css = () =>
+    readFileSync(
+      `${process.cwd()}/src/components/workspace/workspace-mobile-editors.module.css`,
+      'utf8',
+    );
+
+  it('lets long labels wrap instead of truncating', () => {
+    const labelBlock = /\.label\s*\{[^}]*\}/.exec(css())![0];
+    expect(labelBlock).not.toContain('text-overflow');
+    expect(labelBlock).not.toContain('white-space: nowrap');
+    expect(labelBlock).toContain('white-space: normal');
+    expect(labelBlock).toContain('overflow-wrap');
+  });
+
+  it('keeps the 44px touch target, value alignment, and no smaller type', () => {
+    const rowBlock = /\.row\s*\{[^}]*\}/.exec(css())![0];
+    expect(rowBlock).toContain('min-height: 44px');
+    expect(rowBlock).toContain('width: 100%');
+    const labelBlock = /\.label\s*\{[^}]*\}/.exec(css())![0];
+    expect(labelBlock).toContain('font-size: 0.875rem');
+    expect(labelBlock).toContain('max-width: 42%');
+    const valueWrapBlock = /\.valueWrap\s*\{[^}]*\}/.exec(css())![0];
+    expect(valueWrapBlock).toContain('text-align: right');
+    expect(valueWrapBlock).toContain('justify-content: flex-end');
+  });
+
+  it('renders the complete long label in the row markup', () => {
+    const ed = editor({
+      field: {
+        ...editor().field,
+        id: 'f-nf',
+        name: 'Next Follow-up Date & Time',
+        field_type: 'datetime',
+      },
+      stored: null,
+    });
+    const out = renderToStaticMarkup(
+      <MobileFieldRow editor={ed} members={[]} onOpen={() => {}} />,
+    );
+    expect(out).toContain('Next Follow-up Date &amp; Time');
+    expect(out).toContain('<button');
+    expect(out).toContain('aria-label="Edit Next Follow-up Date &amp; Time (empty)"');
   });
 });

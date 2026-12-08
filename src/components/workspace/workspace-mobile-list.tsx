@@ -6,6 +6,7 @@ import { ChevronRight, Phone } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { WorkspacePagination } from '@/components/workspace/workspace-pagination';
 import { formatPhoneForDisplay } from '@/lib/whatsapp/phone-utils';
+import type { SelectChip } from '@/lib/flows/workspace-select-chips';
 
 /**
  * Normalized row for the mobile Workspace lead list. Both table
@@ -22,6 +23,12 @@ export interface MobileLeadListItem {
   startedAt: string;
   /** Display stage ("New Lead", "Contacted", …) or null when unset. */
   stage: string | null;
+  /**
+   * Resolved chip for the stage (same resolver as the desktop
+   * dropdown/table). Null → existing neutral blue pill, so unknown
+   * or custom-unmapped stages render exactly as before.
+   */
+  stageChip?: SelectChip | null;
 }
 
 /** "Dec 8, 10:55 AM" — explicit parts so list order never depends on locale. */
@@ -96,9 +103,21 @@ const MobileLeadRow = memo(function MobileLeadRow({
       </span>
       <span className="flex shrink-0 flex-col items-end gap-1">
         {item.stage ? (
-          <span className="inline-flex items-center rounded-full bg-blue-600/15 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:text-blue-300">
-            {item.stage}
-          </span>
+          item.stageChip ? (
+            <span
+              className="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
+              style={{
+                backgroundColor: item.stageChip.background,
+                color: item.stageChip.color,
+              }}
+            >
+              {item.stage}
+            </span>
+          ) : (
+            <span className="inline-flex items-center rounded-full bg-blue-600/15 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:text-blue-300">
+              {item.stage}
+            </span>
+          )
         ) : null}
         <span className="text-muted-foreground text-xs tabular-nums">
           {formatMobileDateTime(item.startedAt)}

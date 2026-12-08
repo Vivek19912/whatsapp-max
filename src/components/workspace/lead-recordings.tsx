@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import {
   formatRecordingDuration,
@@ -48,7 +48,20 @@ export function formatMetaYesNo(raw: string | null | undefined): string | null {
  * on open). Shared verbatim between both surfaces so playback,
  * loading, and empty states can never disagree.
  */
-export function LeadRecordings({ contactId }: { contactId: string }) {
+export function LeadRecordings({
+  contactId,
+  onHasRecordingsChange,
+}: {
+  contactId: string;
+  /**
+   * Optional observer for mobile conditional display: called once
+   * with `recordings.length > 0` when a fetch SUCCEEDS. Loading and
+   * failed requests report nothing (unknown) so callers never hide
+   * the section on a guess. Desktop ignores it — rendering there
+   * is byte-identical with or without it.
+   */
+  onHasRecordingsChange?: (hasRecordings: boolean) => void;
+}) {
   const [recordings, setRecordings] = useState<CallRecording[] | null>(null);
   // Single floating player across the list — opening one
   // recording unmounts (and pauses) any other.
@@ -58,16 +71,31 @@ export function LeadRecordings({ contactId }: { contactId: string }) {
     setOpenId(null);
     setAutoplay(false);
   };
+  // Ref mirror so the fetch effect below stays keyed on contactId
+  // only (no refetch when the parent re-renders with a new closure).
+  const onHasRecordingsChangeRef = useRef(onHasRecordingsChange);
+  useEffect(() => {
+    onHasRecordingsChangeRef.current = onHasRecordingsChange;
+  });
 
   useEffect(() => {
     let cancelled = false;
+    // `confirmed` is per-fetch: only a successful response proves
+    // the count. Loading and failed requests report nothing, so a
+    // conditional caller never mistakes them for "no recordings".
+    let confirmed = false;
     fetch(
       `/api/recordings?contact_id=${encodeURIComponent(contactId)}&limit=50`
     )
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        confirmed = res.ok;
+        return res.ok ? res.json() : null;
+      })
       .then((body) => {
         if (!cancelled) {
-          setRecordings((body?.recordings ?? []) as CallRecording[]);
+          const list = (body?.recordings ?? []) as CallRecording[];
+          setRecordings(list);
+          if (confirmed) onHasRecordingsChangeRef.current?.(list.length > 0);
         }
       })
       .catch(() => {
