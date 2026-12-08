@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -104,9 +105,28 @@ describe('WorkspaceMobileSheet', () => {
     expect(out).not.toContain('Assigned User');
   });
 
-  it('keeps the sheet labelled, modal, and swipe affordances', () => {
+  it('keeps the sheet labelled and modal with full-screen chrome (no handle)', () => {
     const out = html(detail());
     expect(out).toContain('role="dialog"');
     expect(out).toContain('aria-modal="true"');
+    expect(out).toContain('aria-label="Close lead details"');
+    // Full-screen contract lives in the scoped stylesheet (hashed
+    // class names never leak the originals into markup): viewport
+    // height with a vh fallback, square top corners, no handle or
+    // expand affordances, sticky safe-area footer intact.
+    const css = readFileSync(
+      `${process.cwd()}/src/components/workspace/workspace-mobile-sheet.module.css`,
+      'utf8',
+    );
+    expect(css).toContain('height: 100dvh');
+    expect(css).toContain('max-height: 100dvh');
+    expect(css).toContain('height: 100vh');
+    expect(css).toContain('border-radius: 0');
+    expect(css).not.toContain('handleZone');
+    expect(css).not.toContain('.handle');
+    expect(css).not.toContain('sheetExpanded');
+    expect(css).not.toContain('88dvh');
+    expect(css).toContain('env(safe-area-inset-top)');
+    expect(css).toContain('env(safe-area-inset-bottom)');
   });
 });

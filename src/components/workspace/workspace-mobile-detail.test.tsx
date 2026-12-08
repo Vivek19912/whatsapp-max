@@ -160,6 +160,13 @@ describe('buildMobileLeadDetail (All Meta Leads)', () => {
     expect(mq!.canEdit).toBe(true);
   });
 
+  it('labels the Lead Type field "Type" like the desktop column', () => {
+    const d = detail()!;
+    const t = d.editors.find((e) => e.field.name === 'Lead Type');
+    expect(t).toBeDefined();
+    expect(t!.labelOverride).toBe('Type');
+  });
+
   it('resolves stored values from customValues, honoring overrides', () => {
     const input = baseInput();
     const d = buildMobileLeadDetail({
@@ -222,6 +229,32 @@ describe('buildMobileLeadDetail (flow tables)', () => {
     })!;
     const mq = d.editors.find((e) => e.field.id === 'f-lq')!;
     expect(mq.labelOverride).toBe('Meta Event');
+  });
+
+  it('labels the Lead Type field "Type" like the desktop column', () => {
+    const input = baseInput();
+    const d = buildMobileLeadDetail({
+      ...input,
+      customFieldsScoped: [
+        field({ id: 'f-t', name: 'Lead Type', field_type: 'single_select', options: ['Fresh'] }),
+      ],
+      selected: {
+        runId: 'run-9',
+        contactId: 'c-9',
+        conversationId: null,
+        name: 'A',
+        phone: '1',
+        startedAt: '2026-12-08T10:00:00.000Z',
+        lastAdvancedAt: null,
+        completedAt: null,
+        status: 'completed',
+        runStatus: 'completed',
+        answers: {},
+      },
+    })!;
+    const t = d.editors.find((e) => e.field.id === 'f-t')!;
+    expect(t.field.name).toBe('Lead Type');
+    expect(t.labelOverride).toBe('Type');
   });
 
   it('hides the verified answer from flow-table Answers and its count', () => {

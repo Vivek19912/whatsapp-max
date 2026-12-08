@@ -24,43 +24,28 @@
 .sheet {
   width: 100%;
   max-width: 32rem;
-  max-height: 88dvh;
+  /* Full-screen panel: top of the viewport to the bottom, no gap.
+     vh first as the fallback; dvh tracks mobile browser chrome
+     (address bars) where supported. */
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100vh;
+  max-height: 100dvh;
   background: var(--background);
   color: var(--foreground);
-  border-top-left-radius: 1.25rem;
-  border-top-right-radius: 1.25rem;
+  border-radius: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   touch-action: pan-y;
   animation: mws-slide-up 0.24s ease-out;
   will-change: transform;
+  /* Notched devices: keep the header below the status area. */
+  padding-top: env(safe-area-inset-top);
 }
 
 .sheetClosing {
   animation: mws-slide-down 0.22s ease-in forwards;
-}
-
-.sheetExpanded {
-  max-height: 94dvh;
-  height: 94dvh;
-}
-
-.handleZone {
-  padding: 0.65rem 0 0.35rem;
-  cursor: grab;
-  touch-action: none;
-  flex: none;
-}
-
-.handle {
-  display: block;
-  width: 2.75rem;
-  height: 0.3rem;
-  margin: 0 auto;
-  border-radius: 9999px;
-  background: var(--muted-foreground);
-  opacity: 0.45;
 }
 
 .header {

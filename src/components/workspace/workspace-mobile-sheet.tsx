@@ -110,19 +110,12 @@ export function WorkspaceMobileSheet({
 }) {
   const [render, setRender] = useState(open && !!detail);
   const [closing, setClosing] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   const [prev, setPrev] = useState({ open, detail });
-  const sheetRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const savedScrollRef = useRef<number>(0);
   const pushedEditorRef = useRef<string | null>(null);
   const [activeFieldId, setActiveFieldId] = useState<string | null>(null);
   const [checkboxSaving, setCheckboxSaving] = useState<string | null>(null);
-  const dragRef = useRef<{ startY: number; dy: number; dragging: boolean }>({
-    startY: 0,
-    dy: 0,
-    dragging: false,
-  });
 
   // Open/close transitions use the render-phase adjustment pattern
   // (compare + set during render, never synchronously in an effect):
@@ -132,7 +125,6 @@ export function WorkspaceMobileSheet({
     if (open && detail) {
       setRender(true);
       setClosing(false);
-      setExpanded(false);
     } else if (render) {
       setClosing(true);
     }
@@ -270,32 +262,6 @@ export function WorkspaceMobileSheet({
     setActiveFieldId(editor.field.id);
   }, []);
 
-  const setSheetTranslate = useCallback((dy: number) => {
-    const el = sheetRef.current;
-    if (el) el.style.transform = dy > 0 ? `translateY(${dy}px)` : '';
-  }, []);
-
-  const onHandlePointerDown = useCallback((e: React.PointerEvent) => {
-    dragRef.current = { startY: e.clientY, dy: 0, dragging: true };
-    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
-  }, []);
-  const onHandlePointerMove = useCallback(
-    (e: React.PointerEvent) => {
-      if (!dragRef.current.dragging) return;
-      dragRef.current.dy = e.clientY - dragRef.current.startY;
-      setSheetTranslate(dragRef.current.dy);
-    },
-    [setSheetTranslate]
-  );
-  const onHandlePointerUp = useCallback(() => {
-    if (!dragRef.current.dragging) return;
-    const dy = dragRef.current.dy;
-    dragRef.current.dragging = false;
-    setSheetTranslate(0);
-    if (dy > 120) onClose();
-    else if (dy < -90) setExpanded(true);
-  }, [onClose, setSheetTranslate]);
-
   if (!render || !detail) return null;
 
   const activeEditor =
@@ -312,25 +278,10 @@ export function WorkspaceMobileSheet({
       onClick={onClose}
     >
       <div
-        ref={sheetRef}
         role="document"
         onClick={(e) => e.stopPropagation()}
-        className={cn(
-          styles.sheet,
-          closing && styles.sheetClosing,
-          expanded && styles.sheetExpanded
-        )}
+        className={cn(styles.sheet, closing && styles.sheetClosing)}
       >
-        <div
-          className={styles.handleZone}
-          onPointerDown={onHandlePointerDown}
-          onPointerMove={onHandlePointerMove}
-          onPointerUp={onHandlePointerUp}
-          onPointerCancel={onHandlePointerUp}
-        >
-          <span className={styles.handle} aria-hidden />
-        </div>
-
         <div className={styles.header}>
           <span className="min-w-0 flex-1">
             <span className="text-foreground block truncate text-lg leading-tight font-bold">

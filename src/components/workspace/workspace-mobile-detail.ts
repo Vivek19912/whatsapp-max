@@ -304,6 +304,8 @@ export function buildMobileLeadDetail(
         field: f,
         // Desktop table heading for the Lead Quality field.
         ...(isLeadQualityField(f) ? { labelOverride: 'Meta Event' } : {}),
+        // Desktop table heading for the Lead Type field ("Type").
+        ...(isLeadTypeField(f) ? { labelOverride: formatColumnLabel(f.name) } : {}),
         stored,
         flowId: flowId ?? '',
         runId: row.runId,
@@ -346,6 +348,10 @@ export function buildMobileLeadDetail(
       opts?: { labelOverride?: string },
     ): MobileFieldEditor => ({
       field,
+      // Desktop All-view heading for the Lead Type field ("Type").
+      ...(isLeadTypeField(field)
+        ? { labelOverride: formatColumnLabel(field.name) }
+        : {}),
       ...(opts?.labelOverride ? { labelOverride: opts.labelOverride } : {}),
       stored,
       flowId: allRow.flowId,
