@@ -3503,6 +3503,7 @@ export default function WorkspacePage() {
                       items={allMobileItems}
                       selectedRunId={selected?.runId ?? null}
                       highlightContactId={highlightContactId}
+                      startIndex={page * pageSize}
                       onSelect={(runId) => {
                         const row = allVisibleRows.find(
                           (r) => r.runId === runId
@@ -4101,6 +4102,7 @@ export default function WorkspacePage() {
                           items={flowMobileItems}
                           selectedRunId={selected?.runId ?? null}
                           highlightContactId={highlightContactId}
+                          startIndex={page * pageSize}
                           onSelect={(runId) => {
                             const row = visibleRows.find(
                               (r) => r.runId === runId

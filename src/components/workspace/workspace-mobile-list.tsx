@@ -24,15 +24,6 @@ export interface MobileLeadListItem {
   stage: string | null;
 }
 
-function initialsFor(name: string | null, phone: string | null): string {
-  const parts = (name ?? '').trim().split(/\s+/).filter(Boolean);
-  if (parts.length >= 2)
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  const digits = (phone ?? '').replace(/\D/g, '');
-  return digits.length >= 2 ? digits.slice(-2) : '?';
-}
-
 /** "Dec 8, 10:55 AM" — explicit parts so list order never depends on locale. */
 export function formatMobileDateTime(iso: string | null): string {
   if (!iso) return '—';
@@ -61,11 +52,14 @@ export function formatMobileDateTime(iso: string | null): string {
 
 const MobileLeadRow = memo(function MobileLeadRow({
   item,
+  listNumber,
   selected,
   highlighted,
   onSelect,
 }: {
   item: MobileLeadListItem;
+  /** 1-based serial number within the current filtered/sorted list. */
+  listNumber: number;
   selected: boolean;
   highlighted: boolean;
   onSelect: (runId: string) => void;
@@ -85,9 +79,9 @@ const MobileLeadRow = memo(function MobileLeadRow({
     >
       <span
         aria-hidden
-        className="bg-muted text-muted-foreground flex size-11 shrink-0 items-center justify-center rounded-full text-sm font-semibold"
+        className="text-muted-foreground w-6 shrink-0 self-center text-center text-sm font-medium tabular-nums"
       >
-        {initialsFor(item.name, item.phone)}
+        {listNumber}
       </span>
       <span className="min-w-0 flex-1">
         <span className="text-foreground block truncate text-[15px] leading-snug font-semibold">
@@ -123,21 +117,27 @@ export function WorkspaceMobileList({
   selectedRunId,
   highlightContactId,
   onSelect,
+  startIndex = 0,
 }: {
   items: readonly MobileLeadListItem[];
   selectedRunId: string | null;
   highlightContactId: string | null;
   onSelect: (runId: string) => void;
+  /** Zero-based offset of the first item (page * pageSize), so serial
+      numbers stay sequential across pagination over the same
+      filtered/sorted list. */
+  startIndex?: number;
 }) {
   return (
     <div className="flex flex-col gap-2">
       <p className="text-muted-foreground px-1 text-[13px]">
         Tap a lead to view details, make a call, or send a WhatsApp message.
       </p>
-      {items.map((item) => (
+      {items.map((item, index) => (
         <MobileLeadRow
           key={item.runId}
           item={item}
+          listNumber={startIndex + index + 1}
           selected={selectedRunId === item.runId}
           highlighted={
             highlightContactId !== null && item.contactId === highlightContactId

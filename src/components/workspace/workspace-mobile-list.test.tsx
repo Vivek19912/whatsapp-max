@@ -9,7 +9,7 @@ import {
 
 // ---------------------------------------------------------------------------
 // Mobile Workspace lead list — static contract: one compact row per
-// lead (avatar initials, name, phone, stage badge, date, chevron),
+// lead (serial number, name, phone, stage badge, date, chevron),
 // real data in, no placeholder rows, selection + deep-link hooks.
 // ---------------------------------------------------------------------------
 
@@ -56,10 +56,19 @@ describe('WorkspaceMobileList', () => {
     expect(out.match(/aria-label="Open lead/g)?.length).toBe(2);
   });
 
-  it('derives avatar initials from the name and falls back without one', () => {
+  it('renders plain serial numbers instead of avatar initials', () => {
     const out = html();
-    expect(out).toContain('>DS<');
+    expect(out).toContain('>1<');
+    expect(out).toContain('>2<');
+    expect(out).not.toContain('size-11');
+    expect(out).not.toContain('bg-muted text-muted-foreground flex');
     expect(out).toContain('Unknown');
+  });
+
+  it('keeps numbering sequential across pagination via startIndex', () => {
+    const out = html({ startIndex: 25 });
+    expect(out).toContain('>26<');
+    expect(out).toContain('>27<');
   });
 
   it('omits the stage badge when unset instead of inventing one', () => {
