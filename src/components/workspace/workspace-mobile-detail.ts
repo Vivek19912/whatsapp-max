@@ -11,11 +11,17 @@ import {
   businessFallback,
 } from '@/components/workspace/all-meta-leads-view';
 import {
+  buildAllMetaUnionColumns,
+  findUnionFieldDef,
+} from '@/lib/workspace/all-meta-leads';
+import {
   displayWorkspaceValue,
+  isWorkspaceFieldType,
   type WorkspaceField,
 } from '@/lib/flows/workspace-fields';
 import {
   defaultBusinessValue,
+  isLeadQualityField,
   isLeadTypeField,
   orderBusinessColumns,
 } from '@/lib/flows/workspace-defaults';
@@ -37,6 +43,8 @@ import type { WorkspaceRowPatch } from '@/components/workspace/travel-crm-action
 /** One editable field row, rendered through the shared CustomCell. */
 export interface MobileFieldEditor {
   field: WorkspaceField;
+  /** Overrides the row label (e.g. "Meta Event" for the Lead Quality field). */
+  labelOverride?: string;
   stored: string | null;
   flowId: string;
   runId: string;
@@ -270,6 +278,8 @@ export function buildMobileLeadDetail(
       const stored = storedCustomFor(row.runId, f);
       return {
         field: f,
+        // Desktop table heading for the Lead Quality field.
+        ...(isLeadQualityField(f) ? { labelOverride: 'Meta Event' } : {}),
         stored,
         flowId: flowId ?? '',
         runId: row.runId,
@@ -306,6 +316,64 @@ export function buildMobileLeadDetail(
       if (fieldId in storedAll) return storedAll[fieldId] ?? fallback;
       return fallback;
     };
+    const makeEditor = (
+      field: WorkspaceField,
+      stored: string | null,
+      opts?: { labelOverride?: string },
+    ): MobileFieldEditor => ({
+      field,
+      ...(opts?.labelOverride ? { labelOverride: opts.labelOverride } : {}),
+      stored,
+      flowId: allRow.flowId,
+      runId: allRow.runId,
+      canEdit: canEditAll(field.name),
+      onSaved: (fieldId: string, runId: string, value: string | null) =>
+        handleAllCustomSaved(allRow.flowId, fieldId, runId, value),
+      members: teamMembers,
+      crmAllowedFlowIds,
+      onEditIntercept: isWorkspaceFollowupFieldName(field.name)
+        ? () =>
+            openFollowupForRow(
+              {
+                runId: allRow.runId,
+                name: allRow.name,
+                phone: allRow.phone,
+              },
+              field.id,
+              stored,
+              allRow.flowId
+            )
+        : undefined,
+      saveAssignee: isAssigneeField(field)
+        ? async (raw: unknown) =>
+            manualAssignMetaLead(allRow.runId, raw, allRow.flowId)
+        : undefined,
+    });
+    const asWorkspaceField = (def: {
+      id: string;
+      name: string;
+      field_type: string;
+      options?: string[] | null;
+      default_value?: string | null;
+    }): WorkspaceField | null => {
+      if (!isWorkspaceFieldType(def.field_type)) return null;
+      return {
+        id: def.id,
+        account_id: '',
+        flow_id: allRow.flowId,
+        name: def.name,
+        field_type: def.field_type,
+        position: 0,
+        options: def.options ?? null,
+        default_value: def.default_value ?? null,
+        currency_code: null,
+        created_at: '',
+        updated_at: '',
+      };
+    };
+    // Dedicated business columns first (same set and order as the
+    // desktop All-view table): assigned, type, stage, call status
+    // and follow-up (next follow-up with the Schedule dialog).
     const kinds = [
       'assignedTo',
       'type',
@@ -313,43 +381,40 @@ export function buildMobileLeadDetail(
       'callStatus',
       'followUp',
     ] as const;
-    return kinds.flatMap((kind) => {
+    const business: MobileFieldEditor[] = kinds.flatMap((kind) => {
       const field = allRowField(allRow, kind, fieldsByFlow);
       if (!field) return [];
       const realId =
         allRow.fieldIds[kind === 'followUp' ? 'nextFollowUp' : kind];
       const stored = resolveStored(realId, businessFallback(allRow, kind));
-      return [
-        {
-          field,
-          stored,
-          flowId: allRow.flowId,
-          runId: allRow.runId,
-          canEdit: canEditAll(field.name),
-          onSaved: (fieldId: string, runId: string, value: string | null) =>
-            handleAllCustomSaved(allRow.flowId, fieldId, runId, value),
-          members: teamMembers,
-          crmAllowedFlowIds,
-          onEditIntercept: isWorkspaceFollowupFieldName(field.name)
-            ? () =>
-                openFollowupForRow(
-                  {
-                    runId: allRow.runId,
-                    name: allRow.name,
-                    phone: allRow.phone,
-                  },
-                  field.id,
-                  stored,
-                  allRow.flowId
-                )
-            : undefined,
-          saveAssignee: isAssigneeField(field)
-            ? async (raw: unknown) =>
-                manualAssignMetaLead(allRow.runId, raw, allRow.flowId)
-            : undefined,
-        },
-      ];
+      return [makeEditor(field, stored)];
     });
+    // Then every union custom column of this row's own table
+    // (Follow-Up Status, No. of Calls Tried, Last Contact Date,
+    // Customer Response, Next Action, Reason for Lost Lead, Final
+    // Remark, Lead Quality "Meta Event", and any other custom
+    // fields). Dedicated business columns above are skipped by the
+    // union builder itself, so nothing renders twice. Mirrors the
+    // desktop All-view table cell-for-cell (own flow def, stored
+    // lookup, generic save path).
+    const union: MobileFieldEditor[] = [];
+    for (const unionCol of buildAllMetaUnionColumns(
+      [{ flowId: allRow.flowId }],
+      fieldsByFlow
+    )) {
+      const def = findUnionFieldDef(fieldsByFlow[allRow.flowId], unionCol);
+      if (!def) continue;
+      const field = asWorkspaceField(def);
+      if (!field) continue;
+      const stored = resolveStored(def.id, null);
+      const editor = makeEditor(field, stored);
+      if (isLeadQualityField(field)) {
+        // Desktop All-view column heading for this field.
+        editor.labelOverride = 'Meta Event';
+      }
+      union.push(editor);
+    }
+    return [...business, ...union];
   };
 
   if (originFlowId !== null) {

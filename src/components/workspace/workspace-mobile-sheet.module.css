@@ -3,7 +3,13 @@
 .overlay {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 50;
+  /* Must stay AT or BELOW the floating layers (Select popups,
+     popovers, dropdown menus, and dialogs all render in body-level
+     portals at z-50 in DOM order after this sheet) so mobile
+     dropdowns, date pickers, and dialogs open *above* the sheet
+     and remain tappable. Page chrome maxes out at z-40, so the
+     sheet still covers all of it. */
   background: rgb(0 0 0 / 0.55);
   display: flex;
   align-items: flex-end;
@@ -71,6 +77,13 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 0 1rem 1rem;
+}
+
+/* Keep fixed-width inline editors (e.g. w-36 inputs) from
+   overflowing narrow phones. Scoped to the sheet only. */
+.scroll input,
+.scroll [data-slot='select-trigger'] {
+  max-width: 100%;
 }
 
 .footer {
