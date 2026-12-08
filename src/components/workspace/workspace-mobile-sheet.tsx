@@ -13,7 +13,6 @@ import {
 
 import { cn } from '@/lib/utils';
 import type { AssigneeMember } from '@/lib/flows/workspace-assignee';
-import { CustomCell } from '@/components/workspace/custom-cell';
 import { isAssigneeField } from '@/lib/flows/workspace-assignee';
 import { DialAction } from '@/components/workspace/dial-action';
 import { WhatsappIcon } from '@/components/icons/whatsapp-icon';
@@ -21,6 +20,25 @@ import { TravelCrmAction } from '@/components/workspace/travel-crm-action';
 import { MetaCrmSendSection } from '@/components/workspace/meta-crm-send-section';
 import { LeadRecordings } from '@/components/workspace/lead-recordings';
 import { formatMobileDateTime } from '@/components/workspace/workspace-mobile-list';
+import {
+  displayWorkspaceValue,
+  type WorkspaceField,
+} from '@/lib/flows/workspace-fields';
+import { defaultBusinessValue } from '@/lib/flows/workspace-defaults';
+import {
+  isLeadQualityField,
+} from '@/lib/flows/workspace-defaults';
+import {
+  getMobileFieldKind,
+  MobileAssigneeSheet,
+  MobileDateSheet,
+  MobileFieldRow,
+  MobileLeadQualitySheet,
+  MobileMultiSelectSheet,
+  MobileSingleSelectSheet,
+  MobileTextSheet,
+  saveMobileFieldValue,
+} from '@/components/workspace/workspace-mobile-editors';
 import type {
   MobileFieldEditor,
   MobileLeadDetail,
@@ -34,6 +52,14 @@ function initialsFor(name: string | null, phone: string | null): string {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   const digits = (phone ?? '').replace(/\D/g, '');
   return digits.length >= 2 ? digits.slice(-2) : '?';
+}
+
+function checkboxShown(editor: MobileFieldEditor): string {
+  const shown =
+    displayWorkspaceValue(editor.field, editor.stored ?? null) ??
+    defaultBusinessValue(editor.field as WorkspaceField) ??
+    '';
+  return shown;
 }
 
 function SheetSection({
@@ -94,6 +120,11 @@ export function WorkspaceMobileSheet({
   const [expanded, setExpanded] = useState(false);
   const [prev, setPrev] = useState({ open, detail });
   const sheetRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const savedScrollRef = useRef<number>(0);
+  const pushedEditorRef = useRef<string | null>(null);
+  const [activeFieldId, setActiveFieldId] = useState<string | null>(null);
+  const [checkboxSaving, setCheckboxSaving] = useState<string | null>(null);
   const dragRef = useRef<{ startY: number; dy: number; dragging: boolean }>({
     startY: 0,
     dy: 0,
@@ -138,11 +169,113 @@ export function WorkspaceMobileSheet({
   useEffect(() => {
     if (!render) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      // A nested field editor handles its own Escape (capture phase)
+      // and closes only itself. The detail sheet must not close too.
+      if (e.key === 'Escape') {
+        if (
+          document.querySelector('[data-mws-editor-open="true"]') ||
+          activeFieldId !== null
+        )
+          return;
+        onClose();
+      }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [render, onClose]);
+  }, [render, onClose, activeFieldId]);
+
+  // Reset the active editor whenever a different lead opens.
+  // Local UI state reset on external lead change (no derived data).
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setActiveFieldId(null);
+    pushedEditorRef.current = null;
+  }, [detail?.runId]);
+
+  const restoreEditorFocus = useCallback((fieldId: string) => {
+    try {
+      const el = document.querySelector<HTMLElement>(
+        `[data-mws-field="${CSS.escape(fieldId)}"]`,
+      );
+      el?.focus();
+    } catch {
+      // ignore (SSR/tests)
+    }
+  }, []);
+
+  // Android Back closes only the top editor: push a history entry on
+  // open; Back pops it (popstate) and we close the editor instead of
+  // leaving the page. UI closes pop the entry explicitly.
+  useEffect(() => {
+    if (activeFieldId === null) return;
+    if (pushedEditorRef.current === activeFieldId) return;
+    pushedEditorRef.current = activeFieldId;
+    try {
+      window.history.pushState({ mwsFieldEditor: activeFieldId }, '');
+    } catch {
+      // History unavailable (tests/SSR) — Escape/X still close.
+    }
+    const onPop = () => {
+      pushedEditorRef.current = null;
+      setActiveFieldId(null);
+      restoreEditorFocus(activeFieldId);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [activeFieldId, restoreEditorFocus]);
+
+  const closeActiveEditor = useCallback(
+    (fieldId: string | null) => {
+      if (pushedEditorRef.current !== null) {
+        pushedEditorRef.current = null;
+        try {
+          // Pop the entry pushed on open so Back history stays clean.
+          // Guarded: no-op when history is unavailable.
+          if (window.history.length > 0) window.history.back();
+        } catch {
+          // ignore
+        }
+      }
+      setActiveFieldId(null);
+      if (fieldId) restoreEditorFocus(fieldId);
+      // Restore the detail scroll position saved on open.
+      const el = scrollRef.current;
+      if (el) {
+        try {
+          el.scrollTop = savedScrollRef.current;
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [restoreEditorFocus],
+  );
+
+  const openEditorFor = useCallback((editor: MobileFieldEditor) => {
+    const kind = getMobileFieldKind(editor);
+    // Follow-up scheduling keeps its existing dialog entry point.
+    if (kind === 'intercept' && editor.onEditIntercept) {
+      editor.onEditIntercept();
+      return;
+    }
+    // Checkbox commits immediately (same save path, no sheet).
+    if (kind === 'checkbox') {
+      const current = checkboxShown(editor) === 'true' ? 'true' : 'false';
+      const next = current === 'true' ? false : true;
+      setCheckboxSaving(editor.field.id);
+      void saveMobileFieldValue(editor, next).finally(() =>
+        setCheckboxSaving(null),
+      );
+      return;
+    }
+    try {
+      const el = scrollRef.current;
+      if (el) savedScrollRef.current = el.scrollTop;
+    } catch {
+      // ignore
+    }
+    setActiveFieldId(editor.field.id);
+  }, []);
 
   const setSheetTranslate = useCallback((dy: number) => {
     const el = sheetRef.current;
@@ -175,6 +308,11 @@ export function WorkspaceMobileSheet({
   const whatsappHref = detail.conversationId
     ? `/inbox?c=${encodeURIComponent(detail.conversationId)}`
     : null;
+
+  const activeEditor =
+    activeFieldId !== null
+      ? (detail.editors.find((e) => e.field.id === activeFieldId) ?? null)
+      : null;
 
   return (
     <div
@@ -230,7 +368,7 @@ export function WorkspaceMobileSheet({
           </button>
         </div>
 
-        <div className={styles.scroll}>
+        <div ref={scrollRef} className={styles.scroll}>
           <dl className="grid grid-cols-3 gap-2">
             <div className="border-border border-r pr-2">
               <dt className="text-muted-foreground text-xs">Submission Time</dt>
@@ -267,10 +405,12 @@ export function WorkspaceMobileSheet({
               </span>
             }
           >
-            <AssigneeEditor
+            <MobileAssigneeRow
               editors={detail.editors}
               members={members}
-              crmAllowedFlowIds={crmAllowedFlowIds}
+              activeId={activeFieldId}
+              checkboxSaving={checkboxSaving}
+              onOpen={openEditorFor}
             />
           </SheetSection>
 
@@ -303,32 +443,24 @@ export function WorkspaceMobileSheet({
             <div className="divide-border divide-y">
               {detail.editors
                 .filter((ed) => !isAssigneeField(ed.field))
-                .map((ed) => (
-                  <div
-                    key={ed.field.id}
-                    className="flex items-center justify-between gap-3 py-2"
-                  >
-                    <span className="text-muted-foreground shrink-0 text-sm">
-                      {ed.labelOverride ?? ed.field.name}
-                    </span>
-                    <span className="min-w-0 flex-1 text-right">
-                      <CustomCell
-                        flowId={ed.flowId}
-                        runId={ed.runId}
-                        field={ed.field}
-                        stored={ed.stored}
-                        canEdit={ed.canEdit}
-                        onSaved={ed.onSaved}
-                        members={ed.members ?? members}
-                        crmAllowedFlowIds={
-                          ed.crmAllowedFlowIds ?? crmAllowedFlowIds
-                        }
-                        onEditIntercept={ed.onEditIntercept}
-                        saveAssignee={ed.saveAssignee}
-                      />
-                    </span>
-                  </div>
-                ))}
+                .map((ed) => {
+                  const locked = isLeadQualityLocked(
+                    ed,
+                    crmAllowedFlowIds,
+                  );
+                  const effective: MobileFieldEditor = locked
+                    ? { ...ed, canEdit: false }
+                    : ed;
+                  return (
+                    <MobileFieldRow
+                      key={ed.field.id}
+                      editor={effective}
+                      members={effective.members ?? members}
+                      saving={checkboxSaving === ed.field.id}
+                      onOpen={openEditorFor}
+                    />
+                  );
+                })}
             </div>
           </SheetSection>
 
@@ -415,38 +547,90 @@ export function WorkspaceMobileSheet({
             </button>
           )}
         </div>
+        {activeEditor ? (
+          <ActiveFieldEditor
+            editor={activeEditor}
+            members={members}
+            onClose={() => closeActiveEditor(activeEditor.field.id)}
+          />
+        ) : null}
       </div>
     </div>
   );
 }
 
-/** Assigned-user editor row: renders the assignee CustomCell (same permissions as the table). */
-function AssigneeEditor({
+function isLeadQualityLocked(
+  editor: MobileFieldEditor,
+  fallbackAllowed: string[] | null,
+): boolean {
+  if (!isLeadQualityField(editor.field)) return false;
+  const allowed = editor.crmAllowedFlowIds ?? fallbackAllowed;
+  return allowed != null && !allowed.includes(editor.flowId);
+}
+
+/** Assigned-user row rendered through the mobile tappable row (same save path). */
+function MobileAssigneeRow({
   editors,
   members,
-  crmAllowedFlowIds,
+  activeId,
+  checkboxSaving,
+  onOpen,
 }: {
   editors: MobileFieldEditor[];
   members: readonly AssigneeMember[];
-  crmAllowedFlowIds: string[] | null;
+  activeId: string | null;
+  checkboxSaving: string | null;
+  onOpen: (editor: MobileFieldEditor) => void;
 }) {
   const assignee = editors.find(
-    (e) => e.field.name.trim().toLowerCase() === 'assigned to'
+    (e) => e.field.name.trim().toLowerCase() === 'assigned to',
   );
   if (!assignee)
     return <p className="text-muted-foreground text-sm">Unassigned</p>;
+  void activeId;
   return (
-    <CustomCell
-      flowId={assignee.flowId}
-      runId={assignee.runId}
-      field={assignee.field}
-      stored={assignee.stored}
-      canEdit={assignee.canEdit}
-      onSaved={assignee.onSaved}
+    <MobileFieldRow
+      editor={assignee}
       members={assignee.members ?? members}
-      crmAllowedFlowIds={assignee.crmAllowedFlowIds ?? crmAllowedFlowIds}
-      onEditIntercept={assignee.onEditIntercept}
-      saveAssignee={assignee.saveAssignee}
+      saving={checkboxSaving === assignee.field.id}
+      onOpen={onOpen}
     />
   );
+}
+
+/** Single nested editor sheet for the active field (only one open at a time). */
+function ActiveFieldEditor({
+  editor,
+  members,
+  onClose,
+}: {
+  editor: MobileFieldEditor;
+  members: readonly AssigneeMember[];
+  onClose: () => void;
+}) {
+  const kind = getMobileFieldKind(editor);
+  if (kind === 'assignee') {
+    return (
+      <MobileAssigneeSheet
+        editor={editor}
+        members={editor.members ?? members}
+        onClose={onClose}
+      />
+    );
+  }
+  if (kind === 'leadQuality') {
+    return <MobileLeadQualitySheet editor={editor} onClose={onClose} />;
+  }
+  if (kind === 'single') {
+    return <MobileSingleSelectSheet editor={editor} onClose={onClose} />;
+  }
+  if (kind === 'multi') {
+    return <MobileMultiSelectSheet editor={editor} onClose={onClose} />;
+  }
+  if (kind === 'date' || kind === 'datetime') {
+    return <MobileDateSheet editor={editor} onClose={onClose} />;
+  }
+  // text / number / url / intercept-fallback all share the text sheet.
+  // intercept kinds never reach here (opened directly), readonly never opens.
+  return <MobileTextSheet editor={editor} onClose={onClose} />;
 }
