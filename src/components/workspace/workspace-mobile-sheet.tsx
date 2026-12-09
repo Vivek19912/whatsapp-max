@@ -25,7 +25,6 @@ import {
 } from '@/lib/flows/workspace-select-chips';
 import { DialAction } from '@/components/workspace/dial-action';
 import { TravelCrmAction } from '@/components/workspace/travel-crm-action';
-import { MetaCrmSendSection } from '@/components/workspace/meta-crm-send-section';
 import { LeadRecordings } from '@/components/workspace/lead-recordings';
 import { formatMobileDateTime } from '@/components/workspace/workspace-mobile-list';
 import {
@@ -599,42 +598,14 @@ export function WorkspaceMobileSheet({
             </div>
           ) : null}
 
-          {detail.showMetaCrm && detail.flowIdForActions ? (
-            <div className="border-border border-b py-3">
-              <MetaCrmSendSection
-                key={`${detail.runId}:${detail.crmPreviewBump}`}
-                flowId={detail.flowIdForActions}
-                runId={detail.runId}
-                refreshToken={detail.crmPreviewBump}
-              />
-            </div>
-          ) : null}
+          {/* Mobile detail hides the "Meta CRM Event" sender and the
+              "Additional Details" block by design (UI-only). Desktop
+              keeps rendering MetaCrmSendSection from the workspace
+              page, and the detail bundle still builds showMetaCrm /
+              metaDetailRows — nothing is deleted, no data or tracking
+              changes. Removing the blocks (not collapsing) leaves no
+              gap: siblings stack directly. */}
 
-          {detail.metaDetailRows.length > 0 ? (
-            <div className="py-3">
-              <h3 className="text-foreground text-sm font-semibold">
-                Additional Details
-              </h3>
-              <dl className="mt-2 space-y-2 text-sm">
-                {detail.metaDetailRows.map((r) => (
-                  <div key={r.label} className="flex justify-between gap-4">
-                    <dt className="text-muted-foreground shrink-0">
-                      {r.label}
-                    </dt>
-                    <dd
-                      className={
-                        r.mono
-                          ? 'text-foreground max-w-[60%] text-right font-mono text-xs break-all'
-                          : 'text-foreground max-w-[60%] text-right break-words'
-                      }
-                    >
-                      {r.value}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-          ) : null}
           </div>
         </div>
 
@@ -649,8 +620,11 @@ export function WorkspaceMobileSheet({
           </div>
           <MobileWhatsappLauncher
             phone={detail.phone}
-            className={styles.whatsapp}
             disabledClassName={styles.whatsappDisabled}
+            splitClassName={styles.whatsappSplit}
+            splitMainClassName={styles.whatsappSplitMain}
+            splitDividerClassName={styles.whatsappSplitDivider}
+            splitMenuClassName={styles.whatsappSplitMenu}
           />
         </div>
         {activeEditor ? (

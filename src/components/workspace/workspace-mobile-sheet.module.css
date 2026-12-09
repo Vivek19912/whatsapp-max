@@ -179,6 +179,53 @@
   color: #fff;
 }
 
+/* Split WhatsApp action: tappable main area (icon + selected app
+   name) plus an independently tappable chevron that re-opens the
+   app chooser. Same green footprint as the single button. */
+.whatsappSplit {
+  display: flex;
+  align-items: stretch;
+  min-height: 3rem;
+  border-radius: 0.9rem;
+  background: #22a06b;
+  color: #fff;
+  font-size: 1rem;
+  font-weight: 600;
+  overflow: hidden;
+}
+
+.whatsappSplitMain {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 3rem;
+  padding: 0 0.75rem;
+}
+
+.whatsappSplitMain:active,
+.whatsappSplitMenu:active {
+  background: rgb(0 0 0 / 0.12);
+}
+
+.whatsappSplitDivider {
+  width: 1px;
+  align-self: stretch;
+  margin: 0.6rem 0;
+  background: rgb(255 255 255 / 0.35);
+  flex: none;
+}
+
+.whatsappSplitMenu {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 3rem;
+  min-height: 3rem;
+  padding: 0 0.75rem;
+  flex: none;
+}
+
 .whatsappDisabled {
   background: var(--muted);
   color: var(--muted-foreground);

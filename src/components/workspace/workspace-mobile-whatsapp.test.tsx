@@ -5,12 +5,14 @@ import {
   buildAndroidIntentUrl,
   buildWaMeUrl,
   MobileWhatsappAppSheet,
+  MobileWhatsappLauncher,
   MobileWhatsappPrefCard,
   platformFromUA,
   readWaAppPreference,
   resolveExternalChatLaunch,
   waAppPrefKey,
   waDigits,
+  WHATSAPP_APP_LABELS,
   writeWaAppPreference,
 } from './workspace-mobile-whatsapp';
 
@@ -19,6 +21,18 @@ import {
 // device preference, and static markup contracts. No network, no
 // Inbox, no Cloud API. Actual app launching needs a physical device.
 // ---------------------------------------------------------------------------
+
+// Shared stubbed storage backing across suites (cleared per test).
+const backing = new Map<string, string>();
+
+beforeEach(() => {
+  backing.clear();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => void backing.set(k, v),
+    removeItem: (k: string) => void backing.delete(k),
+  } as unknown as Storage);
+});
 
 describe('waDigits', () => {
   it('normalizes Indian numbers with spaces and symbols', () => {
@@ -118,7 +132,6 @@ describe('resolveExternalChatLaunch', () => {
 });
 
 describe('WhatsApp app preference (per-user device storage)', () => {
-  const backing = new Map<string, string>();
   beforeEach(() => {
     backing.clear();
     vi.stubGlobal('localStorage', {
@@ -151,9 +164,9 @@ describe('WhatsApp app preference (per-user device storage)', () => {
 });
 
 describe('MobileWhatsappAppSheet', () => {
-  function sheet() {
+  function sheet(selected: 'ask' | 'whatsapp' | 'whatsapp-business' = 'ask') {
     return renderToStaticMarkup(
-      <MobileWhatsappAppSheet onClose={vi.fn()} onPick={vi.fn()} />
+      <MobileWhatsappAppSheet onClose={vi.fn()} onPick={vi.fn()} selected={selected} />
     );
   }
   it('shows the heading, close button, both apps and the remember option', () => {
@@ -168,6 +181,56 @@ describe('MobileWhatsappAppSheet', () => {
     expect(out.match(/<button/g)?.length).toBeGreaterThanOrEqual(3);
     expect(out).not.toContain('type="text"');
     expect(out).not.toContain('<input type="search"');
+  });
+  it('marks only the currently selected app with a checkmark', () => {
+    const wa = sheet('whatsapp');
+    expect(wa.match(/aria-label="Selected"/g)?.length ?? 0).toBe(1);
+    const biz = sheet('whatsapp-business');
+    const bizRows = biz.split('aria-label="Selected"');
+    expect(bizRows).toHaveLength(2);
+    expect(biz.indexOf('aria-label="Selected"')).toBeGreaterThan(
+      biz.indexOf('WhatsApp Business')
+    );
+    expect(sheet('ask')).not.toContain('aria-label="Selected"');
+  });
+});
+
+describe('MobileWhatsappLauncher (split button)', () => {
+  const launcherProps = {
+    disabledClassName: 'wa-disabled',
+    splitClassName: 'wa-split',
+    splitMainClassName: 'wa-split-main',
+    splitDividerClassName: 'wa-split-divider',
+    splitMenuClassName: 'wa-split-menu',
+  };
+  function launcher(phone: string | null) {
+    return renderToStaticMarkup(
+      <MobileWhatsappLauncher phone={phone} {...launcherProps} />
+    );
+  }
+
+  it('shows the selected app name on the main area plus an independent chevron', () => {
+    backing.set(waAppPrefKey('noacct', 'nouser'), 'whatsapp-business');
+    const out = launcher('919530949306');
+    // Main area names the remembered app; chevron re-opens the chooser.
+    expect(out).toContain('aria-label="Open chat in WhatsApp Business"');
+    expect(out).toContain('aria-label="Choose WhatsApp app"');
+    expect(out).toContain('wa-split-divider');
+    expect(out).toContain(WHATSAPP_APP_LABELS['whatsapp-business']);
+    backing.delete(waAppPrefKey('noacct', 'nouser'));
+  });
+
+  it('falls back to the generic label with no stored preference', () => {
+    const out = launcher('919530949306');
+    expect(out).toContain('aria-label="Open chat in WhatsApp"');
+    expect(out).toContain('aria-label="Choose WhatsApp app"');
+  });
+
+  it('keeps the grey single button with the reason for invalid numbers', () => {
+    const out = launcher('abc');
+    expect(out).toContain('aria-disabled="true"');
+    expect(out).toContain('title="No valid phone number for this lead."');
+    expect(out).not.toContain('Choose WhatsApp app');
   });
 });
 

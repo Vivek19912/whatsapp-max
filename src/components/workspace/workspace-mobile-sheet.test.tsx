@@ -170,9 +170,17 @@ describe('WorkspaceMobileSheet', () => {
     expect(out).toContain('No valid phone number for this lead.');
   });
 
-  it('renders meta details and the grid Assigned To cell', () => {
-    const out = html(detail());
-    expect(out).toContain('Meta Lead ID');
+  it('hides Meta CRM Event and Additional Details from the mobile detail', () => {
+    // UI-only: the bundle still carries the rows (data untouched),
+    // but the mobile sheet renders neither block and leaves no gap.
+    const out = html(
+      detail({ showMetaCrm: true, metaDetailRows: [{ label: 'Meta Lead ID', value: '123', mono: true }] })
+    );
+    expect(out).not.toContain('Meta CRM Event');
+    expect(out).not.toContain('Additional Details');
+    expect(out).not.toContain('Meta Lead ID');
+    expect(out).not.toContain('Refresh Status');
+    // Neighbouring sections still render cleanly.
     expect(out).toContain('Assigned To');
     expect(out).toContain('Unassigned');
     // No duplicate expandable section: the name appears once.

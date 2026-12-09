@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { Check, ChevronDown } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/hooks/use-auth';
@@ -221,10 +222,13 @@ function launchExternalChat(app: WhatsappExternalApp, phone: string | null): boo
 export function MobileWhatsappAppSheet({
   onClose,
   onPick,
+  selected,
 }: {
   onClose: () => void;
   /** (app, remember) from a full-width option tap. */
   onPick: (app: WhatsappExternalApp, remember: boolean) => void;
+  /** Currently remembered app, if any — shown with a checkmark. */
+  selected: WhatsappAppPreference;
 }) {
   const [remember, setRemember] = useState(false);
   const nonAndroid = currentPlatform() !== 'android';
@@ -264,6 +268,9 @@ export function MobileWhatsappAppSheet({
             <span className="text-foreground flex-1 text-[15px] font-medium">
               {WHATSAPP_APP_LABELS[app]}
             </span>
+            {selected === app ? (
+              <Check className="text-primary size-5 shrink-0" aria-label="Selected" />
+            ) : null}
           </button>
         ))}
         {nonAndroid ? (
@@ -279,21 +286,37 @@ export function MobileWhatsappAppSheet({
 /**
  * Mobile footer WhatsApp button: opens the lead's chat in the
  * installed phone app (never the Inbox, never wa.me-in-a-tab).
- * Honors a remembered per-user device preference; otherwise shows
- * the app chooser. Invalid numbers keep the grey disabled look
- * with the actual reason on tap.
+ * A split button: the main area launches the remembered app (or
+ * opens the chooser when undecided); the chevron always re-opens
+ * the chooser so the preference can be changed. Invalid numbers
+ * keep the grey disabled look with the actual reason on tap.
  */
 export function MobileWhatsappLauncher({
   phone,
-  className,
   disabledClassName,
+  splitClassName,
+  splitMainClassName,
+  splitDividerClassName,
+  splitMenuClassName,
 }: {
   phone: string | null;
-  className: string;
+  /** Grey single-button look for numbers that can't open a chat. */
   disabledClassName: string;
+  /** Green split container (main area + divider + chevron area). */
+  splitClassName: string;
+  /** Tappable main area (icon + selected app name). */
+  splitMainClassName: string;
+  /** Subtle vertical separator between the two areas. */
+  splitDividerClassName: string;
+  /** Tappable chevron area that re-opens the chooser. */
+  splitMenuClassName: string;
 }) {
   const { accountId, user } = useAuth();
+  const userId = user?.id ?? null;
   const [sheetOpen, setSheetOpen] = useState(false);
+  // Read live on every render (cheap sync read): picks made here or
+  // in Settings take effect immediately without extra state sync.
+  const pref = readWaAppPreference(accountId, userId);
   const dialable = isDialablePhoneNumber(phone);
 
   const launch = useCallback(
@@ -301,22 +324,30 @@ export function MobileWhatsappLauncher({
     [phone]
   );
 
+  const openSheet = useCallback(() => {
+    setSheetOpen(true);
+  }, []);
+
   const openPreferredOrSheet = useCallback(() => {
-    const pref = readWaAppPreference(accountId, user?.id ?? null);
     if (pref === 'whatsapp' || pref === 'whatsapp-business') {
       launch(pref);
       return;
     }
-    setSheetOpen(true);
-  }, [accountId, user, launch]);
+    openSheet();
+  }, [pref, launch, openSheet]);
 
   const pickFromSheet = useCallback(
     (app: WhatsappExternalApp, remember: boolean) => {
-      if (remember) writeWaAppPreference(accountId, user?.id ?? null, app);
+      // Split-button contract: any explicit pick becomes the saved
+      // preference (sheet checkmark + main label follow it). The
+      // Remember checkbox is kept for sheet reuse; it no longer gates
+      // persistence here.
+      void remember;
+      writeWaAppPreference(accountId, userId, app);
       setSheetOpen(false);
       launch(app);
     },
-    [accountId, user, launch]
+    [accountId, userId, launch]
   );
 
   if (!dialable) {
@@ -337,24 +368,41 @@ export function MobileWhatsappLauncher({
     );
   }
 
+  const mainLabel = pref === 'ask' ? 'WhatsApp' : WHATSAPP_APP_LABELS[pref];
   return (
     <>
-      <button
-        type="button"
-        aria-label="Open chat in WhatsApp"
-        className={className}
-        onClick={(e) => {
-          e.stopPropagation();
-          openPreferredOrSheet();
-        }}
-      >
-        <WhatsappIcon size={20} className="mr-2" aria-hidden />
-        WhatsApp
-      </button>
+      <div className={splitClassName}>
+        <button
+          type="button"
+          aria-label={`Open chat in ${mainLabel}`}
+          className={splitMainClassName}
+          onClick={(e) => {
+            e.stopPropagation();
+            openPreferredOrSheet();
+          }}
+        >
+          <WhatsappIcon size={20} className="mr-2" aria-hidden />
+          {mainLabel}
+        </button>
+        <span className={splitDividerClassName} aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Choose WhatsApp app"
+          title="Choose WhatsApp app"
+          className={splitMenuClassName}
+          onClick={(e) => {
+            e.stopPropagation();
+            openSheet();
+          }}
+        >
+          <ChevronDown className="size-5" aria-hidden />
+        </button>
+      </div>
       {sheetOpen ? (
         <MobileWhatsappAppSheet
           onClose={() => setSheetOpen(false)}
           onPick={pickFromSheet}
+          selected={pref}
         />
       ) : null}
     </>
