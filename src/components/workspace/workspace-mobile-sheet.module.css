@@ -21,6 +21,58 @@
   animation: mws-fade-out 0.22s ease-in forwards;
 }
 
+/* Lead-to-lead navigation arrows: fixed at the screen edges,
+   vertically centered, floating above the scrolling content but
+   below any open field editor (editors render above at z-index 10).
+   Small, round, translucent — never covering content on its own. */
+.navArrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: var(--background);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.15);
+  opacity: 0.92;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.navArrow:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.navArrow:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.navArrowLeft {
+  left: 6px;
+}
+
+.navArrowRight {
+  right: 6px;
+}
+
+/* Cross-lead slide: content glides in from the swipe direction.
+   Only the entering panel animates; the frame never remounts. */
+.slideFromRight {
+  animation: mws-slide-in-right 0.18s ease-out;
+}
+
+.slideFromLeft {
+  animation: mws-slide-in-left 0.18s ease-out;
+}
+
 .sheet {
   width: 100%;
   max-width: 32rem;
@@ -162,6 +214,28 @@
   }
 }
 
+@keyframes mws-slide-in-right {
+  from {
+    transform: translateX(2rem);
+    opacity: 0.4;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes mws-slide-in-left {
+  from {
+    transform: translateX(-2rem);
+    opacity: 0.4;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
 @keyframes mws-slide-down {
   from {
     transform: translateY(0);
@@ -177,7 +251,10 @@
   .overlay,
   .sheet,
   .sheetClosing,
-  .overlayClosing {
+  .overlayClosing,
+  .slideFromRight,
+  .slideFromLeft,
+  .navArrow {
     animation: none;
   }
 }

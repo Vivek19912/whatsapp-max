@@ -149,9 +149,6 @@ export function WorkspaceMobileList({
 }) {
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-muted-foreground px-1 text-[13px]">
-        Tap a lead to view details, make a call, or send a WhatsApp message.
-      </p>
       {items.map((item, index) => (
         <MobileLeadRow
           key={item.runId}

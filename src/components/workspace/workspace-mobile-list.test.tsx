@@ -83,8 +83,9 @@ describe('WorkspaceMobileList', () => {
     expect(out).toContain('data-contact-id="c-1"');
   });
 
-  it('hints that tapping a row opens details, call, and WhatsApp', () => {
-    expect(html()).toContain('Tap a lead to view details');
+  it('renders lead rows with no instructional hint text', () => {
+    const out = html();
+    expect(out).not.toContain('Tap a lead to view details');
   });
 
   it('paints the resolved stage chip instead of the default blue', () => {

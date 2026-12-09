@@ -59,6 +59,9 @@ function html(detailValue: MobileLeadDetail | null, open = true) {
       onClose={vi.fn()}
       members={[]}
       crmAllowedFlowIds={null}
+      onPrevNavigate={null}
+      onNextNavigate={null}
+      navBusy={false}
     />
   );
 }
@@ -199,5 +202,38 @@ describe('WorkspaceMobileSheet', () => {
     expect(css).not.toContain('88dvh');
     expect(css).toContain('env(safe-area-inset-top)');
     expect(css).toContain('env(safe-area-inset-bottom)');
+  });
+
+  it('renders only the two minimal nav arrows, disabled at boundaries', () => {
+    const both = (extra: object) =>
+      renderToStaticMarkup(
+        <WorkspaceMobileSheet
+          detail={detail()}
+          open
+          onClose={vi.fn()}
+          members={[]}
+          crmAllowedFlowIds={null}
+          onPrevNavigate={null}
+          onNextNavigate={null}
+          navBusy={false}
+          {...extra}
+        />
+      );
+    const out = both({
+      onPrevNavigate: vi.fn(),
+      onNextNavigate: vi.fn(),
+    });
+    expect(out).toContain('aria-label="Previous lead"');
+    expect(out).toContain('aria-label="Next lead"');
+    // No labels, counts, dots, or instructional text — arrows only.
+    expect(out).not.toContain('>Previous<');
+    expect(out).not.toContain('>Next<');
+    expect(out).not.toMatch(/\d+ of \d+/);
+    // Boundary: no handler means a disabled arrow.
+    const noPrev = both({ onNextNavigate: vi.fn() });
+    const prevTag = noPrev.slice(
+      noPrev.lastIndexOf('<button', noPrev.indexOf('aria-label="Previous lead"'))
+    );
+    expect(prevTag).toContain('disabled');
   });
 });

@@ -4,8 +4,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CalendarDays,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Layers,
+  Loader2,
   Phone,
   X,
 } from 'lucide-react';
@@ -45,6 +48,9 @@ import {
   MobileTextSheet,
   saveMobileFieldValue,
 } from '@/components/workspace/workspace-mobile-editors';
+import {
+  resolveSwipeNav,
+} from '@/components/workspace/workspace-mobile-navigation';
 import type {
   MobileFieldEditor,
   MobileLeadDetail,
@@ -105,12 +111,21 @@ export function WorkspaceMobileSheet({
   onClose,
   members,
   crmAllowedFlowIds,
+  onPrevNavigate,
+  onNextNavigate,
+  navBusy,
 }: {
   detail: MobileLeadDetail | null;
   open: boolean;
   onClose: () => void;
   members: readonly AssigneeMember[];
   crmAllowedFlowIds: string[] | null;
+  /** Go to the previous lead. Null when already on the first lead. */
+  onPrevNavigate: (() => void) | null;
+  /** Go to the next lead. Null when already on the last lead. */
+  onNextNavigate: (() => void) | null;
+  /** True while a cross-page turn is fetching the next page. */
+  navBusy: boolean;
 }) {
   const [render, setRender] = useState(open && !!detail);
   const [closing, setClosing] = useState(false);
@@ -120,6 +135,24 @@ export function WorkspaceMobileSheet({
   const pushedEditorRef = useRef<string | null>(null);
   const [activeFieldId, setActiveFieldId] = useState<string | null>(null);
   const [checkboxSaving, setCheckboxSaving] = useState<string | null>(null);
+  // Swipe-to-navigate bookkeeping: the start point of the tracked
+  // single touch, plus a short click-suppression window after a
+  // recognized swipe so the row under the finger doesn't open.
+  const touchRef = useRef<{
+    x: number;
+    y: number;
+    t: number;
+    id: number;
+  } | null>(null);
+  const suppressTapRef = useRef(0);
+  // Entering-lead slide (direction follows the serial change).
+  const [navAnim, setNavAnim] = useState<{
+    seq: number;
+    dir: 'prev' | 'next';
+  } | null>(null);
+  const navSeqRef = useRef(0);
+  const prevNavRunRef = useRef<string | null>(null);
+  const prevNavSerialRef = useRef<number | null>(null);
   // Call Recordings visibility: hidden only on positively confirmed
   // zero recordings (successful fetch returning []). Loading and
   // failed requests keep the section visible — never hide on a
@@ -182,12 +215,40 @@ export function WorkspaceMobileSheet({
     return () => document.removeEventListener('keydown', onKey);
   }, [render, onClose, activeFieldId]);
 
-  // Reset the active editor whenever a different lead opens.
-  // Local UI state reset on external lead change (no derived data).
+  // Reset the active editor whenever a different lead opens, and
+  // restart the detail scroll at the top. Local UI state reset on
+  // external lead change (no derived data).
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setActiveFieldId(null);
     pushedEditorRef.current = null;
+    const r = detail?.runId ?? null;
+    const s = detail?.serialNumber ?? null;
+    if (
+      prevNavRunRef.current !== null &&
+      r !== null &&
+      r !== prevNavRunRef.current
+    ) {
+      setNavAnim({
+        seq: navSeqRef.current++,
+        dir:
+          s !== null &&
+          prevNavSerialRef.current !== null &&
+          s < prevNavSerialRef.current
+            ? 'prev'
+            : 'next',
+      });
+    }
+    prevNavRunRef.current = r;
+    prevNavSerialRef.current = s;
+    try {
+      scrollRef.current?.scrollTo?.({ top: 0 });
+    } catch {
+      // ignore (SSR/tests)
+    }
+    // Serial is read for the slide direction but intentionally not a
+    // dep: a serial-only change (same lead, list reordered behind the
+    // modal) must not reset editor state or scroll.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail?.runId]);
 
   const restoreEditorFocus = useCallback((fieldId: string) => {
@@ -250,6 +311,8 @@ export function WorkspaceMobileSheet({
   );
 
   const openEditorFor = useCallback((editor: MobileFieldEditor) => {
+    // A swipe that just ended over a row must never open its editor.
+    if (Date.now() - suppressTapRef.current < 350) return;
     const kind = getMobileFieldKind(editor);
     // Follow-up scheduling keeps its existing dialog entry point.
     if (kind === 'intercept' && editor.onEditIntercept) {
@@ -274,6 +337,84 @@ export function WorkspaceMobileSheet({
     }
     setActiveFieldId(editor.field.id);
   }, []);
+
+  // Navigation is locked while an editor is open or a save is in
+  // flight (the editor overlay already covers the sheet, so this
+  // mainly guards keyboard focus order). Swipes are additionally
+  // gated per-gesture below (edges, selection, inputs).
+  const navLocked = activeFieldId !== null || checkboxSaving !== null;
+
+  const onContentTouchStart = useCallback((e: React.TouchEvent) => {
+    if (e.touches.length !== 1) {
+      touchRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest?.(
+        'input, textarea, select, [contenteditable="true"]'
+      )
+    ) {
+      // Caret positioning, dropdowns, and editable text own these
+      // touches; never treat a touch starting on them as a swipe.
+      // Field rows and links stay swipeable: a real swipe moves far
+      // enough that the browser cancels the tap, and the 350ms
+      // suppress window below catches any stragglers.
+      touchRef.current = null;
+      return;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.getSelection === 'function' &&
+      String(window.getSelection()?.toString() ?? '') !== ''
+    ) {
+      touchRef.current = null;
+      return;
+    }
+    // Keep clear of the OS edge-back gesture zones.
+    const edge = 24;
+    const w = typeof window !== 'undefined' ? window.innerWidth : 0;
+    if (t.clientX < edge || (w > 0 && t.clientX > w - edge)) {
+      touchRef.current = null;
+      return;
+    }
+    touchRef.current = {
+      x: t.clientX,
+      y: t.clientY,
+      t: Date.now(),
+      id: t.identifier,
+    };
+  }, []);
+
+  const onContentTouchEnd = useCallback(
+    (e: React.TouchEvent) => {
+      const s = touchRef.current;
+      touchRef.current = null;
+      if (!s) return;
+      if (e.touches.length > 0) return;
+      if (navLocked || navBusy) return;
+      const all = Array.from(e.changedTouches);
+      const t = all.find((x) => x.identifier === s.id) ?? all[0];
+      if (!t) return;
+      const dir = resolveSwipeNav({
+        dx: t.clientX - s.x,
+        dy: t.clientY - s.y,
+        durationMs: Date.now() - s.t,
+        touchCount: 1,
+        edgeStart: false,
+        hasSelection: false,
+        onEditable: false,
+      });
+      if (!dir) return;
+      const go = dir === 'next' ? onNextNavigate : onPrevNavigate;
+      if (!go) return;
+      // Swallow the tap that the browser may synthesize after the swipe.
+      suppressTapRef.current = Date.now();
+      go();
+    },
+    [navLocked, navBusy, onNextNavigate, onPrevNavigate]
+  );
 
   if (!render || !detail) return null;
 
@@ -320,7 +461,26 @@ export function WorkspaceMobileSheet({
           </button>
         </div>
 
-        <div ref={scrollRef} className={styles.scroll}>
+        <div
+          ref={scrollRef}
+          className={styles.scroll}
+          onTouchStart={onContentTouchStart}
+          onTouchEnd={onContentTouchEnd}
+          onTouchCancel={() => {
+            touchRef.current = null;
+          }}
+        >
+          <div
+            key={detail.runId}
+            className={
+              navAnim
+                ? navAnim.dir === 'next'
+                  ? styles.slideFromRight
+                  : styles.slideFromLeft
+                : undefined
+            }
+            onAnimationEnd={() => setNavAnim(null)}
+          >
           <dl className="grid grid-cols-3 gap-2">
             <div className="border-border border-r pr-2">
               <dt className="text-muted-foreground text-xs">Submission Time</dt>
@@ -434,6 +594,7 @@ export function WorkspaceMobileSheet({
                 flowId={detail.flowIdForActions}
                 runId={detail.runId}
                 onWorkspaceSynced={detail.onWorkspaceSynced}
+                hideDescription
               />
             </div>
           ) : null}
@@ -474,6 +635,7 @@ export function WorkspaceMobileSheet({
               </dl>
             </div>
           ) : null}
+          </div>
         </div>
 
         <div className={styles.footer}>
@@ -498,6 +660,38 @@ export function WorkspaceMobileSheet({
             onClose={() => closeActiveEditor(activeEditor.field.id)}
           />
         ) : null}
+        <button
+          type="button"
+          aria-label="Previous lead"
+          disabled={!onPrevNavigate || navLocked || navBusy}
+          onClick={(e) => {
+            e.stopPropagation();
+            onPrevNavigate?.();
+          }}
+          className={cn(styles.navArrow, styles.navArrowLeft)}
+        >
+          {navBusy ? (
+            <Loader2 className="size-5 animate-spin" aria-hidden />
+          ) : (
+            <ChevronLeft className="size-5" aria-hidden />
+          )}
+        </button>
+        <button
+          type="button"
+          aria-label="Next lead"
+          disabled={!onNextNavigate || navLocked || navBusy}
+          onClick={(e) => {
+            e.stopPropagation();
+            onNextNavigate?.();
+          }}
+          className={cn(styles.navArrow, styles.navArrowRight)}
+        >
+          {navBusy ? (
+            <Loader2 className="size-5 animate-spin" aria-hidden />
+          ) : (
+            <ChevronRight className="size-5" aria-hidden />
+          )}
+        </button>
       </div>
     </div>
   );

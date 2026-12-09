@@ -82,6 +82,9 @@ describe('WorkspaceMobileSheet editor rows', () => {
         onClose={vi.fn()}
         members={[]}
         crmAllowedFlowIds={null}
+        onPrevNavigate={null}
+        onNextNavigate={null}
+        navBusy={false}
       />,
     );
     expect(out).toContain('data-mws-field="f-fus"');
@@ -106,6 +109,9 @@ describe('WorkspaceMobileSheet editor rows', () => {
         onClose={vi.fn()}
         members={[]}
         crmAllowedFlowIds={null}
+        onPrevNavigate={null}
+        onNextNavigate={null}
+        navBusy={false}
       />,
     );
     // Desktop CustomCell affordances that caused the reported bugs:
@@ -129,6 +135,9 @@ describe('WorkspaceMobileSheet editor rows', () => {
         onClose={vi.fn()}
         members={[]}
         crmAllowedFlowIds={null}
+        onPrevNavigate={null}
+        onNextNavigate={null}
+        navBusy={false}
       />,
     );
     expect(out).toContain('Assigned To');
@@ -151,6 +160,9 @@ describe('WorkspaceMobileSheet editor rows', () => {
         onClose={vi.fn()}
         members={[{ user_id: 'u-1', full_name: 'Interscale Marketing' }]}
         crmAllowedFlowIds={null}
+        onPrevNavigate={null}
+        onNextNavigate={null}
+        navBusy={false}
       />,
     );
     expect(out).toContain('Assigned To');
@@ -173,6 +185,9 @@ describe('WorkspaceMobileSheet editor rows', () => {
         onClose={vi.fn()}
         members={[{ user_id: 'u-1', full_name: longName }]}
         crmAllowedFlowIds={null}
+        onPrevNavigate={null}
+        onNextNavigate={null}
+        navBusy={false}
       />,
     );
     expect(out).toContain(longName);
@@ -194,6 +209,9 @@ describe('WorkspaceMobileSheet WhatsApp footer (external app)', () => {
         onClose={vi.fn()}
         members={[]}
         crmAllowedFlowIds={null}
+        onPrevNavigate={null}
+        onNextNavigate={null}
+        navBusy={false}
       />,
     );
   }

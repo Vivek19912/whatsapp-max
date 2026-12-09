@@ -1913,6 +1913,7 @@ export function TravelCrmAction({
   flowId,
   runId,
   onWorkspaceSynced,
+  hideDescription,
 }: {
   flowId: string;
   runId: string;
@@ -1922,6 +1923,12 @@ export function TravelCrmAction({
    * the page). Omitted callers simply skip the refresh.
    */
   onWorkspaceSynced?: (patch: WorkspaceRowPatch, runId: string) => void;
+  /**
+   * Mobile-only: hide the "Complete Travel CRM fields" dialog
+   * description so fields sit directly below the heading.
+   * Defaults to false — desktop rendering is untouched.
+   */
+  hideDescription?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -2755,10 +2762,12 @@ export function TravelCrmAction({
         <DialogContent className="flex max-h-[92dvh] w-[94vw] max-w-[94vw] flex-col sm:max-w-[62.5rem]">
           <DialogHeader>
             <DialogTitle>Complete Travel CRM fields</DialogTitle>
+            {hideDescription ? null : (
             <DialogDescription>
               Name and Phone are prefilled from the Workspace row and editable.
               Received, Type, and Stage are also prefilled and editable.
             </DialogDescription>
+            )}
           </DialogHeader>
           <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto pr-1">
             {dialogFieldRows().map((row) =>

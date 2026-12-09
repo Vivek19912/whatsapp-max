@@ -1363,3 +1363,37 @@ describe("Create Lead itinerary displays names — never raw UUIDs", () => {
     expect(src).toContain("resolveSelectValue(destinations, row.destination)");
   });
 });
+
+describe("mobile hideDescription (instructional text opt-out)", () => {
+  const componentSrc = () =>
+    readFileSync(
+      `${process.cwd()}/src/components/workspace/travel-crm-action.tsx`,
+      "utf8",
+    );
+  const mobileSheetSrc = () =>
+    readFileSync(
+      `${process.cwd()}/src/components/workspace/workspace-mobile-sheet.tsx`,
+      "utf8",
+    );
+  const desktopPageSrc = () =>
+    readFileSync(
+      `${process.cwd()}/src/app/(dashboard)/workspace/page.tsx`,
+      "utf8",
+    );
+
+  it("keeps the description by default (desktop unchanged)", () => {
+    const src = componentSrc();
+    expect(src).toContain("hideDescription?: boolean");
+    expect(src).toContain("Name and Phone are prefilled from the Workspace row");
+  });
+
+  it("gates the description on the opt-in prop only", () => {
+    const src = componentSrc();
+    expect(src).toContain("{hideDescription ? null : (");
+  });
+
+  it("is requested by the mobile sheet and never by desktop", () => {
+    expect(mobileSheetSrc()).toContain("hideDescription");
+    expect(desktopPageSrc()).not.toContain("hideDescription");
+  });
+});

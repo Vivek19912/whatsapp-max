@@ -198,6 +198,7 @@ import {
   workspaceRowNumber,
   type WorkspacePageSize,
 } from '@/lib/flows/workspace-pagination';
+import { adjacentNavChoice } from '@/components/workspace/workspace-mobile-navigation';
 import type {
   FlowTableColumn,
   FlowTablePayload,
@@ -2289,6 +2290,147 @@ export default function WorkspacePage() {
     [allPayload]
   );
 
+  // Mobile lead-to-lead navigation (arrows + swipe): follows the
+  // visible list order (current sort/filter/page), both table modes.
+  // Same-page turns select immediately; boundary turns fetch the next
+  // page through the existing pagination mechanism and select its
+  // edge row once the data arrives. Never wraps around.
+  const [navLoading, setNavLoading] = useState(false);
+  const pendingNavRef = useRef<null | { dir: 'prev' | 'next'; page: number }>(
+    null
+  );
+
+  const adjacentChoice = useCallback(
+    (dir: 'prev' | 'next') => {
+      if (!selected)
+        return { runId: null as string | null, page: null as number | null };
+      const maybeOrigin = selected as unknown as { originFlowId?: unknown };
+      const isAll = typeof maybeOrigin.originFlowId === 'string';
+      const rows = isAll ? allVisibleRows : visibleRows;
+      const total = isAll
+        ? (allPayload?.meta.total ?? 0)
+        : (payload?.meta.total ?? 0);
+      return adjacentNavChoice({
+        rows,
+        selectedRunId: selected.runId,
+        page,
+        pageSize,
+        total,
+        dir,
+      });
+    },
+    [
+      selected,
+      allVisibleRows,
+      visibleRows,
+      allPayload,
+      payload,
+      page,
+      pageSize,
+    ]
+  );
+
+  const canGoPrevLead = (() => {
+    const c = adjacentChoice('prev');
+    return c.runId !== null || c.page !== null;
+  })();
+  const canGoNextLead = (() => {
+    const c = adjacentChoice('next');
+    return c.runId !== null || c.page !== null;
+  })();
+
+  const goToAdjacentLead = useCallback(
+    (dir: 'prev' | 'next') => {
+      if (navLoading || !selected) return;
+      const maybeOrigin = selected as unknown as { originFlowId?: unknown };
+      const isAll = typeof maybeOrigin.originFlowId === 'string';
+      const choice = adjacentChoice(dir);
+      if (choice.runId !== null) {
+        if (isAll) {
+          const row = allVisibleRows.find((r) => r.runId === choice.runId);
+          if (!row) return;
+          selectAllRow(row as unknown as AllMetaViewRow);
+        } else {
+          const row = visibleRows.find((r) => r.runId === choice.runId);
+          if (!row) return;
+          setSelected(row);
+        }
+        return;
+      }
+      if (choice.page === null) return;
+      pendingNavRef.current = { dir, page: choice.page };
+      setNavLoading(true);
+      setPage(choice.page);
+    },
+    [
+      navLoading,
+      adjacentChoice,
+      selected,
+      allVisibleRows,
+      visibleRows,
+      selectAllRow,
+    ]
+  );
+
+  // Complete a cross-page turn once the requested page loads (same
+  // selection path as tapping a row, so every downstream consumer —
+  // serial, actions, recordings — stays in sync). Stale responses
+  // can't overwrite anything: selection only ever comes from the
+  // current rows, and errors/empty pages just end the turn.
+  useEffect(() => {
+    const pending = pendingNavRef.current;
+    if (!pending) return;
+    if (!selected) {
+      pendingNavRef.current = null;
+      setNavLoading(false);
+      return;
+    }
+    const maybeOrigin = selected as unknown as { originFlowId?: unknown };
+    const isAll = typeof maybeOrigin.originFlowId === 'string';
+    if (page !== pending.page) return;
+    if (isAll ? allLoading : loading) return;
+    if (isAll ? allTableError : tableError) {
+      pendingNavRef.current = null;
+      setNavLoading(false);
+      return;
+    }
+    if (isAll) {
+      if (allVisibleRows.length === 0) {
+        pendingNavRef.current = null;
+        setNavLoading(false);
+        return;
+      }
+      const edgeRow =
+        pending.dir === 'next'
+          ? allVisibleRows[0]
+          : allVisibleRows[allVisibleRows.length - 1];
+      selectAllRow(edgeRow as unknown as AllMetaViewRow);
+    } else {
+      if (visibleRows.length === 0) {
+        pendingNavRef.current = null;
+        setNavLoading(false);
+        return;
+      }
+      const edgeRow =
+        pending.dir === 'next' ? visibleRows[0] : visibleRows[visibleRows.length - 1];
+      setSelected(edgeRow);
+    }
+    pendingNavRef.current = null;
+    setNavLoading(false);
+  }, [
+    page,
+    payload,
+    allPayload,
+    loading,
+    allLoading,
+    tableError,
+    allTableError,
+    visibleRows,
+    allVisibleRows,
+    selected,
+    selectAllRow,
+  ]);
+
   // Bottom-sheet bundle for the selected lead (both table modes).
   // Built by the shared mobile-detail module so the page keeps a
   // single inline header-override resolver (in the desktop drawer).
@@ -2312,7 +2454,7 @@ export default function WorkspacePage() {
     return buildMobileLeadDetail({
       selected,
       serialNumber,
-        flowId,
+      flowId,
         activeFlowName,
         payload,
         allPayload,
@@ -4590,9 +4732,16 @@ export default function WorkspacePage() {
         <WorkspaceMobileSheet
           detail={mobileDetail}
           open={selected !== null}
-          onClose={() => setSelected(null)}
+          onClose={() => {
+            pendingNavRef.current = null;
+            setNavLoading(false);
+            setSelected(null);
+          }}
           members={teamMembers}
           crmAllowedFlowIds={crmAllowedFlowIds}
+          onPrevNavigate={canGoPrevLead ? () => goToAdjacentLead('prev') : null}
+          onNextNavigate={canGoNextLead ? () => goToAdjacentLead('next') : null}
+          navBusy={navLoading}
         />
       ) : null}
 
