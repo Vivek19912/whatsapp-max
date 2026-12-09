@@ -50,15 +50,23 @@ function allButtonTags(html: string): string[] {
 }
 
 describe("WorkspacePagination", () => {
-  it("first page: First/Previous disabled, Next/Last enabled, page 1 active", () => {
+  it("first page: Previous disabled, Next enabled, page 1 active", () => {
     const html = render({ page: 0, totalPages: 18, total: 900 });
     expect(html).toContain("1–50 of 900");
     expect(html).toContain("Page 1 of 18");
     expect(html).toContain('aria-current="page"');
-    expect(buttonTag(html, "First page")).toContain("disabled=");
     expect(buttonTag(html, "Previous page")).toContain("disabled=");
     expect(buttonTag(html, "Next page")).not.toContain("disabled=");
-    expect(buttonTag(html, "Last page")).not.toContain("disabled=");
+  });
+
+  it("omits the First/Last jump buttons, keeping Previous/Next and numbers", () => {
+    const html = render({ page: 9, totalPages: 18, total: 900 });
+    expect(html).not.toContain('aria-label="First page"');
+    expect(html).not.toContain('aria-label="Last page"');
+    expect(html).toContain('aria-label="Previous page"');
+    expect(html).toContain('aria-label="Next page"');
+    expect(html).toContain('aria-label="Page 10"');
+    expect(html).toContain("…");
   });
 
   it("middle page: nothing disabled, window with ellipsis", () => {
@@ -71,12 +79,11 @@ describe("WorkspacePagination", () => {
     expect(html).toContain("…");
   });
 
-  it("final page: Next/Last disabled, First/Previous enabled", () => {
+  it("final page: Next disabled, Previous enabled", () => {
     const html = render({ page: 17, totalPages: 18, total: 900, rowsOnPage: 50 });
     expect(html).toContain("Page 18 of 18");
     expect(buttonTag(html, "Next page")).toContain("disabled=");
-    expect(buttonTag(html, "Last page")).toContain("disabled=");
-    expect(buttonTag(html, "First page")).not.toContain("disabled=");
+    expect(buttonTag(html, "Previous page")).not.toContain("disabled=");
   });
 
   it("offers the 50/75/100 page sizes with an accessible label", () => {

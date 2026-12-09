@@ -3,8 +3,6 @@
 import {
   ChevronLeft,
   ChevronRight,
-  ChevronsLeft,
-  ChevronsRight,
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -26,11 +24,11 @@ import {
 /**
  * Enterprise pagination footer for the Workspace table.
  *
- * Layout: [rows-per-page + "1–50 of 80"] … [‹‹ ‹ pages › ››] … [Page x of y].
+ * Layout: [rows-per-page + "1–50 of 80"] … [‹ pages ›] … [Page x of y].
  * Renders OUTSIDE the horizontally scrolling table viewport (the
  * page places it after that container), so controls never scroll
  * away or overflow. Page numbers collapse below the `sm`
- * breakpoint; First/Previous/Next/Last always stay available.
+ * breakpoint; Previous/Next always stay available.
  * All paging math lives in `workspace-pagination.ts` — this
  * component only renders the model (zero-based `page` in,
  * clamped zero-based page out).
@@ -110,15 +108,6 @@ export function WorkspacePagination({
           type="button"
           className={cn(btn, 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground')}
           disabled={busy || current === 0}
-          onClick={() => go(0)}
-          aria-label="First page"
-        >
-          <ChevronsLeft className="h-4 w-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className={cn(btn, 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground')}
-          disabled={busy || current === 0}
           onClick={() => go(current - 1)}
           aria-label="Previous page"
         >
@@ -162,15 +151,6 @@ export function WorkspacePagination({
           aria-label="Next page"
         >
           <ChevronRight className="h-4 w-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className={cn(btn, 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground')}
-          disabled={busy || current >= safeTotal - 1}
-          onClick={() => go(safeTotal - 1)}
-          aria-label="Last page"
-        >
-          <ChevronsRight className="h-4 w-4" aria-hidden="true" />
         </button>
       </nav>
 

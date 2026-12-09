@@ -378,16 +378,16 @@ describe("Workspace pagination footer", () => {
   const many = (n: number) =>
     Array.from({ length: n }, (_, i) => recording({ id: `r-${i}` }));
 
-  it("renders first/previous/numbered/next/last controls", () => {
+  it("renders previous/numbered/next controls", () => {
     const out = html(many(50), { page: 2, total: 204, pageSize: 50 });
     for (const label of [
-      "First page",
       "Previous page",
       "Next page",
-      "Last page",
     ]) {
       expect(out).toContain(`aria-label="${label}"`);
     }
+    expect(out).not.toContain('aria-label="First page"');
+    expect(out).not.toContain('aria-label="Last page"');
   });
 
   it("highlights the current page and shows the range", () => {
