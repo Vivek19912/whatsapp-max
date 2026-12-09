@@ -1,6 +1,7 @@
 "use client";
+import Image from "next/image";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import { Check, ChevronDown, ExternalLink, Loader2, Plane, Plus, Trash2, X } from
+import { Check, ChevronDown, ChevronRight, ExternalLink, Loader2, Plane, Plus, Trash2, X } from
 "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -1925,8 +1926,10 @@ export function TravelCrmAction({
   onWorkspaceSynced?: (patch: WorkspaceRowPatch, runId: string) => void;
   /**
    * Mobile-only: hide the "Complete Travel CRM fields" dialog
-   * description so fields sit directly below the heading.
-   * Defaults to false — desktop rendering is untouched.
+   * description so fields sit directly below the heading, and use
+   * the mobile trigger design (agency logo + "Create in Travel
+   * Agency CRM" + chevron). Defaults to false — desktop rendering
+   * is untouched.
    */
   hideDescription?: boolean;
 }) {
@@ -2745,6 +2748,24 @@ export function TravelCrmAction({
           <>
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
             Creating…
+          </>
+        ) : hideDescription ? (
+          <>
+            <Image
+              src="/icons/travel-agency-crm.png"
+              alt=""
+              aria-hidden="true"
+              width={96}
+              height={96}
+              className="h-6 w-6 shrink-0 object-contain"
+            />
+            <span className="min-w-0 flex-1 px-3 text-left text-[15px] font-medium whitespace-normal break-words">
+              Create in Travel Agency CRM
+            </span>
+            <ChevronRight
+              className="h-5 w-5 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
           </>
         ) : (
           <>

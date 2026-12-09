@@ -45,6 +45,25 @@ describe("TravelCrmAction (Phase 3: connected)", () => {
     expect(html).not.toContain("Created in Travel CRM");
     expect(html).not.toContain("Lead Created");
   });
+
+  it("renders the desktop trigger unchanged (plane icon, no logo)", () => {
+    const html = renderToStaticMarkup(
+      <TravelCrmAction flowId="flow-1" runId="run-1" />
+    );
+    expect(html).toContain("Create in Travel CRM");
+    expect(html).not.toContain("Create in Travel Agency CRM");
+    expect(html).not.toContain("travel-agency-crm.png");
+  });
+
+  it("renders the mobile trigger with the agency logo, full text and chevron", () => {
+    const html = renderToStaticMarkup(
+      <TravelCrmAction flowId="flow-1" runId="run-1" hideDescription />
+    );
+    expect(html).toContain("Create in Travel Agency CRM");
+    expect(html).toContain("travel-agency-crm.png");
+    // Logo left, label, right chevron — no truncation, no plane icon.
+    expect(html).not.toContain("Create in Travel CRM</");
+  });
 });
 
 describe("formatApiError (failed Create names the rejected field)", () => {
