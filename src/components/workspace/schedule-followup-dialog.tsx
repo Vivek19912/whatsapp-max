@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -38,6 +37,7 @@ import {
 } from "@/lib/followups/workspace-link";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 
 /**
  * Schedule Follow-up — the single modal for a lead's
@@ -124,6 +124,12 @@ export function ScheduleFollowupDialog({
   // (drives the helper copy below).
   const [recipientFromSettings, setRecipientFromSettings] = useState(false);
   const { user } = useAuth();
+  // Mobile keyboards must never open on their own: Base UI dialogs
+  // auto-focus the first field when opened by mouse/keyboard, so on
+  // phones initial focus is disabled entirely (focus trap, Escape,
+  // and return-focus still work — only the automatic jump is off).
+  // Desktop keeps the default accessible focus behaviour.
+  const isMobile = useIsMobile();
   const [saving, setSaving] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -412,24 +418,18 @@ export function ScheduleFollowupDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent
+        className="sm:max-w-lg"
+        initialFocus={isMobile ? false : undefined}
+      >
         <DialogHeader>
           <DialogTitle>Schedule Follow-up</DialogTitle>
-          <DialogDescription>
-            Pick a date and time, choose the WhatsApp number that should
-            receive the reminder, edit the message if needed, and save —
-            the reminder never goes to the lead.
-          </DialogDescription>
-          <p
-            className="text-muted-foreground text-xs"
-            data-reminder-mode={linkedReminderId ? "edit" : "create"}
-          >
-            {linkedReminderId
-              ? "You are updating an existing reminder for this lead."
-              : "Saving will create your reminder for this lead. A reminder scheduled by someone else is not changed."}
-          </p>
         </DialogHeader>
-        <form onSubmit={handleSubmit} className="grid gap-4">
+        <form
+          onSubmit={handleSubmit}
+          className="grid gap-4"
+          data-reminder-mode={linkedReminderId ? "edit" : "create"}
+        >
           <dl className="space-y-2 rounded-lg border border-border bg-muted/50 px-3 py-2 text-sm">
             <div className="flex justify-between gap-4">
               <dt className="text-muted-foreground">Lead</dt>

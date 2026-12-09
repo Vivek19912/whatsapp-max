@@ -78,6 +78,23 @@ describe("dialog structure (source contract)", () => {
   });
 });
 
+describe("mobile autofocus suppression (keyboard stays closed)", () => {
+  it("disables automatic initial focus on phones only", () => {
+    // No explicit autoFocus anywhere in the dialog.
+    expect(SRC).not.toContain("autoFocus");
+    // Mobile gate: Base UI `initialFocus={false}` skips the
+    // automatic jump (trap/Escape/return-focus unaffected).
+    expect(SRC).toContain("useIsMobile");
+    expect(SRC).toContain("initialFocus={isMobile ? false : undefined}");
+  });
+
+  it("keeps desktop/tablet focus behaviour on the default path", () => {
+    // `undefined` falls through to Base UI's default (popup on
+    // touch, first field on mouse/keyboard) — desktop unchanged.
+    expect(SRC).toContain("initialFocus={isMobile ? false : undefined}");
+  });
+});
+
 describe("create vs edit mode", () => {
   it("tracks the caller's own linked reminder and resets per dialog session", () => {
     expect(SRC).toContain("setLinkedReminderId(null)");
@@ -85,15 +102,20 @@ describe("create vs edit mode", () => {
     expect(SRC).toContain("linked?.id");
   });
 
-  it("labels create and edit modes without treating a foreign reminder as an edit", () => {
+  it("keeps only the title — helper copy removed, mode still tracked", () => {
+    expect(SRC).toContain("<DialogTitle>Schedule Follow-up</DialogTitle>");
     expect(SRC).toContain('data-reminder-mode={linkedReminderId ? "edit" : "create"}');
-    expect(SRC).toContain("Saving will create your reminder for this lead.");
-    expect(SRC).toContain(
+    // Helper/description lines are gone from the modal UI.
+    expect(SRC).not.toContain("Pick a date and time, choose the WhatsApp number");
+    expect(SRC).not.toContain("the reminder never goes to the lead.");
+    expect(SRC).not.toContain("Saving will create your reminder for this lead.");
+    expect(SRC).not.toContain(
       "A reminder scheduled by someone else is not changed.",
     );
-    expect(SRC).toContain(
+    expect(SRC).not.toContain(
       "You are updating an existing reminder for this lead.",
     );
+    expect(SRC).not.toContain("DialogDescription");
   });
 
   it("explains unauthorized scheduling in plain language", () => {

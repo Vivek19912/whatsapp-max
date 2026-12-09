@@ -160,6 +160,28 @@ describe("popover positioning (no overlap)", () => {
   });
 });
 
+describe("mobile viewport (narrow phones)", () => {
+  it("keeps triggers at touch-target height on phones, compact on desktop", () => {
+    expect(pickersSrc).toContain("flex h-11 w-full");
+    expect(pickersSrc).toContain("sm:h-9");
+  });
+
+  it("constrains both popovers to the viewport with collision padding", () => {
+    expect(pickersSrc).toContain("collisionPadding={12}");
+    expect(pickersSrc).toContain("sideOffset={8}");
+    expect(pickersSrc).toContain('align="center"');
+    expect(pickersSrc).toContain("w-[min(19rem,calc(100vw-2.5rem))]");
+    expect(pickersSrc).toContain("w-[min(16rem,calc(100vw-2.5rem))]");
+    // Desktop widths unchanged.
+    expect(pickersSrc).toContain("sm:w-auto");
+  });
+
+  it("uses roomier calendar day cells on phones, compact on desktop", () => {
+    expect(pickersSrc).toContain("[--cell-size:--spacing(8)]");
+    expect(pickersSrc).toContain("sm:[--cell-size:--spacing(6)]");
+  });
+});
+
 describe("accessibility", () => {
   it("labels both fields and their popovers", () => {
     expect(pickersSrc).toContain('aria-label="Follow-up date"');

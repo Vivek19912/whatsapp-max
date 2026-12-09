@@ -27,6 +27,12 @@ import { cn } from "@/lib/utils";
  * date stays `YYYY-MM-DD`, time stays 24-hour `HH:MM` — so
  * `combineFollowupDateTime`, `validateFollowupDateTime`, timezone
  * handling, and the scheduling API are completely untouched.
+ *
+ * Mobile: triggers are 44px targets, the calendar uses roomier
+ * day cells, and both popovers are viewport-constrained
+ * (centered, collision-padded, never wider than the screen), so
+ * they stay fully visible and tappable on narrow phones.
+ * Desktop (`sm:` and up) keeps the exact previous sizing.
  */
 
 // ---------------------------------------------------------------------------
@@ -63,7 +69,7 @@ function startOfToday(): Date {
 }
 
 const FIELD_TRIGGER_CLASS =
-  "flex h-9 w-full cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-sm whitespace-nowrap transition-colors outline-none select-none hover:border-ring focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50";
+  "flex h-11 w-full cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-sm whitespace-nowrap transition-colors outline-none select-none hover:border-ring focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:h-9";
 
 // The app theme primary is purple; the spec calls for a BLUE
 // selected-date indicator. The doubled attribute wins specificity
@@ -125,9 +131,11 @@ export function FollowupDateField({
         </span>
       </PopoverTrigger>
       <PopoverContent
-        align="start"
+        align="center"
         side="bottom"
-        className="w-auto p-2"
+        sideOffset={8}
+        collisionPadding={12}
+        className="w-[min(19rem,calc(100vw-2.5rem))] p-2 sm:w-auto"
         aria-label="Choose follow-up date"
       >
         <div className={BLUE_SELECTED_DAY_CLASS}>
@@ -144,8 +152,8 @@ export function FollowupDateField({
             // Past dates can never validate (the combined instant
             // must be future), so they are unpickable up front.
             disabled={{ before: startOfToday() }}
-            // Compact cells: comfort without the oversized grid.
-            className="[--cell-size:--spacing(6)] p-1"
+            // Roomy cells on phones (easy taps), compact on desktop.
+            className="[--cell-size:--spacing(8)] p-1 sm:[--cell-size:--spacing(6)]"
           />
         </div>
         <div className="flex items-center justify-between border-t border-border px-1 pt-2">
@@ -276,9 +284,11 @@ export function FollowupTimeField({
         </span>
       </PopoverTrigger>
       <PopoverContent
-        align="start"
+        align="center"
         side="bottom"
-        className="w-64"
+        sideOffset={8}
+        collisionPadding={12}
+        className="w-[min(16rem,calc(100vw-2.5rem))]"
         aria-label="Choose follow-up time"
       >
         <div
