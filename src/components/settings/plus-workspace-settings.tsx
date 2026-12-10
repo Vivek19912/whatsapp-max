@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { ArrowUp, ArrowDown, Loader2, Plus, Trash2 } from 'lucide-react';
+import { ArrowUp, ArrowDown, Loader2, Plus, Search, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -36,6 +36,13 @@ export function PlusWorkspaceSettings() {
   const [fields, setFields] = useState<Array<{ id: string; field_key: string; label: string; field_type: string; required: boolean; position: number; options?: string[] | null; visibility?: { field?: string; equals?: string } | null }>>([]);
   const [newField, setNewField] = useState({ label: '', field_type: 'short_text', required: false, options: '', showIfKey: '', showIfValue: '' });
   const [previewOpen, setPreviewOpen] = useState(false);
+  // Feature Access state (reuses plus_workspace_feature_access + members-access API)
+  const [accessMembers, setAccessMembers] = useState<Array<{ user_id: string; full_name: string | null; email: string | null; account_role: string; workspace_enabled: boolean; plus_enabled: boolean }>>([]);
+  const [accessOriginal, setAccessOriginal] = useState<Map<string, { workspace_enabled: boolean; plus_enabled: boolean }>>(new Map());
+  const [accessLoading, setAccessLoading] = useState(true);
+  const [accessSaving, setAccessSaving] = useState(false);
+  const [accessSearch, setAccessSearch] = useState('');
+  const [bulkOption, setBulkOption] = useState<'workspace_only' | 'plus_only' | 'both'>('both');
 
   useEffect(() => {
     let cancelled = false;
@@ -43,8 +50,9 @@ export function PlusWorkspaceSettings() {
       fetch('/api/plus-workspace/settings', { cache: 'no-store' }).then((r) => r.json().catch(() => null)),
       fetch('/api/flows', { cache: 'no-store' }).then((r) => r.json().catch(() => null)),
       fetch('/api/plus-workspace/forms', { cache: 'no-store' }).then((r) => r.json().catch(() => null)),
+      fetch('/api/plus-workspace/members-access', { cache: 'no-store' }).then((r) => r.json().catch(() => null)),
     ])
-      .then(([s, f, fo]) => {
+      .then(([s, f, fo, am]) => {
         if (cancelled) return;
         if (s?.settings) {
           if (Array.isArray(s.settings.calling_priority)) setPriority(s.settings.calling_priority);
@@ -60,6 +68,14 @@ export function PlusWorkspaceSettings() {
             loadFields(def);
           }
         }
+        if (am?.members) {
+          const agents = (am.members as Array<{ user_id: string; full_name: string | null; email: string | null; account_role: string; workspace_enabled: boolean; plus_enabled: boolean }>).filter(
+            (m) => m.account_role === 'agent'
+          );
+          setAccessMembers(agents);
+          setAccessOriginal(new Map(agents.map((m) => [m.user_id, { workspace_enabled: m.workspace_enabled, plus_enabled: m.plus_enabled }])));
+        }
+        setAccessLoading(false);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -83,6 +99,59 @@ export function PlusWorkspaceSettings() {
     const [x] = next.splice(i, 1);
     next.splice(j, 0, x);
     setPriority(next);
+  }
+
+  // Feature Access helpers (reuse members-access API, no new tables/APIs)
+  const accessDirty = accessMembers.some((m) => {
+    const orig = accessOriginal.get(m.user_id);
+    return !orig || orig.workspace_enabled !== m.workspace_enabled || orig.plus_enabled !== m.plus_enabled;
+  });
+  const filteredAccessMembers = accessMembers.filter((m) => {
+    const q = accessSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (m.full_name ?? '').toLowerCase().includes(q) || (m.email ?? '').toLowerCase().includes(q);
+  });
+
+  function applyBulkToAll() {
+    const config =
+      bulkOption === 'workspace_only'
+        ? { workspace_enabled: true, plus_enabled: false }
+        : bulkOption === 'plus_only'
+          ? { workspace_enabled: false, plus_enabled: true }
+          : { workspace_enabled: true, plus_enabled: true };
+    setAccessMembers((prev) => prev.map((m) => ({ ...m, ...config })));
+  }
+
+  async function saveAccess() {
+    const dirty = accessMembers.filter((m) => {
+      const orig = accessOriginal.get(m.user_id);
+      return !orig || orig.workspace_enabled !== m.workspace_enabled || orig.plus_enabled !== m.plus_enabled;
+    });
+    if (dirty.length === 0) {
+      toast.success('Feature access is already up to date.');
+      return;
+    }
+    setAccessSaving(true);
+    try {
+      // Reuse existing individual update logic (bulk API also available server-side).
+      for (const m of dirty) {
+        const res = await fetch('/api/plus-workspace/members-access', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: m.user_id, workspace_enabled: m.workspace_enabled, plus_enabled: m.plus_enabled }),
+        });
+        if (!res.ok) {
+          const j = (await res.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(j?.error || `Could not save access for ${m.full_name || m.email || 'agent'}.`);
+        }
+      }
+      setAccessOriginal(new Map(accessMembers.map((m) => [m.user_id, { workspace_enabled: m.workspace_enabled, plus_enabled: m.plus_enabled }])));
+      toast.success(`Feature access saved for ${dirty.length} agent${dirty.length === 1 ? '' : 's'}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not save feature access.');
+    } finally {
+      setAccessSaving(false);
+    }
   }
 
   async function saveAll() {
@@ -192,6 +261,112 @@ export function PlusWorkspaceSettings() {
   return (
     <div className="space-y-6">
       <SettingsPanelHead title="Plus Workspace" description="Independent calling workflow over existing Workspace leads. Sales activities stay separate." />
+
+      {/* Feature Access */}
+      <Card>
+        <CardContent className="space-y-4 p-5">
+          <div>
+            <h3 className="font-semibold">Feature Access</h3>
+            <p className="mt-1 text-sm text-muted-foreground">Manage which workspaces your team members can access.</p>
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+            <div className="grid flex-1 gap-2 sm:grid-cols-[1fr_auto_auto] sm:items-end">
+              <div className="space-y-1.5">
+                <Label htmlFor="plus-access-bulk">Apply to all agents</Label>
+                <Select value={bulkOption} onValueChange={(v) => { if (v === 'workspace_only' || v === 'plus_only' || v === 'both') setBulkOption(v); }}>
+                  <SelectTrigger id="plus-access-bulk"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="workspace_only">Workspace only</SelectItem>
+                    <SelectItem value="plus_only">Plus Workspace only</SelectItem>
+                    <SelectItem value="both">Both Workspaces</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <Button variant="outline" onClick={applyBulkToAll} disabled={accessLoading || accessMembers.length === 0}>
+                Apply to All
+              </Button>
+              <Button onClick={saveAccess} disabled={accessSaving || !accessDirty}>
+                {accessSaving ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" /> Saving…
+                  </>
+                ) : (
+                  <>Save Access{accessDirty ? ' *' : ''}</>
+                )}
+              </Button>
+            </div>
+          </div>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              placeholder="Search agents by name or email"
+              value={accessSearch}
+              onChange={(e) => setAccessSearch(e.target.value)}
+              className="pl-9"
+              aria-label="Search agents by name or email"
+            />
+          </div>
+
+          {accessLoading ? (
+            <div className="flex items-center justify-center py-8">
+              <Loader2 className="size-5 animate-spin text-muted-foreground" />
+            </div>
+          ) : accessMembers.length === 0 ? (
+            <p className="rounded-md border border-dashed border-border p-4 text-center text-sm text-muted-foreground">
+              No agents in this account yet. Invite agents from Team Members, then enable their workspace access here.
+            </p>
+          ) : filteredAccessMembers.length === 0 ? (
+            <p className="rounded-md border border-dashed border-border p-4 text-center text-sm text-muted-foreground">
+              No agents match “{accessSearch.trim()}”.
+            </p>
+          ) : (
+            <div className="overflow-x-auto rounded-md border border-border">
+              <table className="w-full min-w-[560px] text-sm">
+                <thead>
+                  <tr className="border-b border-border bg-muted/40 text-left">
+                    <th scope="col" className="px-4 py-2.5 font-medium">Team Member</th>
+                    <th scope="col" className="px-4 py-2.5 text-center font-medium">Workspace</th>
+                    <th scope="col" className="px-4 py-2.5 text-center font-medium">Plus Workspace</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredAccessMembers.map((m) => (
+                    <tr key={m.user_id} className="border-b border-border last:border-0">
+                      <td className="px-4 py-2.5">
+                        <p className="font-medium break-words">{m.full_name || 'Unnamed agent'}</p>
+                        <p className="text-xs break-words text-muted-foreground">{m.email || '—'}</p>
+                      </td>
+                      <td className="px-4 py-2.5 text-center">
+                        <Checkbox
+                          checked={m.workspace_enabled}
+                          onCheckedChange={(v) =>
+                            setAccessMembers((prev) => prev.map((x) => (x.user_id === m.user_id ? { ...x, workspace_enabled: v === true } : x)))
+                          }
+                          aria-label={`Workspace access for ${m.full_name || m.email || 'agent'}`}
+                        />
+                      </td>
+                      <td className="px-4 py-2.5 text-center">
+                        <Checkbox
+                          checked={m.plus_enabled}
+                          onCheckedChange={(v) =>
+                            setAccessMembers((prev) => prev.map((x) => (x.user_id === m.user_id ? { ...x, plus_enabled: v === true } : x)))
+                          }
+                          aria-label={`Plus Workspace access for ${m.full_name || m.email || 'agent'}`}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {accessDirty ? (
+            <p className="text-xs text-amber-600 dark:text-amber-400">You have unsaved access changes. Click Save Access to apply them.</p>
+          ) : null}
+        </CardContent>
+      </Card>
 
       {/* Calling Priority */}
       <Card>
