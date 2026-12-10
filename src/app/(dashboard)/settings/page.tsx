@@ -21,6 +21,7 @@ import { ReminderNumberSettings } from
 '@/components/settings/reminder-number-panel';
 import { BusinessProfileSettings } from '@/components/settings/business-profile';
 import { TravelCrmSettings } from '@/components/settings/travel-crm-settings';
+import { PlusWorkspaceSettings } from '@/components/settings/plus-workspace-settings';
 import { MetaIntegrationSettings } from '@/components/settings/meta-integration-settings';
 import { MetaLeadSheetsSettings } from '@/components/settings/meta-lead-sheets-settings';
 import { SettingsPanelHead } from '@/components/settings/settings-panel-head';
@@ -111,6 +112,7 @@ export default function SettingsPage() {
     'reminder-number': <ReminderNumberSettings />,
     'business-profile': <BusinessProfileSettings />,
     'travel-crm': <TravelCrmSettings />,
+    'plus-workspace': <PlusWorkspaceSettings />,
     'meta-lead-ads': <MetaIntegrationSettings />,
     'google-sheets-meta': (
       <section className="space-y-5">

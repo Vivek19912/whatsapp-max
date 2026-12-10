@@ -24,8 +24,9 @@ describe('Features removal — sidebar', () => {
 
   it('follows the required sidebar order', () => {
     expect(navItems[3]).toMatchObject({ href: '/workspace' });
-    expect(navItems[4]).toMatchObject({ href: '/recordings' });
-    expect(navItems[5]).toMatchObject({ href: '/inbox' });
+    expect(navItems[4]).toMatchObject({ href: '/plus-workspace' });
+    expect(navItems[5]).toMatchObject({ href: '/recordings' });
+    expect(navItems[6]).toMatchObject({ href: '/inbox' });
   });
 
   it('keeps every other entry in the required order', () => {
@@ -34,6 +35,7 @@ describe('Features removal — sidebar', () => {
       '/meta-lead-ads/team-performance',
       '/calls',
       '/workspace',
+      '/plus-workspace',
       '/recordings',
       '/inbox',
       '/broadcasts',

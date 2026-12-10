@@ -554,6 +554,24 @@ function useColumnDragAutoscroll(
 export default function WorkspacePage() {
   const { accountId, accountRole, canEditSettings, canSendMessages, isOwner } =
     useAuth();
+  // Plus verification §3: workspace_enabled=false denies Workspace UI (server also 403s).
+  const [workspaceDenied, setWorkspaceDenied] = useState(false);
+  useEffect(() => {
+    if (accountRole !== 'agent') return;
+    let cancelled = false;
+    fetch('/api/plus-workspace/access', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok || cancelled) return;
+        const json = (await res.json().catch(() => null)) as {
+          access?: { workspace_enabled?: boolean };
+        } | null;
+        if (!cancelled && json?.access?.workspace_enabled === false) setWorkspaceDenied(true);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [accountRole]);
   // Agents see Workspace Meta leads according to their View All
   // Conversations grant (server-enforced per table): with it, all
   // account leads; without it, only their own assigned leads. Inbox
@@ -3581,6 +3599,12 @@ export default function WorkspacePage() {
 
   return (
     <div className={cn('space-y-4', dmSans.className)}>
+      {workspaceDenied ? (
+        <div className="mx-auto max-w-xl py-10 text-center">
+          <p className="text-sm text-muted-foreground">Workspace is not enabled for your account. Contact your owner or admin. Plus Workspace remains available from the sidebar.</p>
+        </div>
+      ) : (
+      <>
       <WorkspacePageHeader
         subtitle={
           /* Meta Lead Ads tables hide this subtitle; Flow Tables
@@ -4765,6 +4789,7 @@ export default function WorkspacePage() {
             onSaved={reloadTable}
           />
         )}
+      </>)}
     </div>
   );
 }

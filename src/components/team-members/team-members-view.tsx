@@ -85,6 +85,7 @@ import {
   RecordingConfigDialog,
   type RecordingConfigPatch,
 } from './recording-config-dialog';
+import { PlusAccessDialog } from './plus-access-dialog';
 import { SettingsPanelHead } from '@/components/settings/settings-panel-head';
 import { ROLE_META } from '@/components/settings/role-meta';
 
@@ -150,6 +151,7 @@ export function TeamMembersView() {
   const [removingMember, setRemovingMember] = useState<Member | null>(null);
   const [configMember, setConfigMember] = useState<Member | null>(null);
   const [permMember, setPermMember] = useState<Member | null>(null);
+  const [plusMember, setPlusMember] = useState<Member | null>(null);
   const [devicesMember, setDevicesMember] = useState<CallvaultDeviceMember | null>(
     null,
   );
@@ -442,6 +444,19 @@ export function TeamMembersView() {
                         Access
                       </Button>
                     ) : null}
+                    {isOwner && member.role === 'agent' && !isSelf ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => setPlusMember(member)}
+                        aria-label={`Feature access for ${member.full_name || 'agent'}`}
+                        title="Workspace / Plus Workspace access"
+                      >
+                        <SlidersHorizontal className="size-4" />
+                        Features
+                      </Button>
+                    ) : null}
 
                     {/* CallVault devices (owner-only, agents only — the
                         dialog lists registered devices with per-device
@@ -503,6 +518,8 @@ export function TeamMembersView() {
         onClose={() => setPermMember(null)}
         onSaved={handlePermSaved}
       />
+
+      <PlusAccessDialog member={plusMember} onClose={() => setPlusMember(null)} />
 
       <RecordingConfigDialog
         member={configMember}

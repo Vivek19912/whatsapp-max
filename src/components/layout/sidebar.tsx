@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, type ComponentType, type ReactElement } from "react";
+import { useEffect, useState, type ComponentType, type ReactElement } from "react";
 import { cn } from "@/lib/utils";
 import { getTravelCrmUrl } from "@/lib/travel-crm";
 import { useAuth } from "@/hooks/use-auth";
@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
+  Headset,
   MessageSquare,
   MessageSquareText,
   Megaphone,
@@ -52,6 +53,7 @@ export const navItems: NavItem[] = [
   { href: "/meta-lead-ads/team-performance", label: "Team Performance", icon: UsersRound },
   { href: "/calls", label: "Call Analytics", icon: Phone },
   { href: "/workspace", label: "Workspace", icon: Table2 },
+  { href: "/plus-workspace", label: "Plus Workspace", icon: Headset },
   { href: "/recordings", label: "Recordings", icon: Mic },
   { href: "/inbox", label: "Inbox", icon: MessageSquare },
   { href: "/broadcasts", label: "Bulk Messages", icon: Radio },
@@ -118,6 +120,35 @@ export function Sidebar({ open = false, onClose, collapsed = false, onToggleColl
   // server-side), while viewers never see it.
   const isOwner = accountRole === "owner";
   const isAgent = accountRole === "agent";
+  // Plus Workspace visibility: owners/admins always see it (they configure it);
+  // agents see it only when explicitly enabled. Server APIs enforce this too —
+  // this is visibility only. Defaults to visible while loading to avoid flicker
+  // for authorized users; restricted agents get it hidden after fetch.
+  const [plusVisible, setPlusVisible] = useState(true);
+  useEffect(() => {
+    if (!accountRole) return;
+    if (accountRole === "owner" || accountRole === "admin") {
+      setPlusVisible(true);
+      return;
+    }
+    if (accountRole !== "agent") {
+      setPlusVisible(false);
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/plus-workspace/access", { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const json = (await res.json().catch(() => null)) as {
+          access?: { plus_enabled?: boolean };
+        } | null;
+        if (!cancelled && json?.access) setPlusVisible(json.access.plus_enabled === true);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [accountRole]);
   const visibleNavItems = navItems.filter((item) => {
     // Chat Assignment is hidden from the sidebar UI. The page,
     // route, APIs, and configuration are untouched.
@@ -129,6 +160,7 @@ export function Sidebar({ open = false, onClose, collapsed = false, onToggleColl
     // Team Availability is owner-only (route + API enforce it too).
     if (item.href === "/team-availability") return isOwner;
     if (item.href === "/workspace") return isOwner || canEditSettings || isAgent;
+    if (item.href === "/plus-workspace") return (isOwner || canEditSettings || isAgent) && plusVisible;
     return true;
   });
   const totalUnread = useTotalUnread();

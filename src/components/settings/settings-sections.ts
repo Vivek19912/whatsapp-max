@@ -3,6 +3,7 @@ import {
   Bell,
   Coins,
   Download,
+  Headset,
   Megaphone,
   KeyRound,
   LayoutGrid,
@@ -45,6 +46,7 @@ export const SETTINGS_SECTIONS = [
   'deals',
   'api',
   'webhooks',
+  'plus-workspace',
 ] as const;
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
@@ -102,7 +104,8 @@ export const SECTION_META: Record<SettingsSection, SectionMeta> = {
   // routes, APIs, and components are untouched.
   deals: { id: 'deals', label: 'Deals & currency', icon: Coins, group: 'workspace', hideFromRail: true },
   api: { id: 'api', label: 'API keys', icon: KeyRound, group: 'workspace', hideFromRail: true },
-   webhooks: { id: 'webhooks', label: 'Webhooks', icon: Webhook, group: 'workspace' }
+   webhooks: { id: 'webhooks', label: 'Webhooks', icon: Webhook, group: 'workspace' },
+  'plus-workspace': { id: 'plus-workspace', label: 'Plus Workspace', icon: Headset, group: 'workspace' },
 };
 
 export const RAIL_GROUPS: { label: string | null; group: SectionMeta['group'] }[] = [
