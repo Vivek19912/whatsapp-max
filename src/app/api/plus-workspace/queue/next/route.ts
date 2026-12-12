@@ -97,6 +97,11 @@ export async function POST(request: Request) {
     if (filterFlowId) {
       const { data: f } = await ctx.supabase.from("flows").select("id").eq("id", filterFlowId).eq("account_id", ctx.accountId).maybeSingle();
       if (!f) return NextResponse.json({ error: "Table not found." }, withDbgHeaders(reqId, { status: 404 }));
+      // Campaign scope narrows the authorized queue scope, never expands it:
+      // reject a campaign outside the account's configured historical scope.
+      if (elig.flow_ids && elig.flow_ids.length > 0 && !elig.flow_ids.includes(filterFlowId)) {
+        return NextResponse.json({ error: "Table not found." }, withDbgHeaders(reqId, { status: 404 }));
+      }
       flowIds = [filterFlowId];
     } else if (elig.flow_ids && elig.flow_ids.length > 0) {
       flowIds = elig.flow_ids;

@@ -47,7 +47,7 @@ export function PlusLeadModal({ payload, onClose }: { payload: Payload; onClose:
         if (!open) requestClose();
       }}
     >
-      <DialogContent className="flex max-h-[90vh] w-[min(960px,92vw)] flex-col p-0 sm:max-w-[960px]" aria-describedby={undefined}>
+      <DialogContent className="flex max-h-[90vh] w-[min(960px,92vw)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[960px]">
         <DialogHeader className="shrink-0 border-b border-border px-5 py-4">
           <DialogTitle>Lead Details</DialogTitle>
         </DialogHeader>
