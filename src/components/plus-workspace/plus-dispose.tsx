@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -164,11 +164,19 @@ export function PlusDispose({
       {/* Outcome */}
       <div className="rounded-lg border border-border p-4 text-center">
         <p className="mb-3 text-sm font-medium">Was call connected?</p>
-        <div className="flex justify-center gap-3">
+        <div className="flex flex-col justify-center gap-3 sm:flex-row">
           <Button
             type="button"
-            variant={outcome === 'not_connected' ? 'destructive' : 'outline'}
-            className={cn('min-h-[44px]', outcome !== 'not_connected' && 'text-foreground')}
+            variant="outline"
+            aria-pressed={outcome === 'not_connected'}
+            className={cn(
+              'min-h-[44px] w-full px-6 text-sm font-medium text-white sm:w-auto',
+              'border-red-700 bg-red-600 hover:border-red-800 hover:bg-red-700 hover:text-white active:bg-red-800',
+              'focus-visible:ring-red-500',
+              'dark:border-red-800 dark:bg-red-700 dark:hover:border-red-900 dark:hover:bg-red-800 dark:hover:text-white dark:active:bg-red-900 dark:focus-visible:ring-red-400',
+              outcome === 'not_connected' &&
+                'border-red-900 bg-red-800 font-semibold ring-2 ring-red-950/40 ring-offset-2 ring-offset-background dark:border-red-950 dark:bg-red-900 dark:ring-white/30'
+            )}
             onClick={() => {
               setOutcome('not_connected');
               setAnswers({});
@@ -178,8 +186,16 @@ export function PlusDispose({
           </Button>
           <Button
             type="button"
-            variant={outcome === 'connected' ? 'default' : 'outline'}
-            className={cn('min-h-[44px]', outcome === 'connected' && 'bg-green-600 hover:bg-green-700 text-white')}
+            variant="outline"
+            aria-pressed={outcome === 'connected'}
+            className={cn(
+              'min-h-[44px] w-full px-6 text-sm font-medium text-white sm:w-auto',
+              'border-green-800 bg-green-700 hover:border-green-900 hover:bg-green-800 hover:text-white active:bg-green-900',
+              'focus-visible:ring-green-600',
+              'dark:border-green-900 dark:bg-green-700 dark:hover:border-green-950 dark:hover:bg-green-800 dark:hover:text-white dark:active:bg-green-900 dark:focus-visible:ring-green-500',
+              outcome === 'connected' &&
+                'border-green-950 bg-green-900 font-semibold ring-2 ring-green-950/40 ring-offset-2 ring-offset-background dark:border-green-950 dark:bg-green-900 dark:ring-white/30'
+            )}
             onClick={() => {
               setOutcome('connected');
               setReason('');
@@ -196,18 +212,35 @@ export function PlusDispose({
           <p className="mb-2 text-sm font-medium">Please specify the reason. *</p>
           <div className="space-y-2">
             {PLUS_NOT_CONNECTED_REASONS.map((r) => (
-              <label key={r} className="flex min-h-[44px] cursor-pointer items-start gap-3 rounded-md border border-transparent p-2 hover:bg-muted/50">
-                <input type="radio" name="plus-reason" checked={reason === r} onChange={() => setReason(r)} className="mt-1" />
-                <span className="text-sm">{r}</span>
-              </label>
+              <Fragment key={r}>
+                <label className="flex min-h-[44px] cursor-pointer items-start gap-3 rounded-md border border-transparent p-2 hover:bg-muted/50">
+                  <input
+                    type="radio"
+                    name="plus-reason"
+                    checked={reason === r}
+                    onChange={() => {
+                      setReason(r);
+                      // Clear a previously entered Other Reason so a hidden
+                      // value is never submitted for an unrelated reason.
+                      if (r !== 'Other Reason') setOtherReason('');
+                    }}
+                    className="mt-1"
+                  />
+                  <span className="text-sm">{r}</span>
+                </label>
+                {r === 'Other Reason' && reason === 'Other Reason' ? (
+                  <div className="ml-7 space-y-2 pb-1">
+                    <Label>Please specify the reason. *</Label>
+                    <Textarea
+                      placeholder="Enter the reason why the call was not connected."
+                      value={otherReason}
+                      onChange={(e) => setOtherReason(e.target.value)}
+                    />
+                  </div>
+                ) : null}
+              </Fragment>
             ))}
           </div>
-          {reason === 'Other Reason' ? (
-            <div className="mt-3 space-y-2">
-              <Label>Please specify the reason. *</Label>
-              <Textarea placeholder="Enter the reason why the call was not connected." value={otherReason} onChange={(e) => setOtherReason(e.target.value)} />
-            </div>
-          ) : null}
         </div>
       ) : null}
 
