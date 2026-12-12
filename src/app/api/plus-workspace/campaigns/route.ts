@@ -30,7 +30,7 @@ export async function GET() {
     if (ctx.role === "viewer") return NextResponse.json({ error: "Forbidden." }, { status: 403 });
     const access = await getPlusFeatureAccess(ctx.supabase, ctx.accountId, ctx.userId, ctx.role);
     if (!canUsePlusWorkspace(access, ctx.role)) {
-      return NextResponse.json({ error: "Plus Workspace is not enabled for this user." }, { status: 403 });
+      return NextResponse.json({ error: "Workspace Plus is not enabled for this user." }, { status: 403 });
     }
     const { data, error } = await ctx.supabase.rpc("get_plus_campaign_stats");
     if (error) throw error;

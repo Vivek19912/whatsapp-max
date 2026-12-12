@@ -53,7 +53,7 @@ export const navItems: NavItem[] = [
   { href: "/meta-lead-ads/team-performance", label: "Team Performance", icon: UsersRound },
   { href: "/calls", label: "Call Analytics", icon: Phone },
   { href: "/workspace", label: "Workspace", icon: Table2 },
-  { href: "/plus-workspace", label: "Plus Workspace", icon: Headset },
+  { href: "/plus-workspace", label: "Workspace Plus", icon: Headset },
   { href: "/recordings", label: "Recordings", icon: Mic },
   { href: "/inbox", label: "Inbox", icon: MessageSquare },
   { href: "/broadcasts", label: "Bulk Messages", icon: Radio },

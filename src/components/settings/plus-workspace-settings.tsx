@@ -170,7 +170,7 @@ export function PlusWorkspaceSettings() {
         const j = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(j?.error || 'Could not save.');
       }
-      toast.success('Plus Workspace settings saved.');
+      toast.success('Workspace Plus settings saved.');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not save.');
     } finally {
@@ -260,7 +260,7 @@ export function PlusWorkspaceSettings() {
 
   return (
     <div className="space-y-6">
-      <SettingsPanelHead title="Plus Workspace" description="Independent calling workflow over existing Workspace leads. Sales activities stay separate." />
+      <SettingsPanelHead title="Workspace Plus" description="Independent calling workflow over existing Workspace leads. Sales activities stay separate." />
 
       {/* Feature Access */}
       <Card>
@@ -278,7 +278,7 @@ export function PlusWorkspaceSettings() {
                   <SelectTrigger id="plus-access-bulk"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="workspace_only">Workspace only</SelectItem>
-                    <SelectItem value="plus_only">Plus Workspace only</SelectItem>
+                    <SelectItem value="plus_only">Workspace Plus only</SelectItem>
                     <SelectItem value="both">Both Workspaces</SelectItem>
                   </SelectContent>
                 </Select>
@@ -328,7 +328,7 @@ export function PlusWorkspaceSettings() {
                   <tr className="border-b border-border bg-muted/40 text-left">
                     <th scope="col" className="px-4 py-2.5 font-medium">Team Member</th>
                     <th scope="col" className="px-4 py-2.5 text-center font-medium">Workspace</th>
-                    <th scope="col" className="px-4 py-2.5 text-center font-medium">Plus Workspace</th>
+                    <th scope="col" className="px-4 py-2.5 text-center font-medium">Workspace Plus</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -353,7 +353,7 @@ export function PlusWorkspaceSettings() {
                           onCheckedChange={(v) =>
                             setAccessMembers((prev) => prev.map((x) => (x.user_id === m.user_id ? { ...x, plus_enabled: v === true } : x)))
                           }
-                          aria-label={`Plus Workspace access for ${m.full_name || m.email || 'agent'}`}
+                          aria-label={`Workspace Plus access for ${m.full_name || m.email || 'agent'}`}
                         />
                       </td>
                     </tr>

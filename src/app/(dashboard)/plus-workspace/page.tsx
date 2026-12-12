@@ -167,8 +167,8 @@ export default function PlusWorkspacePage() {
         <Card>
           <CardContent className="space-y-2 p-6 text-center">
             <Headset className="mx-auto size-8 text-muted-foreground" />
-            <h1 className="text-xl font-semibold">Plus Workspace</h1>
-            <p className="text-sm text-muted-foreground">Plus Workspace is not enabled for your account. Contact your owner or admin.</p>
+            <h1 className="text-xl font-semibold">Workspace Plus</h1>
+            <p className="text-sm text-muted-foreground">Workspace Plus is not enabled for your account. Contact your owner or admin.</p>
           </CardContent>
         </Card>
       </div>
@@ -180,7 +180,7 @@ export default function PlusWorkspacePage() {
   return (
     <div className="mx-auto max-w-2xl py-8">
       <div className="mb-6 text-center">
-        <h1 className="text-2xl font-bold tracking-tight">Plus Workspace</h1>
+        <h1 className="text-2xl font-bold tracking-tight">Workspace Plus</h1>
         <p className="mt-1 text-sm text-muted-foreground">Welcome, {String(firstName).split(' ')[0] || 'Agent'}</p>
         <p className="mt-1 text-sm text-muted-foreground">Start calling your assigned leads and complete their dispositions.</p>
       </div>
@@ -247,7 +247,7 @@ export default function PlusWorkspacePage() {
                   setNextAt(null);
                 }}
               >
-                Back to Plus Workspace
+                Back to Workspace Plus
               </Button>
             </div>
           ) : null}

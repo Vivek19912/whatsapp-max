@@ -50,7 +50,7 @@ export async function POST(request: Request) {
     if (ctx.role === "viewer") return NextResponse.json({ error: "Viewers cannot call." }, withDbgHeaders(reqId, { status: 403 }));
     const access = await getPlusFeatureAccess(ctx.supabase, ctx.accountId, ctx.userId, ctx.role);
     if (!canUsePlusWorkspace(access, ctx.role))
-      return NextResponse.json({ error: "Plus Workspace is not enabled for this user." }, withDbgHeaders(reqId, { status: 403 }));
+      return NextResponse.json({ error: "Workspace Plus is not enabled for this user." }, withDbgHeaders(reqId, { status: 403 }));
     dbg(reqId, "auth", {
       ok: true,
       ms: Date.now() - tAuth0,

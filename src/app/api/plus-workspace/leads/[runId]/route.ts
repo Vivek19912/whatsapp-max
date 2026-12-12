@@ -11,7 +11,7 @@ export async function GET(_request: Request, context: { params: Promise<{ runId:
     const ctx = await getCurrentAccount();
     if (ctx.role === "viewer") return NextResponse.json({ error: "Forbidden." }, { status: 403 });
     const access = await getPlusFeatureAccess(ctx.supabase, ctx.accountId, ctx.userId, ctx.role);
-    if (!canUsePlusWorkspace(access, ctx.role)) return NextResponse.json({ error: "Plus Workspace is not enabled." }, { status: 403 });
+    if (!canUsePlusWorkspace(access, ctx.role)) return NextResponse.json({ error: "Workspace Plus is not enabled." }, { status: 403 });
     const { runId } = await context.params;
     const lead = await fetchPlusOriginalLead(ctx.supabase, ctx.accountId, runId);
     if (!lead) return NextResponse.json({ error: "Lead not found." }, { status: 404 });

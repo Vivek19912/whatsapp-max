@@ -3601,7 +3601,7 @@ export default function WorkspacePage() {
     <div className={cn('space-y-4', dmSans.className)}>
       {workspaceDenied ? (
         <div className="mx-auto max-w-xl py-10 text-center">
-          <p className="text-sm text-muted-foreground">Workspace is not enabled for your account. Contact your owner or admin. Plus Workspace remains available from the sidebar.</p>
+          <p className="text-sm text-muted-foreground">Workspace is not enabled for your account. Contact your owner or admin. Workspace Plus remains available from the sidebar.</p>
         </div>
       ) : (
       <>

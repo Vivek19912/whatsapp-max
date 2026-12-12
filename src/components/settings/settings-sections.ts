@@ -105,7 +105,7 @@ export const SECTION_META: Record<SettingsSection, SectionMeta> = {
   deals: { id: 'deals', label: 'Deals & currency', icon: Coins, group: 'workspace', hideFromRail: true },
   api: { id: 'api', label: 'API keys', icon: KeyRound, group: 'workspace', hideFromRail: true },
    webhooks: { id: 'webhooks', label: 'Webhooks', icon: Webhook, group: 'workspace' },
-  'plus-workspace': { id: 'plus-workspace', label: 'Plus Workspace', icon: Headset, group: 'workspace' },
+  'plus-workspace': { id: 'plus-workspace', label: 'Workspace Plus', icon: Headset, group: 'workspace' },
 };
 
 export const RAIL_GROUPS: { label: string | null; group: SectionMeta['group'] }[] = [

@@ -113,7 +113,7 @@ export function PlusCampaignsModal({ open, onOpenChange, onStartCampaign, refres
         <DialogHeader className="shrink-0 border-b border-border px-5 py-4 text-left">
           <DialogTitle>Campaign Details</DialogTitle>
           <DialogDescription className="sr-only">
-            Plus Workspace lead counts per campaign for your authorized leads.
+            Workspace Plus lead counts per campaign for your authorized leads.
           </DialogDescription>
         </DialogHeader>
 

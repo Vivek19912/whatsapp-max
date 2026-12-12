@@ -248,7 +248,7 @@ export function PlusDispose({
         <div className="rounded-lg border border-border p-4">
           <h3 className="mb-3 text-sm font-semibold text-primary">Call Disposition Form</h3>
           {fields.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No connected-call form configured yet. Ask your admin to publish one under Settings → Plus Workspace. You can still set stage and follow-up below.</p>
+            <p className="text-sm text-muted-foreground">No connected-call form configured yet. Ask your admin to publish one under Settings → Workspace Plus. You can still set stage and follow-up below.</p>
           ) : (
             <div className="space-y-4">
               {fields.filter(visible).map((f) => (

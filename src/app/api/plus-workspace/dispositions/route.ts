@@ -14,7 +14,7 @@ export async function POST(request: Request) {
     const ctx = await getCurrentAccount();
     if (ctx.role === "viewer") return NextResponse.json({ error: "Viewers cannot submit." }, { status: 403 });
     const access = await getPlusFeatureAccess(ctx.supabase, ctx.accountId, ctx.userId, ctx.role);
-    if (!canUsePlusWorkspace(access, ctx.role)) return NextResponse.json({ error: "Plus Workspace is not enabled." }, { status: 403 });
+    if (!canUsePlusWorkspace(access, ctx.role)) return NextResponse.json({ error: "Workspace Plus is not enabled." }, { status: 403 });
 
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body) return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
