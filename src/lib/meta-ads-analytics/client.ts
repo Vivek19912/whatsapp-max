@@ -78,6 +78,9 @@ export function resolveAdsRange(
 ): AdsRange {
   const tz = validTimeZone(timeZone);
   const today = accountLocalDay(0, tz, nowMs);
+  // Trailing presets end YESTERDAY (completed days only), matching Meta
+  // Ads Manager semantics. "Today" has its own preset for the current day.
+  const endWindow = accountLocalDay(1, tz, nowMs);
   switch (preset) {
     case "today":
       return { from: today, to: today, label: "Today" };
@@ -86,11 +89,11 @@ export function resolveAdsRange(
       return { from: y, to: y, label: "Yesterday" };
     }
     case "last7":
-      return { from: accountLocalDay(6, tz, nowMs), to: today, label: "Last 7 Days" };
+      return { from: accountLocalDay(7, tz, nowMs), to: endWindow, label: "Last 7 Days" };
     case "last14":
-      return { from: accountLocalDay(13, tz, nowMs), to: today, label: "Last 14 Days" };
+      return { from: accountLocalDay(14, tz, nowMs), to: endWindow, label: "Last 14 Days" };
     case "last30":
-      return { from: accountLocalDay(29, tz, nowMs), to: today, label: "Last 30 Days" };
+      return { from: accountLocalDay(30, tz, nowMs), to: endWindow, label: "Last 30 Days" };
     case "thisMonth": {
       const first = firstOfMonthKey(nowMs, tz);
       return { from: first, to: today, label: "This Month" };
@@ -105,7 +108,7 @@ export function resolveAdsRange(
       if (ok(customFrom) && ok(customTo) && (customFrom as string) <= (customTo as string)) {
         return { from: customFrom as string, to: customTo as string, label: "Custom" };
       }
-      return { from: accountLocalDay(6, tz, nowMs), to: today, label: "Last 7 Days" };
+      return { from: accountLocalDay(7, tz, nowMs), to: endWindow, label: "Last 7 Days" };
     }
   }
 }
@@ -140,7 +143,7 @@ export interface AdsOverview {
   leads_total: number | string | null;
   cost_per_lead: number | string | null;
   impressions: number | string | null;
-  reach: number | string | null;
+  reach_total: number | string | null;
   frequency: number | string | null;
   cpm: number | string | null;
   clicks_all: number | string | null;
@@ -200,10 +203,13 @@ export interface AdsCampaignRow {
   total_count: number | string | null;
 }
 
+export type CampaignVisibility = "all" | "active" | "paused" | "activity";
+
 export function loadAdsCampaigns(
   params: {
     ad_account: string; from: string; to: string; search?: string | null;
     sort?: string; dir?: string; page?: number; page_size?: number;
+    visibility?: CampaignVisibility;
   },
   signal?: AbortSignal,
 ): Promise<{ campaigns: AdsCampaignRow[]; total: number; page: number; page_size: number }> {
@@ -211,6 +217,7 @@ export function loadAdsCampaigns(
     ad_account: params.ad_account, from: params.from, to: params.to,
     sort: params.sort ?? "spend", dir: params.dir ?? "desc",
     page: String(params.page ?? 1), page_size: String(params.page_size ?? 25),
+    visibility: params.visibility ?? "all",
   });
   if (params.search) qs.set("search", params.search);
   return getJson(`/api/meta-ads-analytics/campaigns?${qs.toString()}`, signal);

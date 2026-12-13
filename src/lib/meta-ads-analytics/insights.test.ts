@@ -128,19 +128,38 @@ describe("formatting", () => {
 describe("date ranges use the selected account timezone", () => {
   const tz = "Asia/Kolkata";
   const now = Date.parse("2026-06-15T12:00:00Z");
-  it("last-7d spans 6 days back in IST", () => {
+  it("last-7d spans 7 completed days back, ending yesterday (Meta parity)", () => {
     const r = resolveAdsRange("last7", tz, undefined, undefined, now);
-    expect(r.to).toBe(accountLocalDay(0, tz, now));
-    expect(r.from).toBe(accountLocalDay(6, tz, now));
+    expect(r.to).toBe(accountLocalDay(1, tz, now));
+    expect(r.from).toBe(accountLocalDay(7, tz, now));
+  });
+  it("last-14/last-30 also exclude today", () => {
+    expect(resolveAdsRange("last14", tz, undefined, undefined, now).to).toBe(accountLocalDay(1, tz, now));
+    expect(resolveAdsRange("last14", tz, undefined, undefined, now).from).toBe(accountLocalDay(14, tz, now));
+    expect(resolveAdsRange("last30", tz, undefined, undefined, now).to).toBe(accountLocalDay(1, tz, now));
+    expect(resolveAdsRange("last30", tz, undefined, undefined, now).from).toBe(accountLocalDay(30, tz, now));
+  });
+  it("matches Meta's Dec 6-12 window on Dec 13 (IST)", () => {
+    const dec13 = Date.parse("2026-12-13T06:30:00Z"); // 12:00 IST
+    expect(resolveAdsRange("last7", tz, undefined, undefined, dec13)).toMatchObject({
+      from: "2026-12-06", to: "2026-12-12", label: "Last 7 Days",
+    });
+    expect(resolveAdsRange("last14", tz, undefined, undefined, dec13)).toMatchObject({
+      from: "2026-11-29", to: "2026-12-12",
+    });
+    expect(resolveAdsRange("last30", tz, undefined, undefined, dec13)).toMatchObject({
+      from: "2026-11-13", to: "2026-12-12",
+    });
   });
   it("today window is a single local day", () => {
     const r = resolveAdsRange("today", tz, undefined, undefined, now);
     expect(r.from).toBe(r.to);
   });
-  it("custom range validated, invalid falls back", () => {
+  it("custom range validated, invalid falls back to completed-days last7", () => {
     expect(resolveAdsRange("custom", tz, "2026-06-01", "2026-06-07", now)).toMatchObject({ from: "2026-06-01", to: "2026-06-07" });
     const bad = resolveAdsRange("custom", tz, "oops", "2026-06-07", now);
     expect(bad.from).not.toBe("oops");
+    expect(bad.to).toBe(accountLocalDay(1, tz, now));
   });
   it("backfill window is bounded", () => {
     const r = backfillRange(30, tz, now);

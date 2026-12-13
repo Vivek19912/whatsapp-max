@@ -1,5 +1,6 @@
-// GET /api/meta-ads-analytics/campaigns?ad_account=&from=&to=&search=&sort=&dir=&page=&page_size=
-// Owner-only. Server-side search/sort/pagination. Sort allowlist enforced in RPC.
+// GET /api/meta-ads-analytics/campaigns?ad_account=&from=&to=&search=&sort=&dir=&page=&page_size=&visibility=
+// Owner-only. Server-side search/sort/pagination + inventory visibility
+// (all/active/paused/activity). Visibility allowlist enforced here and in the RPC.
 import { NextResponse } from "next/server";
 
 import {
@@ -10,6 +11,9 @@ import {
 } from "@/lib/meta-ads-analytics/api-auth";
 
 export const dynamic = "force-dynamic";
+
+const VISIBILITIES = ["all", "active", "paused", "activity"] as const;
+export type CampaignVisibility = (typeof VISIBILITIES)[number];
 
 function clampInt(raw: string | null, fallback: number, min: number, max: number): number {
   const n = raw ? Number.parseInt(raw, 10) : NaN;
@@ -31,6 +35,10 @@ export async function GET(request: Request) {
     const dir = (url.searchParams.get("dir") ?? "desc").trim();
     const page = clampInt(url.searchParams.get("page"), 1, 1, 10000);
     const page_size = clampInt(url.searchParams.get("page_size"), 25, 1, 100);
+    const rawVis = (url.searchParams.get("visibility") ?? "all").trim().toLowerCase();
+    const visibility: CampaignVisibility = (VISIBILITIES as readonly string[]).includes(rawVis)
+      ? (rawVis as CampaignVisibility)
+      : "all";
 
     const [{ data, error }, { data: countData, error: countError }] = await Promise.all([
       ctx.supabase.rpc("get_meta_ads_campaigns", {
@@ -42,12 +50,14 @@ export async function GET(request: Request) {
         p_dir: dir,
         p_page: page,
         p_page_size: page_size,
+        p_visibility: visibility,
       }),
       ctx.supabase.rpc("get_meta_ads_campaigns_count", {
         p_ad_account_id: adAccountId,
         p_from: range.from,
         p_to: range.to,
         p_search: search,
+        p_visibility: visibility,
       }),
     ]);
     if (error) throw error;

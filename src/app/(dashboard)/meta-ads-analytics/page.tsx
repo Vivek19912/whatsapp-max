@@ -39,6 +39,7 @@ import {
   type AdsDatePreset,
   type AdsDay,
   type AdsOverview,
+  type CampaignVisibility,
 } from "@/lib/meta-ads-analytics/client";
 
 const PRESETS: Array<{ value: AdsDatePreset; label: string }> = [
@@ -119,6 +120,7 @@ export default function MetaAdsAnalyticsPage() {
   const [campaignPageSize, setCampaignPageSize] = useState(25);
   const [campaignSort, setCampaignSort] = useState("spend");
   const [campaignDir, setCampaignDir] = useState("desc");
+  const [campaignVisibility, setCampaignVisibility] = useState<CampaignVisibility>("all");
   const [campaignSearch, setCampaignSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -172,7 +174,7 @@ export default function MetaAdsAnalyticsPage() {
 
   useEffect(() => {
     setCampaignPage(1);
-  }, [debouncedSearch, campaignSort, campaignDir, campaignPageSize, adAccount, range.from, range.to, campaignFilter]);
+  }, [debouncedSearch, campaignSort, campaignDir, campaignVisibility, campaignPageSize, adAccount, range.from, range.to, campaignFilter]);
 
   const load = useCallback(async () => {
     if (!isOwner || !adAccount) return;
@@ -186,7 +188,7 @@ export default function MetaAdsAnalyticsPage() {
         loadAdsCampaigns({
           ad_account: adAccount, from: range.from, to: range.to,
           search: debouncedSearch || null, sort: campaignSort, dir: campaignDir,
-          page: campaignPage, page_size: campaignPageSize,
+          page: campaignPage, page_size: campaignPageSize, visibility: campaignVisibility,
         }),
         loadAdsSyncStatus(adAccount, {
           from: range.from, to: range.to,
@@ -233,7 +235,7 @@ export default function MetaAdsAnalyticsPage() {
     } finally {
       setLoading(false);
     }
-  }, [isOwner, adAccount, range.from, range.to, campaignFilter, debouncedSearch, campaignSort, campaignDir, campaignPage, campaignPageSize]);
+  }, [isOwner, adAccount, range.from, range.to, campaignFilter, debouncedSearch, campaignSort, campaignDir, campaignPage, campaignPageSize, campaignVisibility]);
 
   useEffect(() => {
     void load();
@@ -506,7 +508,7 @@ export default function MetaAdsAnalyticsPage() {
           {/* Secondary KPIs */}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Secondary metrics">
             <SecondaryStat label="Impressions" value={fmtInt(overview.impressions)} hint="Total ad views" />
-            <SecondaryStat label="Reach" value={fmtInt(overview.reach)} hint="Unique people reached (period)" />
+            <SecondaryStat label="Reach" value={fmtInt(overview.reach_total)} hint="Unique people reached (period)" />
             <SecondaryStat label="Frequency" value={fmtFreq(overview.frequency)} hint="Avg. views per person (period)" />
             <SecondaryStat label="CPM" value={overview.cpm == null ? "N/A" : fmtMoney(overview.cpm, currency)} hint="Cost per 1,000 impressions" />
             <SecondaryStat label="Clicks (All)" value={fmtInt(overview.clicks_all)} hint="All clicks on ads" />
@@ -541,10 +543,28 @@ export default function MetaAdsAnalyticsPage() {
           <Card>
             <CardContent className="space-y-3 p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-sm font-semibold">Campaign Performance</h2>
-                <div className="relative">
-                  <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input placeholder="Search campaigns" value={campaignSearch} onChange={(e) => setCampaignSearch(e.target.value)} className="pl-9 sm:w-64" aria-label="Search campaigns" />
+                <div>
+                  <h2 className="text-sm font-semibold">Campaign Performance</h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {campaignVisibility === "activity"
+                      ? "Only campaigns with verified activity in this range."
+                      : "Full synced inventory. N/A means no verified data for this range — never estimated."}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Select value={campaignVisibility} onValueChange={(v) => setCampaignVisibility((v as CampaignVisibility) || "all")}>
+                    <SelectTrigger className="w-[190px]" aria-label="Campaign inventory filter"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Campaigns</SelectItem>
+                      <SelectItem value="active">Active Campaigns</SelectItem>
+                      <SelectItem value="paused">Paused Campaigns</SelectItem>
+                      <SelectItem value="activity">Campaigns with Activity</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input placeholder="Search campaigns" value={campaignSearch} onChange={(e) => setCampaignSearch(e.target.value)} className="pl-9 sm:w-64" aria-label="Search campaigns" />
+                  </div>
                 </div>
               </div>
               <div className="hidden overflow-x-auto md:block">
