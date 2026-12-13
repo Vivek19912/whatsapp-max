@@ -43,4 +43,13 @@ describe("overview KPI contract", () => {
       expect((RPC_OVERVIEW_KEYS as readonly string[])).toContain(key);
     }
   });
+
+  it("every dashboard dropdown renders an explicit readable label", () => {
+    // Base UI Select.Value renders the raw value when it cannot resolve an
+    // item label, so each trigger passes explicit children (verified live:
+    // triggers previously rendered "last7" / "all" / "act_…").
+    const page = readFileSync(`${root}/src/app/(dashboard)/meta-ads-analytics/page.tsx`, "utf8");
+    expect(page).not.toContain("<SelectValue />");
+    expect(page).not.toContain("<SelectValue/>");
+  });
 });

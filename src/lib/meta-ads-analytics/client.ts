@@ -236,6 +236,23 @@ export function loadAdsSyncStatus(
   return getJson(`/api/meta-ads-analytics/sync-status?${qs.toString()}`, signal);
 }
 
+/**
+ * On-demand coverage check: asks the server whether the exact scope is
+ * fully cached, and if not, queues precisely the missing span for the
+ * background worker. Never fetches Meta directly; deduplicated per scope.
+ */
+export function requestAdsCoverage(
+  adAccount: string,
+  from: string,
+  to: string,
+): Promise<{ covered: boolean; queued?: boolean; running?: boolean; last_synced_at?: string | null }> {
+  return postManualJson(`/api/meta-ads-analytics/ensure`, {
+    ad_account_id: adAccount,
+    from,
+    to,
+  });
+}
+
 export async function postAdsRefresh(adAccount: string, from?: string, to?: string): Promise<Record<string, unknown>> {
   const res = await fetch("/api/meta-ads-analytics/refresh", {
     method: "POST",

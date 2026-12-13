@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type ComponentType } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import Link from "next/link";
 import {
   ArrowDown,
@@ -33,6 +33,7 @@ import {
   loadAdsOverview,
   loadAdsSyncStatus,
   postAdsRefresh,
+  requestAdsCoverage,
   resolveAdsRange,
   type AdsAccount,
   type AdsCampaignRow,
@@ -176,11 +177,29 @@ export default function MetaAdsAnalyticsPage() {
     setCampaignPage(1);
   }, [debouncedSearch, campaignSort, campaignDir, campaignVisibility, campaignPageSize, adAccount, range.from, range.to, campaignFilter]);
 
+  // Complete snapshots keyed by exact coverage scope. Shown with their
+  // freshness timestamp while a background revalidation runs; never mixed
+  // across scopes (switching scope always starts from skeletons).
+  const completeRef = useRef(new Map<string, { overview: AdsOverview | null; days: AdsDay[]; campaigns: AdsCampaignRow[]; campaignTotal: number }>());
+  const loadGenRef = useRef(0);
+  const autoInFlightRef = useRef<string | null>(null);
+  const [autoState, setAutoState] = useState<"idle" | "loading" | "error">("idle");
+
   const load = useCallback(async () => {
     if (!isOwner || !adAccount) return;
+    const gen = ++loadGenRef.current;
+    const camp = campaignFilter === "all" ? null : campaignFilter;
+    const key = `${adAccount}|${range.from}|${range.to}|${camp ?? "all"}`;
+    // A new reporting scope never inherits another scope's figures:
+    // clear first so skeletons (never stale numbers) paint immediately.
+    // Same-scope background reloads below keep data visible instead.
     setLoading(true);
     setError(null);
-    const camp = campaignFilter === "all" ? null : campaignFilter;
+    setOverview(null);
+    setDays([]);
+    setCampaigns([]);
+    setCampaignTotal(0);
+    setAutoState("idle");
     try {
       const [ov, dy, cp, sy] = await Promise.all([
         loadAdsOverview({ ad_account: adAccount, from: range.from, to: range.to, campaign: camp }),
@@ -196,19 +215,7 @@ export default function MetaAdsAnalyticsPage() {
           campaign: camp,
         }).catch(() => ({ account: null, sync: null })),
       ]);
-      setOverview(ov.overview);
-      setDays(dy.days);
-      const nextTotal = Number(cp.total ?? 0) || 0;
-      const nextPages = Math.max(1, Math.ceil(nextTotal / campaignPageSize));
-      // Out-of-range page (e.g. data shrank after filtering): clamp to the
-      // last valid page and reload instead of showing a zero total while
-      // records still exist.
-      if (cp.campaigns.length === 0 && nextTotal > 0 && campaignPage > nextPages) {
-        setCampaignPage(nextPages);
-        return;
-      }
-      setCampaigns(cp.campaigns);
-      setCampaignTotal(nextTotal);
+      if (gen !== loadGenRef.current) return;
       const sync = (sy.sync ?? null) as {
         last_success_at?: string | null;
         status?: string;
@@ -218,24 +225,156 @@ export default function MetaAdsAnalyticsPage() {
         last_covered_to?: string | null;
       } | null;
       const acct = (sy.account ?? null) as { last_synced_at?: string | null } | null;
-      setSyncInfo({
+      const syncState = {
         last_synced_at: (sync?.last_success_at as string | undefined) ?? acct?.last_synced_at ?? null,
         status: typeof sync?.status === "string" ? (sync.status as string) : undefined,
         pending: !!sync?.pending,
         covered: (sync?.covered as boolean | null | undefined) ?? null,
         last_covered_from: (sync?.last_covered_from as string | undefined) ?? null,
         last_covered_to: (sync?.last_covered_to as string | undefined) ?? null,
-      });
+      };
+      setSyncInfo(syncState);
+
+      if (syncState.covered) {
+        // Complete cache for this exact scope: render with its timestamp.
+        const nextTotal = Number(cp.total ?? 0) || 0;
+        const nextPages = Math.max(1, Math.ceil(nextTotal / campaignPageSize));
+        if (cp.campaigns.length === 0 && nextTotal > 0 && campaignPage > nextPages) {
+          setCampaignPage(nextPages);
+          return;
+        }
+        const snapshot = { overview: ov.overview, days: dy.days, campaigns: cp.campaigns, campaignTotal: nextTotal };
+        completeRef.current.set(key, snapshot);
+        setOverview(snapshot.overview);
+        setDays(snapshot.days);
+        setCampaigns(snapshot.campaigns);
+        setCampaignTotal(snapshot.campaignTotal);
+        setLoading(false);
+        return;
+      }
+
+      // Incomplete scope: never render partial sums as period totals.
+      // Reuse a previously completed snapshot for THIS scope if one exists
+      // (with its timestamp); otherwise show skeletons while the worker
+      // backfills exactly the missing span.
+      const previous = completeRef.current.get(key);
+      if (previous) {
+        setOverview(previous.overview);
+        setDays(previous.days);
+        setCampaigns(previous.campaigns);
+        setCampaignTotal(previous.campaignTotal);
+        setLoading(false);
+      }
+      if (autoInFlightRef.current !== key) {
+        autoInFlightRef.current = key;
+        setAutoState("loading");
+        try {
+          const ok = await ensureAndPoll(gen, range.from, range.to);
+          if (gen !== loadGenRef.current) return;
+          if (ok) {
+            await reloadCovered(key, camp);
+          } else {
+            setAutoState("error");
+            setLoading(false);
+          }
+        } finally {
+          if (autoInFlightRef.current === key) autoInFlightRef.current = null;
+        }
+      } else {
+        setLoading(false);
+      }
     } catch (err) {
+      if (gen !== loadGenRef.current) return;
       setError(err instanceof Error ? err.message : "Could not load advertising data.");
       setOverview(null);
       setDays([]);
       setCampaigns([]);
       setCampaignTotal(0);
-    } finally {
       setLoading(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOwner, adAccount, range.from, range.to, campaignFilter, debouncedSearch, campaignSort, campaignDir, campaignPage, campaignPageSize, campaignVisibility]);
+
+  // Reload after the worker completes the missing span: re-read everything
+  // and render only when the scope reports complete.
+  async function reloadCovered(key: string, camp: string | null) {
+    try {
+      const [ov, dy, cp, sy] = await Promise.all([
+        loadAdsOverview({ ad_account: adAccount, from: range.from, to: range.to, campaign: camp }),
+        loadAdsDaily({ ad_account: adAccount, from: range.from, to: range.to, campaign: camp }),
+        loadAdsCampaigns({
+          ad_account: adAccount, from: range.from, to: range.to,
+          search: debouncedSearch || null, sort: campaignSort, dir: campaignDir,
+          page: campaignPage, page_size: campaignPageSize, visibility: campaignVisibility,
+        }),
+        loadAdsSyncStatus(adAccount, {
+          from: range.from, to: range.to,
+          level: camp ? "campaign" : "account",
+          campaign: camp,
+        }).catch(() => ({ account: null, sync: null })),
+      ]);
+      const covered = !!((sy.sync ?? null) as { covered?: boolean | null } | null)?.covered;
+      if (!covered) {
+        setAutoState("error");
+        setLoading(false);
+        return;
+      }
+      const nextTotal = Number(cp.total ?? 0) || 0;
+      const snapshot = { overview: ov.overview, days: dy.days, campaigns: cp.campaigns, campaignTotal: nextTotal };
+      completeRef.current.set(key, snapshot);
+      setOverview(snapshot.overview);
+      setDays(snapshot.days);
+      setCampaigns(snapshot.campaigns);
+      setCampaignTotal(snapshot.campaignTotal);
+      const sync = (sy.sync ?? null) as { last_success_at?: string | null; status?: string; pending?: boolean; covered?: boolean | null } | null;
+      setSyncInfo((prev) => ({
+        ...(prev ?? {}),
+        last_synced_at: (sync?.last_success_at as string | undefined) ?? prev?.last_synced_at ?? null,
+        status: typeof sync?.status === "string" ? sync.status : prev?.status,
+        pending: !!sync?.pending,
+        covered: (sync?.covered as boolean | null | undefined) ?? null,
+      }));
+      setAutoState("idle");
+      setRefreshMsg("Fresh data loaded.");
+      setLoading(false);
+    } catch {
+      setAutoState("error");
+      setLoading(false);
+    }
+  }
+
+  // Ask the server to queue exactly the missing span, then poll until the
+  // ledger reports the scope complete. Bounded (~5 minutes). Returns true
+  // only when coverage is confirmed — never on partial data.
+  async function ensureAndPoll(genAtStart: number, from: string, to: string): Promise<boolean> {
+    const camp = campaignFilter === "all" ? null : campaignFilter;
+    try {
+      await requestAdsCoverage(adAccount, from, to);
+    } catch {
+      return false;
+    }
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 10000));
+      if (genAtStart !== loadGenRef.current) return false;
+      try {
+        const sy = await loadAdsSyncStatus(adAccount, {
+          from, to,
+          level: camp ? "campaign" : "account",
+          campaign: camp,
+        });
+        const s = (sy.sync ?? null) as { status?: string; pending?: boolean; covered?: boolean | null; last_success_at?: string | null } | null;
+        if (s?.covered) return true;
+        if (s?.status === "failed" && !s.pending) {
+          // Worker gave up on this scope: surface failure, not silence.
+          setSyncInfo((prev) => ({ ...(prev ?? {}), status: s.status, pending: false }));
+          return false;
+        }
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
 
   useEffect(() => {
     void load();
@@ -266,15 +405,12 @@ export default function MetaAdsAnalyticsPage() {
     }
   }
 
-  // After a manual refresh, poll sync status and reload once fresh data
-  // lands (cached data stays visible meanwhile). Bounded: ~5 minutes.
-  // Jobs queued behind the worker (pending, not yet claimed) can take
-  // longer than two minutes: at the 2-minute mark the message switches to
-  // "queued" so the user knows the sync is still pending, and polling
-  // continues until fresh data lands or the bound is reached.
+  // After a manual refresh, poll until the ledger reports the requested
+  // scope complete, then reload (cached data stays visible meanwhile).
+  // Bounded: ~5 minutes. Unified with the automatic flow: coverage — not
+  // timestamps — decides when the data is complete.
   async function pollForFresh() {
     const startedAt = Date.now();
-    const before = syncInfo?.last_synced_at ?? null;
     const camp = campaignFilter === "all" ? null : campaignFilter;
     for (let i = 0; i < 30; i++) {
       await new Promise((r) => setTimeout(r, 10000));
@@ -292,7 +428,7 @@ export default function MetaAdsAnalyticsPage() {
           covered: (s?.covered as boolean | null | undefined) ?? null,
         };
         setSyncInfo((prev) => ({ ...(prev ?? {}), ...sync }));
-        if (sync.last_synced_at && sync.last_synced_at !== before) {
+        if (sync.covered) {
           setRefreshMsg("Fresh data loaded.");
           await load();
           return;
@@ -300,7 +436,8 @@ export default function MetaAdsAnalyticsPage() {
         if (Date.now() - startedAt > 120000 && sync.pending) {
           setRefreshMsg("Sync queued — waiting for the worker. Cached data stays visible meanwhile.");
         }
-        if (!sync.pending && Date.now() - startedAt > 30000) {
+        if (s?.status === "failed" && !sync.pending) {
+          setRefreshMsg("Synchronization failed for this range. Please try again.");
           await load();
           return;
         }
@@ -369,7 +506,7 @@ export default function MetaAdsAnalyticsPage() {
           <div className="min-w-44 flex-1 space-y-1.5">
             <p className="text-xs font-medium text-muted-foreground">Ad account</p>
             <Select value={adAccount} onValueChange={(v) => setAdAccount(typeof v === "string" ? v : "")} disabled={accountsLoading || accounts.length === 0}>
-              <SelectTrigger aria-label="Select ad account"><SelectValue placeholder={accountsLoading ? "Loading…" : "Select account"} /></SelectTrigger>
+              <SelectTrigger aria-label="Select ad account"><SelectValue placeholder={accountsLoading ? "Loading…" : "Select account"}>{activeAccount ? `${activeAccount.account_name ?? activeAccount.ad_account_id} (${activeAccount.currency ?? "?"})` : undefined}</SelectValue></SelectTrigger>
               <SelectContent>
                 {accounts.map((a) => (
                   <SelectItem key={a.ad_account_id} value={a.ad_account_id}>
@@ -382,7 +519,7 @@ export default function MetaAdsAnalyticsPage() {
           <div className="min-w-36 flex-1 space-y-1.5">
             <p className="text-xs font-medium text-muted-foreground">Date range</p>
             <Select value={preset} onValueChange={(v) => setPreset(v as AdsDatePreset)}>
-              <SelectTrigger aria-label="Select date range"><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label="Select date range"><SelectValue>{PRESETS.find((p) => p.value === preset)?.label ?? preset}</SelectValue></SelectTrigger>
               <SelectContent>
                 {PRESETS.map((p) => (
                   <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
@@ -405,7 +542,7 @@ export default function MetaAdsAnalyticsPage() {
           <div className="min-w-44 flex-1 space-y-1.5">
             <p className="text-xs font-medium text-muted-foreground">Campaign</p>
             <Select value={campaignFilter} onValueChange={(v) => setCampaignFilter(typeof v === "string" && v ? v : "all")}>
-              <SelectTrigger aria-label="Filter by campaign"><SelectValue placeholder="All campaigns" /></SelectTrigger>
+              <SelectTrigger aria-label="Filter by campaign"><SelectValue placeholder="All campaigns">{campaignFilter === "all" ? "All campaigns" : (campaignOptions.find(([id]) => id === campaignFilter)?.[1] ?? campaignFilter)}</SelectValue></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All campaigns</SelectItem>
                 {campaignOptions.map(([id, name]) => (
@@ -425,6 +562,7 @@ export default function MetaAdsAnalyticsPage() {
             {syncInfo?.last_synced_at ? ` · Last synced ${new Date(syncInfo.last_synced_at).toLocaleString()}` : " · Sync pending"}
           </span>
           {syncInfo?.pending ? <span> · Sync in progress…</span> : null}
+          {autoState === "loading" ? <span> · Updating…</span> : null}
           {refreshMsg ? <span role="status"> · {refreshMsg}</span> : null}
         </div>
       </Card>
@@ -453,52 +591,31 @@ export default function MetaAdsAnalyticsPage() {
           </div>
         </>
       ) : loading ? (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <SkeletonCard key={i} />
-          ))}
+        <div className="space-y-3" role="status" aria-live="polite">
+          {autoState === "loading" ? (
+            <p className="py-2 text-center text-sm text-muted-foreground">Loading advertising data…</p>
+          ) : null}
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <SkeletonCard key={i} />
+            ))}
+          </div>
         </div>
-      ) : error ? (
+      ) : error || autoState === "error" ? (
         <div className="space-y-3 py-8 text-center">
-          <p className="text-sm text-destructive" role="alert">{error}</p>
+          <p className="text-sm text-destructive" role="alert">
+            {error ?? "Unable to load advertising data."}
+          </p>
           <Button variant="outline" size="sm" onClick={() => void load()}>Retry</Button>
         </div>
       ) : !overview || isVerifiedEmpty ? (
         <div className="space-y-3 py-12 text-center">
           <p className="text-sm text-muted-foreground">
-            {syncInfo?.pending
-              ? "Synchronization in progress — cached data will appear here when the first successful sync completes."
-              : isVerifiedEmpty || (syncInfo?.last_covered_from && syncInfo?.last_covered_to)
-                ? "No advertising activity in this range (verified by a completed sync)."
-                : "No advertising data for this range yet. Run a sync to populate it."}
+            No advertising activity in this range (verified by a completed sync).
           </p>
-          {syncInfo?.pending ? null : (
-            <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
-              {refreshing ? (<><Loader2 className="size-4 animate-spin" /> Syncing…</>) : (<><RefreshCw className="size-4" /> Sync now</>)}
-            </Button>
-          )}
         </div>
       ) : (
         <>
-          {(() => {
-            // Exact period-cache coverage wins when the API provides it;
-            // otherwise fall back to the last-success window comparison.
-            // Either way a missing cache row is never presented as a
-            // confirmed zero — the banner stays until coverage is proven.
-            const cf = syncInfo?.last_covered_from ?? null;
-            const ct = syncInfo?.last_covered_to ?? null;
-            const covered = syncInfo?.covered ?? (cf && ct ? cf <= range.from && range.to <= ct : null);
-            if (covered || syncInfo?.pending) return null;
-            return (
-              <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300" role="status">
-                This date range extends beyond synchronized data — figures may be incomplete.{" "}
-                <button type="button" className="underline underline-offset-2" onClick={handleRefresh} disabled={refreshing}>
-                  Sync now
-                </button>{" "}
-                to cover it.
-              </div>
-            );
-          })()}
           {/* Primary KPIs — strongest visual hierarchy */}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             <PrimaryStat title="Amount Spent" value={fmtMoney(overview.spend, currency)} icon={CircleDollarSign} subtitle={`${range.label} · ${currency}`} />
@@ -553,7 +670,7 @@ export default function MetaAdsAnalyticsPage() {
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
                   <Select value={campaignVisibility} onValueChange={(v) => setCampaignVisibility((v as CampaignVisibility) || "all")}>
-                    <SelectTrigger className="w-[190px]" aria-label="Campaign inventory filter"><SelectValue /></SelectTrigger>
+                    <SelectTrigger className="w-[190px]" aria-label="Campaign inventory filter"><SelectValue>{{ all: "All Campaigns", active: "Active Campaigns", paused: "Paused Campaigns", activity: "Campaigns with Activity" }[campaignVisibility]}</SelectValue></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">All Campaigns</SelectItem>
                       <SelectItem value="active">Active Campaigns</SelectItem>
@@ -639,7 +756,7 @@ export default function MetaAdsAnalyticsPage() {
                 </p>
                 <div className="flex items-center gap-2">
                   <Select value={String(campaignPageSize)} onValueChange={(v) => setCampaignPageSize(Number(v ?? 0) || 25)}>
-                    <SelectTrigger className="w-[110px]" aria-label="Campaigns per page"><SelectValue /></SelectTrigger>
+                    <SelectTrigger className="w-[110px]" aria-label="Campaigns per page"><SelectValue>{`${campaignPageSize} / page`}</SelectValue></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="25">25 / page</SelectItem>
                       <SelectItem value="50">50 / page</SelectItem>

@@ -140,9 +140,11 @@ describe("syncAdAccount request URLs", () => {
       expect(paths.some((p) => p.endsWith(`/${CANONICAL}/campaigns`))).toBe(true);
       // Per-campaign period grain.
       expect(paths.some((p) => p.endsWith("/111/insights"))).toBe(true);
-      // Fenced publish received the fetched rows.
-      expect(rpcCalls).toHaveLength(1);
-      expect(rpcCalls[0].name).toBe("publish_meta_ads_cache");
+      // Fenced publish + coverage note + backfill check ran.
+      const byName = rpcCalls.map((r) => r.name);
+      expect(byName).toContain("publish_meta_ads_cache");
+      expect(byName).toContain("note_meta_ads_coverage");
+      expect(byName).toContain("get_meta_ads_coverage");
     } finally {
       vi.unstubAllGlobals();
     }

@@ -343,16 +343,19 @@ export async function syncAdAccount(args: {
     return { ok: false, syncedDays: 0, campaigns: 0, rateLimited, needsReauth, error: message.slice(0, 300) };
   }
 
-  // Current attempt count (for bounded backoff).
+  // Current attempt count (for bounded backoff) + backfill target.
   const { data: stateRow } = await db
     .from("meta_ads_sync_state")
-    .select("attempts,max_attempts")
+    .select("attempts,max_attempts,backfill_target")
     .eq("account_id", accountId)
     .eq("ad_account_id", adAccountId)
     .maybeSingle();
-  const st0 = (stateRow ?? {}) as { attempts?: number; max_attempts?: number };
+  const st0 = (stateRow ?? {}) as { attempts?: number; max_attempts?: number; backfill_target?: string | null };
   const attempts = typeof st0.attempts === "number" ? st0.attempts : 0;
   const maxAttempts = typeof st0.max_attempts === "number" && st0.max_attempts > 0 ? st0.max_attempts : 8;
+  const backfillTarget = /^\d{4}-\d{2}-\d{2}$/.test(st0.backfill_target ?? "")
+    ? (st0.backfill_target as string)
+    : accountLocalDay(90, timezone);
 
   try {
     const timeRange = JSON.stringify({ since: range.from, until: range.to });
@@ -589,13 +592,68 @@ export async function syncAdAccount(args: {
         if (/stale worker|connection changed/i.test(msg)) throw new StaleWorkerError(msg);
         throw publishError;
       }
+
+      // Record per-day coverage in the same fenced manner (claim +
+      // connection generation re-validated inside the transaction), so a
+      // successfully synchronized EMPTY range counts as complete and a
+      // disconnected/expired/replaced worker can never mark coverage.
+      // Any failure here aborts before the success update below, leaving
+      // the published snapshot intact but uncovered — the next sync
+      // simply re-covers the range (fail closed, never false-complete).
+      {
+        const { error: coverageError } = await db.rpc("note_meta_ads_coverage", {
+          p_account_id: accountId,
+          p_ad_account_id: adAccountId,
+          p_run_id: runId,
+          p_from: range.from,
+          p_to: range.to,
+        });
+        if (coverageError) {
+          const msg = coverageError.message ?? "Coverage rejected.";
+          if (/stale worker|connection changed/i.test(msg)) throw new StaleWorkerError(msg);
+          throw coverageError;
+        }
+      }
+    }
+
+    // Automatic historical backfill: after every successful sync, check the
+    // coverage ledger for the [backfill_target, today] window and, when a
+    // gap remains, queue exactly that span as the next one-shot job (picked
+    // up by the regular 5-minute worker — no special scheduler, no full
+    // re-sync, no manual range lost: one-shots are consumed on success).
+    // Newest data always syncs first because the default/periodic window is
+    // the trailing 30 days and only older gaps are chained afterwards.
+    let nextFrom: string | null = null;
+    let nextTo: string | null = null;
+    try {
+      const todayKey = accountLocalDay(0, timezone);
+      if (backfillTarget <= todayKey) {
+        const { data: covData, error: covError } = await db.rpc("get_meta_ads_coverage", {
+          p_ad_account_id: adAccountId,
+          p_from: backfillTarget < range.from ? backfillTarget : range.from,
+          p_to: todayKey,
+          p_account_id: accountId,
+        });
+        const cov = (Array.isArray(covData) ? covData[0] : null) as {
+          covered?: boolean | null; missing_from?: string | null; missing_to?: string | null;
+        } | null;
+        if (!covError && cov && cov.covered === false && cov.missing_from && cov.missing_to) {
+          nextFrom = cov.missing_from;
+          nextTo = cov.missing_to;
+        }
+      }
+    } catch {
+      // Coverage chaining is best-effort: the current sync already
+      // succeeded and is fully recorded; backfill resumes next time.
     }
 
     // Success releases the claim only if we still own it, records the exact
-    // coverage window, and schedules the next regular sync. An empty but
-    // complete response is a genuine zero-activity report for this range.
-    // The one-shot manual range is consumed so later runs revert to the
-    // default trailing window.
+    // coverage window, and schedules the next run: the chained backfill
+    // span when history is still missing, otherwise the regular hourly
+    // cadence. An empty but complete response is a genuine zero-activity
+    // report for this range. The one-shot manual range is consumed so later
+    // runs revert to the default trailing window (unless backfill chaining
+    // queued the next span above).
     const nowIso = new Date().toISOString();
     await db
       .from("meta_ads_sync_state")
@@ -606,11 +664,14 @@ export async function syncAdAccount(args: {
         claimed_at: null,
         claimed_by: null,
         attempts: 0,
-        sync_from: null,
-        sync_to: null,
+        sync_from: nextFrom,
+        sync_to: nextTo,
+        backfill_target: backfillTarget,
         last_covered_from: range.from,
         last_covered_to: range.to,
-        next_run_at: new Date(Date.now() + syncIntervalMinutes() * 60_000).toISOString(),
+        next_run_at: nextFrom
+          ? nowIso
+          : new Date(Date.now() + syncIntervalMinutes() * 60_000).toISOString(),
         updated_at: nowIso,
       })
       .eq("account_id", accountId)
