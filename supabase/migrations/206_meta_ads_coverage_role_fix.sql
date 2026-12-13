@@ -38,6 +38,8 @@ DECLARE
   v_user uuid;
   v_account uuid;
   v_role text;
+  v_claims text;
+  v_jwt_role text := '';
 BEGIN
   IF p_ad_account_id IS NULL OR btrim(p_ad_account_id) = '' THEN RETURN; END IF;
   IF p_from IS NULL OR p_to IS NULL OR p_from > p_to THEN RETURN; END IF;
@@ -46,8 +48,14 @@ BEGIN
   -- serves every request with session_user set to the login role and
   -- SECURITY DEFINER resets current_user to the function owner, so
   -- neither variable can identify the worker. Only the JWT role can.
-  IF COALESCE((current_setting('request.jwt.claims', true)::json ->> 'role'), '',
-       ) = 'service_role'
+  -- request.jwt.claims is '' (not NULL) when unset: NULLIF guards the
+  -- ::json cast, and pg_input_is_valid guards garbage. Browsers can never
+  -- present role service_role (no service key; PostgREST verifies JWTs).
+  v_claims := NULLIF(current_setting('request.jwt.claims', true), '');
+  IF v_claims IS NOT NULL AND pg_input_is_valid(v_claims, 'json') THEN
+    v_jwt_role := COALESCE((v_claims::json ->> 'role'), '');
+  END IF;
+  IF v_jwt_role = 'service_role'
      OR COALESCE(current_setting('request.jwt.claim.role', true), '') = 'service_role'
      OR session_user = 'service_role' THEN
     -- Worker path (never the browser): the tenant is bound through the
