@@ -12,6 +12,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { extractLeadActions, parseAdsAmount, parseAdsInt } from "./insights";
 import { MetaAdsGraphError } from "./graph-client";
 import { getAdsConnectionToken, markAdsNeedsReauth } from "./store";
+import { normalizeManualActId } from "./manual";
 import { META_ADS_ATTRIBUTION_KEY, metaAdsReportingParams, type MetaAdsAnalyticsConfig } from "./config";
 
 export const META_ADS_SYNC_WINDOW_DAYS = 37;
@@ -180,6 +181,28 @@ function toDailyRow(
 const DAILY_FIELDS =
   "spend,impressions,reach,frequency,cpm,clicks,ctr,cpc,inline_link_clicks,inline_link_click_ctr,cost_per_inline_link_click,actions,cost_per_action_type";
 
+/**
+ * Canonical object id for Insights calls (`act_<digits>`, no leading
+ * slash — callers prepend it). Accepts digits or the canonical form and
+ * throws on anything else, so a request path can never contain `act_act_`.
+ */
+export function adsInsightsObjectId(adAccountId: string): string {
+  const canonical = normalizeManualActId(adAccountId);
+  if (!canonical) throw new Error("Invalid ad account ID.");
+  return canonical;
+}
+
+/**
+ * Documented campaign-metadata edge for the configured Graph version
+ * (`/act_<id>/campaigns`, verified live on v26.0; the legacy
+ * `/adcampaigns` alias no longer exists there). Full path including the
+ * leading slash — call with adsGraphRequest, never fetchInsightsPage
+ * (which appends `/insights`).
+ */
+export function adsCampaignsEdgePath(adAccountId: string): string {
+  return `/${adsInsightsObjectId(adAccountId)}/campaigns`;
+}
+
 async function fetchAllPages(
   objectPath: string,
   params: Record<string, string | number | boolean | undefined | null>,
@@ -264,7 +287,16 @@ export async function syncAdAccount(args: {
   if ((Date.parse(`${range.to}T00:00:00Z`) - Date.parse(`${range.from}T00:00:00Z`)) / 86_400_000 > 400) {
     return { ok: false, syncedDays: 0, campaigns: 0, error: "Sync range too large." };
   }
-  const objectPath = `/act_${adAccountId}`;
+  // Canonical bare id (`act_<digits>`, no slash): fetchInsightsPage prepends
+  // `/` and appends `/insights`, so this yields exactly `/act_<id>/insights`.
+  // Invalid input fails closed here — never a malformed `act_act_` request.
+  let insightsObjectId: string;
+  try {
+    insightsObjectId = adsInsightsObjectId(adAccountId);
+  } catch {
+    return { ok: false, syncedDays: 0, campaigns: 0, error: "Invalid ad account ID." };
+  }
+  const objectPath = insightsObjectId;
 
   /** Re-verify ownership of the claim + an active connection before ANY publish. */
   async function assertActive(): Promise<void> {
@@ -424,8 +456,10 @@ export async function syncAdAccount(args: {
     const seenCampaigns = [...new Set(rows.filter((r) => r.level === "campaign").map((r) => r.object_id))].slice(0, 50);
     for (const cid of seenCampaigns) {
       try {
+        // fetchAllPages appends `/insights` itself: pass the bare campaign
+        // id so the request is exactly `/<campaign_id>/insights`.
         const cp = await fetchAllPages(
-          `/${cid}/insights`,
+          cid,
           {
             time_range: JSON.stringify({ since: range.from, until: range.to }),
             fields: "spend,impressions,reach,frequency",
@@ -457,23 +491,27 @@ export async function syncAdAccount(args: {
     }
 
     // Campaign metadata snapshot (bounded): names + status for the table.
-    // Separate edge (/act_<id>/adcampaigns); best-effort — insights rows
-    // remain the source of truth for metrics. Collected here, written once
-    // inside the fenced publish (never a separate unfenced write).
+    // Documented edge (/act_<id>/campaigns, verified live on v26.0) via a
+    // plain GET — never fetchInsightsPage, which appends `/insights`.
+    // Best-effort — insights rows remain the source of truth for metrics.
+    // Collected here, written once inside the fenced publish (never a
+    // separate unfenced write).
     let metaPayload: Array<Record<string, unknown>> = [];
     try {
-      const { fetchInsightsPage } = await import("./graph-client");
+      const { adsGraphRequest } = await import("./graph-client");
       const camps: Array<Record<string, unknown>> = [];
       let after: string | undefined;
       for (let page = 0; page < 5; page++) {
-        const res = await fetchInsightsPage(
-          `/act_${adAccountId}/adcampaigns`,
-          after
-            ? { fields: "id,name,status,effective_status,objective,daily_budget,lifetime_budget,start_time,stop_time", limit: 100, after }
-            : { fields: "id,name,status,effective_status,objective,daily_budget,lifetime_budget,start_time,stop_time", limit: 100 },
-          { token, config, maxAttempts: 2 },
+        const res = await adsGraphRequest<{ data?: Array<Record<string, unknown>>; paging?: { next?: string } }>(
+          adsCampaignsEdgePath(adAccountId),
+          {
+            params: after
+              ? { fields: "id,name,status,effective_status,objective,daily_budget,lifetime_budget,start_time,stop_time", limit: 100, after }
+              : { fields: "id,name,status,effective_status,objective,daily_budget,lifetime_budget,start_time,stop_time", limit: 100 },
+            token, config, maxAttempts: 2,
+          },
         );
-        camps.push(...res.rows);
+        if (Array.isArray(res.data)) camps.push(...res.data);
         const next = res.paging?.next;
         if (!next) break;
         try {
