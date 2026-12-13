@@ -246,11 +246,12 @@ export function requestAdsCoverage(
   from: string,
   to: string,
 ): Promise<{ covered: boolean; queued?: boolean; running?: boolean; last_synced_at?: string | null }> {
-  return postManualJson(`/api/meta-ads-analytics/ensure`, {
-    ad_account_id: adAccount,
-    from,
-    to,
-  });
+  // Bounded: a stalled ensure request must surface as an error, never hang.
+  return withTimeout(postManualJson(`/api/meta-ads-analytics/ensure`, {
+      ad_account_id: adAccount,
+      from,
+      to,
+  }), 30000, "Coverage request");
 }
 
 export async function postAdsRefresh(adAccount: string, from?: string, to?: string): Promise<Record<string, unknown>> {
@@ -289,6 +290,21 @@ async function postManualJson<T>(path: string, body: Record<string, unknown>): P
   const json = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
   if (!res.ok) throw new Error((json && json.error) || "Request failed.");
   return json as T;
+}
+
+/**
+ * Rejects if the wrapped promise does not settle in time. fetch() has no
+ * built-in timeout: without this, one stalled request hangs the dashboard
+ * on skeletons forever (indistinguishable from "still syncing").
+ */
+export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out.`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
 }
 
 /** Verify a pasted System User token server-side (never stored here). */

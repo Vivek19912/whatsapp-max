@@ -35,6 +35,7 @@ import {
   postAdsRefresh,
   requestAdsCoverage,
   resolveAdsRange,
+  withTimeout,
   type AdsAccount,
   type AdsCampaignRow,
   type AdsDatePreset,
@@ -201,7 +202,9 @@ export default function MetaAdsAnalyticsPage() {
     setCampaignTotal(0);
     setAutoState("idle");
     try {
-      const [ov, dy, cp, sy] = await Promise.all([
+      // Bounded first paint: a stalled API must surface the error panel
+      // with Retry, never hang on skeletons.
+      const [ov, dy, cp, sy] = await withTimeout(Promise.all([
         loadAdsOverview({ ad_account: adAccount, from: range.from, to: range.to, campaign: camp }),
         loadAdsDaily({ ad_account: adAccount, from: range.from, to: range.to, campaign: camp }),
         loadAdsCampaigns({
@@ -214,7 +217,7 @@ export default function MetaAdsAnalyticsPage() {
           level: camp ? "campaign" : "account",
           campaign: camp,
         }).catch(() => ({ account: null, sync: null })),
-      ]);
+      ]), 45000, "Dashboard data");
       if (gen !== loadGenRef.current) return;
       const sync = (sy.sync ?? null) as {
         last_success_at?: string | null;
@@ -299,7 +302,7 @@ export default function MetaAdsAnalyticsPage() {
   // and render only when the scope reports complete.
   async function reloadCovered(key: string, camp: string | null) {
     try {
-      const [ov, dy, cp, sy] = await Promise.all([
+      const [ov, dy, cp, sy] = await withTimeout(Promise.all([
         loadAdsOverview({ ad_account: adAccount, from: range.from, to: range.to, campaign: camp }),
         loadAdsDaily({ ad_account: adAccount, from: range.from, to: range.to, campaign: camp }),
         loadAdsCampaigns({
@@ -312,7 +315,7 @@ export default function MetaAdsAnalyticsPage() {
           level: camp ? "campaign" : "account",
           campaign: camp,
         }).catch(() => ({ account: null, sync: null })),
-      ]);
+      ]), 45000, "Dashboard data");
       const covered = !!((sy.sync ?? null) as { covered?: boolean | null } | null)?.covered;
       if (!covered) {
         setAutoState("error");
@@ -348,6 +351,8 @@ export default function MetaAdsAnalyticsPage() {
   // only when coverage is confirmed — never on partial data.
   async function ensureAndPoll(genAtStart: number, from: string, to: string): Promise<boolean> {
     const camp = campaignFilter === "all" ? null : campaignFilter;
+    // Consecutive stalled status polls before giving up (bounded, not infinite).
+    let misses = 0;
     try {
       await requestAdsCoverage(adAccount, from, to);
     } catch {
@@ -357,11 +362,13 @@ export default function MetaAdsAnalyticsPage() {
       await new Promise((r) => setTimeout(r, 10000));
       if (genAtStart !== loadGenRef.current) return false;
       try {
-        const sy = await loadAdsSyncStatus(adAccount, {
+        // Bounded per poll: a stalled status request counts as a miss,
+        // never a hang. Repeated misses surface the error panel.
+        const sy = await withTimeout(loadAdsSyncStatus(adAccount, {
           from, to,
           level: camp ? "campaign" : "account",
           campaign: camp,
-        });
+        }), 15000, "Sync status");
         const s = (sy.sync ?? null) as { status?: string; pending?: boolean; covered?: boolean | null; last_success_at?: string | null } | null;
         if (s?.covered) return true;
         if (s?.status === "failed" && !s.pending) {
@@ -369,8 +376,10 @@ export default function MetaAdsAnalyticsPage() {
           setSyncInfo((prev) => ({ ...(prev ?? {}), status: s.status, pending: false }));
           return false;
         }
+        misses = 0;
       } catch {
-        return false;
+        misses += 1;
+        if (misses >= 5) return false;
       }
     }
     return false;
@@ -412,14 +421,17 @@ export default function MetaAdsAnalyticsPage() {
   async function pollForFresh() {
     const startedAt = Date.now();
     const camp = campaignFilter === "all" ? null : campaignFilter;
+    let misses = 0;
     for (let i = 0; i < 30; i++) {
       await new Promise((r) => setTimeout(r, 10000));
+      let sy: Awaited<ReturnType<typeof loadAdsSyncStatus>> | null = null;
       try {
-        const sy = await loadAdsSyncStatus(adAccount, {
+        sy = await withTimeout(loadAdsSyncStatus(adAccount, {
           from: range.from, to: range.to,
           level: camp ? "campaign" : "account",
           campaign: camp,
-        });
+        }), 15000, "Sync status");
+        misses = 0;
         const s = (sy.sync ?? null) as { last_success_at?: string | null; status?: string; pending?: boolean; covered?: boolean | null } | null;
         const sync = {
           last_synced_at: (s?.last_success_at as string | undefined) ?? null,
@@ -442,7 +454,12 @@ export default function MetaAdsAnalyticsPage() {
           return;
         }
       } catch {
-        return;
+        misses += 1;
+        if (misses >= 5) {
+          setRefreshMsg("Status checks are timing out. Please check your connection and try again.");
+          return;
+        }
+        continue;
       }
     }
     setRefreshMsg("Sync is still queued behind the worker — the dashboard will refresh on your next visit.");
