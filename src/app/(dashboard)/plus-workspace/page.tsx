@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRight, Headset, LayoutGrid, Loader2, Phone } from 'lucide-react';
+import { ArrowRight, Headset, LayoutGrid, Loader2, Phone, Users } from 'lucide-react';
+import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -32,6 +33,7 @@ interface PlusLeadPayload {
 
 export default function PlusWorkspacePage() {
   const { user } = useAuth();
+  const router = useRouter();
   const [accessLoading, setAccessLoading] = useState(true);
   const [allowed, setAllowed] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -178,14 +180,14 @@ export default function PlusWorkspacePage() {
   const firstName = (user as { user_metadata?: { full_name?: string } } | null)?.user_metadata?.full_name ?? 'Agent';
 
   return (
-    <div className="mx-auto max-w-2xl py-8">
+    <div className="mx-auto max-w-4xl py-8">
       <div className="mb-6 text-center">
         <h1 className="text-2xl font-bold tracking-tight">Workspace Plus</h1>
         <p className="mt-1 text-sm text-muted-foreground">Welcome, {String(firstName).split(' ')[0] || 'Agent'}</p>
         <p className="mt-1 text-sm text-muted-foreground">Start calling your assigned leads and complete their dispositions.</p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <Card>
           <CardContent className="flex h-full flex-col items-center gap-3 p-6 text-center">
             <Headset className="size-9 text-primary" />
@@ -221,6 +223,19 @@ export default function PlusWorkspacePage() {
             </div>
             <Button size="lg" variant="outline" className="mt-auto min-h-[44px] w-full px-8" onClick={() => setCampaignsOpen(true)}>
               View Campaigns <ArrowRight className="size-4" />
+            </Button>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="flex h-full flex-col items-center gap-3 p-6 text-center">
+            <Users className="size-9 text-primary" />
+            <div>
+              <h2 className="text-base font-semibold">My Leads</h2>
+              <p className="mt-1 text-sm text-muted-foreground">View and call leads based on their current status.</p>
+            </div>
+            <Button size="lg" variant="outline" className="mt-auto min-h-[44px] w-full px-8" onClick={() => router.push('/plus-workspace/my-leads')}>
+              View Leads <ArrowRight className="size-4" />
             </Button>
           </CardContent>
         </Card>

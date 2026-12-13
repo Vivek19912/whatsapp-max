@@ -66,6 +66,8 @@ export async function POST(request: Request) {
 
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const filterFlowId = typeof body.flow_id === "string" && body.flow_id.trim() !== "" ? body.flow_id.trim() : null;
+    const rawCategory = typeof body.category === "string" ? body.category.trim() : null;
+    const filterCategory = rawCategory === "new" || rawCategory === "follow_up" || rawCategory === "not_connected" ? rawCategory : rawCategory == null || rawCategory === "" ? null : "__invalid__";
 
     const tSettings0 = Date.now();
     const settings = await loadPlusQueueSettings(ctx.supabase, ctx.accountId);
@@ -129,15 +131,32 @@ export async function POST(request: Request) {
     if (settingsBootstrapWrite) dbg(reqId, "settings-bootstrap", { wroteActivatedAt: true });
 
     const tRpc0 = Date.now();
-    const { data: rows, error: rpcErr } = await ctx.supabase.rpc("get_plus_queue_candidates", {
-      p_flow_ids: flowIds,
-      p_since: elig.since,
-      p_include_all: elig.include_all === true,
-      p_activated_at: activatedAt,
-      p_restricted: restricted,
-      p_priority: settings.calling_priority,
-      p_limit: 100,
-    });
+    if (filterCategory === "__invalid__") {
+      return NextResponse.json({ lead: null, message: "No leads available for calling in this category right now." }, withDbgHeaders(reqId));
+    }
+    // Global + My Campaigns use the untouched 201 queue RPC.
+    // My Leads category calling uses the distinct category RPC (never falls back).
+    const useCategoryRpc = filterCategory !== null;
+    const { data: rows, error: rpcErr } = useCategoryRpc
+      ? await ctx.supabase.rpc("get_plus_category_queue_candidates", {
+          p_flow_ids: flowIds,
+          p_since: elig.since,
+          p_include_all: elig.include_all === true,
+          p_activated_at: activatedAt,
+          p_restricted: restricted,
+          p_priority: settings.calling_priority,
+          p_limit: 100,
+          p_category: filterCategory,
+        })
+      : await ctx.supabase.rpc("get_plus_queue_candidates", {
+          p_flow_ids: flowIds,
+          p_since: elig.since,
+          p_include_all: elig.include_all === true,
+          p_activated_at: activatedAt,
+          p_restricted: restricted,
+          p_priority: settings.calling_priority,
+          p_limit: 100,
+        });
     const rpcMs = Date.now() - tRpc0;
     if (rpcErr) {
       const code = (rpcErr as { code?: string }).code ?? "unknown";
@@ -180,7 +199,7 @@ export async function POST(request: Request) {
     if (ordered.length === 0) {
       const reason = resolveEmptyReason({ scopeBlocked: false, orderedCount: 0 });
       dbg(reqId, "final", { totalMs: Date.now() - t0, lead: false, reason, processed: 0, rejected: 0 });
-      return NextResponse.json({ lead: null, message: "No leads available for calling right now." }, withDbgHeaders(reqId));
+      return NextResponse.json({ lead: null, message: filterCategory ? "No leads available for calling in this category right now." : "No leads available for calling right now." }, withDbgHeaders(reqId));
     }
 
     // Try to claim in priority order; continue past legitimate contention, fail on unexpected DB errors.
@@ -267,7 +286,7 @@ export async function POST(request: Request) {
       totalMs: Date.now() - t0, lead: false, reason, processed,
       claimOk, claimP0002, claimEmpty, claimErrorOther, fetchNull,
     });
-    return NextResponse.json({ lead: null, message: "No leads available for calling right now." }, withDbgHeaders(reqId));
+    return NextResponse.json({ lead: null, message: filterCategory ? "No leads available for calling in this category right now." : "No leads available for calling right now." }, withDbgHeaders(reqId));
   } catch (err) {
     const code = (err as { code?: string }).code ?? (err instanceof Error ? err.name : "unknown");
     dbg(reqId, "error", { totalMs: Date.now() - t0, code });
