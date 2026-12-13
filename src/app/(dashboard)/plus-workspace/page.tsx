@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRight, Headset, LayoutGrid, Loader2, Phone, Users } from 'lucide-react';
+import { ArrowRight, FileText, Headset, LayoutGrid, Loader2, Phone, Users } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -236,6 +236,19 @@ export default function PlusWorkspacePage() {
             </div>
             <Button size="lg" variant="outline" className="mt-auto min-h-[44px] w-full px-8" onClick={() => router.push('/plus-workspace/my-leads')}>
               View Leads <ArrowRight className="size-4" />
+            </Button>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="flex h-full flex-col items-center gap-3 p-6 text-center">
+            <FileText className="size-9 text-primary" />
+            <div>
+              <h2 className="text-base font-semibold">My Reports</h2>
+              <p className="mt-1 text-sm text-muted-foreground">Track your calling performance and activity.</p>
+            </div>
+            <Button size="lg" variant="outline" className="mt-auto min-h-[44px] w-full px-8" onClick={() => router.push('/plus-workspace/reports')}>
+              View Reports <ArrowRight className="size-4" />
             </Button>
           </CardContent>
         </Card>
