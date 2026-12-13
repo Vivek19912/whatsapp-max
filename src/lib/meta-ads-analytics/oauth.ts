@@ -89,6 +89,7 @@ const SAFE_REASONS = new Set([
   "wrong_app",
   "account_discovery_failed",
   "session_failed",
+  "disabled",
   "unexpected",
 ]);
 

@@ -239,3 +239,74 @@ export async function postAdsRefresh(adAccount: string, from?: string, to?: stri
   if (!res.ok) throw new Error(String((json as { error?: string } | null)?.error || "Refresh failed."));
   return json ?? {};
 }
+
+export interface ManualDiscoveredAccount {
+  id: string;
+  name: string | null;
+  currency: string | null;
+  timezone: string | null;
+  account_status: number | null;
+}
+
+export interface ManualVerifyResult {
+  valid: boolean;
+  meta_user: { id: string; name: string | null };
+  accounts: ManualDiscoveredAccount[];
+  direct: ManualDiscoveredAccount | null;
+  insights_ok: boolean;
+}
+
+async function postManualJson<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const json = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
+  if (!res.ok) throw new Error((json && json.error) || "Request failed.");
+  return json as T;
+}
+
+/** Verify a pasted System User token server-side (never stored here). */
+export function verifyManualToken(
+  accessToken: string,
+  adAccountId?: string | null,
+): Promise<ManualVerifyResult> {
+  return postManualJson<ManualVerifyResult>("/api/integrations/meta-ads-accounts/manual-verify", {
+    access_token: accessToken,
+    ...(adAccountId ? { ad_account_id: adAccountId } : {}),
+  });
+}
+
+/** Connect verified ad accounts with the verified token. */
+export function connectManualAccounts(
+  accessToken: string,
+  adAccountIds: string[],
+): Promise<{ connected: Array<{ ad_account_id: string; account_name: string | null }>; failed?: Array<{ ad_account_id: string; error: string }> }> {
+  return postManualJson("/api/integrations/meta-ads-accounts/manual-connect", {
+    access_token: accessToken,
+    ad_account_ids: adAccountIds,
+  });
+}
+
+/** Replace the stored token after server-side verification. */
+export function updateManualToken(
+  adAccountId: string,
+  accessToken: string,
+): Promise<{ ok: boolean; ad_account_id: string; account_name: string | null }> {
+  return postManualJson("/api/integrations/meta-ads-accounts/update-token", {
+    ad_account_id: adAccountId,
+    access_token: accessToken,
+  });
+}
+
+/** Live-probe a connected account with its stored token. */
+export function verifyStoredConnection(adAccountId: string): Promise<{
+  ok: boolean;
+  account: { ad_account_id: string; account_name: string | null; currency: string | null; timezone: string | null; account_status: number | null };
+  insights_ok: boolean;
+}> {
+  return postManualJson("/api/integrations/meta-ads-accounts/verify-connection", {
+    ad_account_id: adAccountId,
+  });
+}

@@ -30,10 +30,10 @@ import { EmptyState } from "@/components/dashboard/empty-state";
  * backend functions, tables, and tests are all preserved).
  */
 export function MetaIntegrationSettings() {
-  // Lead Capture stays the default subtab. The retired Conversions API
-  // tab is never offered here (see DEAD FEATURE note above).
-  // OAuth callback lands back here with ?ads_subtab=ad-accounts (full
-  // page load), so the initial tab is derived once — no effect needed.
+  // Lead Capture stays the default subtab.
+  // Ad Accounts uses manual System User tokens (no OAuth): the settings
+  // tab opens directly with ?ads_subtab=ad-accounts, so the initial tab
+  // is derived once — no effect needed.
   const searchParams = useSearchParams();
   const [tab, setTab] = useState(() =>
     searchParams.get("ads_subtab") === "ad-accounts" ? "ad-accounts" : "lead-capture",
