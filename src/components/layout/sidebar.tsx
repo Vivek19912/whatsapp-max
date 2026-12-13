@@ -11,6 +11,7 @@ import Image from "next/image";
 import {
   CalendarClock,
   CalendarDays,
+  ChartNoAxesCombined,
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -51,6 +52,7 @@ interface NavItem {
 export const navItems: NavItem[] = [
   { href: "/meta-lead-ads/dashboard", label: "Dashboard", icon: Megaphone },
   { href: "/meta-lead-ads/team-performance", label: "Team Performance", icon: UsersRound },
+  { href: "/meta-ads-analytics", label: "Meta Ads Analytics", icon: ChartNoAxesCombined },
   { href: "/calls", label: "Call Analytics", icon: Phone },
   { href: "/workspace", label: "Workspace", icon: Table2 },
   { href: "/plus-workspace", label: "Workspace Plus", icon: Headset },
@@ -155,6 +157,8 @@ export function Sidebar({ open = false, onClose, collapsed = false, onToggleColl
     if (item.href === "/chat-assignment") return false;
     // Team Performance is owner-only (route + RPC enforce it too).
     if (item.href === "/meta-lead-ads/team-performance") return isOwner;
+    // Meta Ads Analytics is owner-only (route + RPC enforce it too).
+    if (item.href === "/meta-ads-analytics") return isOwner;
     // Table Assignments is owner-only (route + API enforce it too).
     if (item.href === "/table-assignments") return isOwner;
     // Team Availability is owner-only (route + API enforce it too).

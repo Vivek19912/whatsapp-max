@@ -1,0 +1,241 @@
+// Meta Ads Analytics — browser client (read-only fetches).
+// All dates are account-local YYYY-MM-DD computed in the SELECTED ad
+// account's timezone (never the browser timezone for reporting bounds).
+
+export type AdsDatePreset =
+  | "today" | "yesterday" | "last7" | "last14" | "last30"
+  | "thisMonth" | "lastMonth" | "custom";
+
+export interface AdsRange {
+  from: string;
+  to: string;
+  label: string;
+}
+
+function dayKeyInZone(ms: number, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(ms);
+}
+
+function validTimeZone(tz: string): string {
+  try {
+    new Intl.DateTimeFormat("en-CA", { timeZone: tz });
+    return tz;
+  } catch {
+    return "UTC";
+  }
+}
+
+/** Account-local YYYY-MM-DD for `daysAgo` days before now. */
+export function accountLocalDay(daysAgo: number, timeZone: string, nowMs = Date.now()): string {
+  const tz = validTimeZone(timeZone);
+  const approx = Date.UTC(
+    ...(() => {
+      const p = dayKeyInZone(nowMs, tz).split("-").map(Number);
+      return [p[0], p[1] - 1, p[2]] as [number, number, number];
+    })(),
+  );
+  void approx;
+  // Walk back whole local days using noon-anchored arithmetic.
+  let key = dayKeyInZone(nowMs, tz);
+  for (let i = 0; i < daysAgo; i++) {
+    const [y, m, d] = key.split("-").map(Number);
+    key = dayKeyInZone(Date.UTC(y, m - 1, d) - 12 * 3_600_000, tz);
+  }
+  return key;
+}
+
+function firstOfMonthKey(nowMs: number, tz: string): string {
+  const [y, m] = dayKeyInZone(nowMs, tz).split("-").map(Number);
+  return `${y}-${String(m).padStart(2, "0")}-01`;
+}
+
+function shiftMonth(key: string, delta: number, tz: string): { first: string; last: string } {
+  const [y, m] = key.split("-").map(Number);
+  const idx = y * 12 + (m - 1) + delta;
+  const ny = Math.floor(idx / 12);
+  const nm = (idx % 12) + 1;
+  const first = `${ny}-${String(nm).padStart(2, "0")}-01`;
+  // Last day: first of next month minus 12h, read back in tz.
+  const [fy, fm] = [ny, nm];
+  const nidx = fy * 12 + (fm - 1) + 1;
+  const ny2 = Math.floor(nidx / 12);
+  const nm2 = (nidx % 12) + 1;
+  const nextFirst = Date.UTC(ny2, nm2 - 1, 1);
+  void tz;
+  const last = new Date(nextFirst - 12 * 3_600_000).toISOString().slice(0, 10);
+  // Re-resolve in tz (month lengths are tz-independent for calendar dates).
+  return { first, last };
+}
+
+export function resolveAdsRange(
+  preset: AdsDatePreset,
+  timeZone: string,
+  customFrom?: string,
+  customTo?: string,
+  nowMs = Date.now(),
+): AdsRange {
+  const tz = validTimeZone(timeZone);
+  const today = accountLocalDay(0, tz, nowMs);
+  switch (preset) {
+    case "today":
+      return { from: today, to: today, label: "Today" };
+    case "yesterday": {
+      const y = accountLocalDay(1, tz, nowMs);
+      return { from: y, to: y, label: "Yesterday" };
+    }
+    case "last7":
+      return { from: accountLocalDay(6, tz, nowMs), to: today, label: "Last 7 Days" };
+    case "last14":
+      return { from: accountLocalDay(13, tz, nowMs), to: today, label: "Last 14 Days" };
+    case "last30":
+      return { from: accountLocalDay(29, tz, nowMs), to: today, label: "Last 30 Days" };
+    case "thisMonth": {
+      const first = firstOfMonthKey(nowMs, tz);
+      return { from: first, to: today, label: "This Month" };
+    }
+    case "lastMonth": {
+      const first = firstOfMonthKey(nowMs, tz);
+      const { first: pf, last: pl } = shiftMonth(first, -1, tz);
+      return { from: pf, to: pl, label: "Last Month" };
+    }
+    case "custom": {
+      const ok = (s?: string) => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s);
+      if (ok(customFrom) && ok(customTo) && (customFrom as string) <= (customTo as string)) {
+        return { from: customFrom as string, to: customTo as string, label: "Custom" };
+      }
+      return { from: accountLocalDay(6, tz, nowMs), to: today, label: "Last 7 Days" };
+    }
+  }
+}
+
+export interface AdsAccount {
+  id: string;
+  ad_account_id: string;
+  account_name: string | null;
+  currency: string | null;
+  timezone: string | null;
+  status: string;
+  last_error: string | null;
+  last_synced_at: string | null;
+  has_scopes: boolean;
+}
+
+async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { cache: "no-store", signal });
+  const json = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
+  if (!res.ok) throw new Error((json && json.error) || "Request failed.");
+  return json as T;
+}
+
+export function loadAdsAccounts(signal?: AbortSignal): Promise<{ accounts: AdsAccount[] }> {
+  return getJson("/api/integrations/meta-ads-accounts/accounts", signal);
+}
+
+export interface AdsOverview {
+  spend: number | string | null;
+  leads_onsite: number | string | null;
+  leads_website: number | string | null;
+  leads_total: number | string | null;
+  cost_per_lead: number | string | null;
+  impressions: number | string | null;
+  reach: number | string | null;
+  frequency: number | string | null;
+  cpm: number | string | null;
+  clicks_all: number | string | null;
+  ctr_all: number | string | null;
+  cpc_all: number | string | null;
+  link_clicks: number | string | null;
+  link_ctr: number | string | null;
+  link_cpc: number | string | null;
+  currency: string | null;
+  timezone: string | null;
+  last_synced_at: string | null;
+  campaigns: number | string | null;
+}
+
+export function loadAdsOverview(
+  params: { ad_account: string; from: string; to: string; campaign?: string | null },
+  signal?: AbortSignal,
+): Promise<{ overview: AdsOverview | null }> {
+  const qs = new URLSearchParams({ ad_account: params.ad_account, from: params.from, to: params.to });
+  if (params.campaign) qs.set("campaign", params.campaign);
+  return getJson(`/api/meta-ads-analytics/overview?${qs.toString()}`, signal);
+}
+
+export interface AdsDay {
+  day: string;
+  spend: number | string | null;
+  leads_onsite: number | string | null;
+  cost_per_lead: number | string | null;
+  impressions: number | string | null;
+  reach: number | string | null;
+  frequency: number | string | null;
+}
+
+export function loadAdsDaily(
+  params: { ad_account: string; from: string; to: string; campaign?: string | null },
+  signal?: AbortSignal,
+): Promise<{ days: AdsDay[] }> {
+  const qs = new URLSearchParams({ ad_account: params.ad_account, from: params.from, to: params.to });
+  if (params.campaign) qs.set("campaign", params.campaign);
+  return getJson(`/api/meta-ads-analytics/daily?${qs.toString()}`, signal);
+}
+
+export interface AdsCampaignRow {
+  campaign_id: string;
+  campaign_name: string | null;
+  status: string | null;
+  spend: number | string | null;
+  leads_onsite: number | string | null;
+  cost_per_lead: number | string | null;
+  impressions: number | string | null;
+  reach: number | string | null;
+  frequency: number | string | null;
+  cpm: number | string | null;
+  link_clicks: number | string | null;
+  link_ctr: number | string | null;
+  link_cpc: number | string | null;
+  total_count: number | string | null;
+}
+
+export function loadAdsCampaigns(
+  params: {
+    ad_account: string; from: string; to: string; search?: string | null;
+    sort?: string; dir?: string; page?: number; page_size?: number;
+  },
+  signal?: AbortSignal,
+): Promise<{ campaigns: AdsCampaignRow[]; total: number; page: number; page_size: number }> {
+  const qs = new URLSearchParams({
+    ad_account: params.ad_account, from: params.from, to: params.to,
+    sort: params.sort ?? "spend", dir: params.dir ?? "desc",
+    page: String(params.page ?? 1), page_size: String(params.page_size ?? 25),
+  });
+  if (params.search) qs.set("search", params.search);
+  return getJson(`/api/meta-ads-analytics/campaigns?${qs.toString()}`, signal);
+}
+
+export function loadAdsSyncStatus(
+  adAccount: string,
+  scope?: { from?: string; to?: string; level?: string; campaign?: string | null },
+  signal?: AbortSignal,
+): Promise<{ account: Record<string, unknown> | null; sync: ({ last_success_at?: string | null; status?: string; pending?: boolean; covered?: boolean | null; last_covered_from?: string | null; last_covered_to?: string | null }) | null }> {
+  const qs = new URLSearchParams({ ad_account: adAccount });
+  if (scope?.from) qs.set("from", scope.from);
+  if (scope?.to) qs.set("to", scope.to);
+  if (scope?.level) qs.set("level", scope.level);
+  if (scope?.campaign) qs.set("campaign", scope.campaign);
+  return getJson(`/api/meta-ads-analytics/sync-status?${qs.toString()}`, signal);
+}
+
+export async function postAdsRefresh(adAccount: string, from?: string, to?: string): Promise<Record<string, unknown>> {
+  const res = await fetch("/api/meta-ads-analytics/refresh", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ad_account_id: adAccount, ...(from && to ? { from, to } : {}) }),
+  });
+  const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok) throw new Error(String((json as { error?: string } | null)?.error || "Refresh failed."));
+  return json ?? {};
+}

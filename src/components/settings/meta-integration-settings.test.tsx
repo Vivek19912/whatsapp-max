@@ -22,7 +22,17 @@ describe("MetaIntegrationSettings tabs", () => {
   });
 
   it("keeps Lead Capture as the default subtab", () => {
-    expect(src).toContain('useState("lead-capture")');
+    // Default is Lead Capture unless the OAuth callback lands back with
+    // ?ads_subtab=ad-accounts (full page load, so the initial state is
+    // derived once — never set inside an effect).
+    expect(src).toContain('? "ad-accounts" : "lead-capture"');
+  });
+
+  it("adds the owner-gated Ad Accounts tab without restoring retired CAPI", () => {
+    expect(src).toContain('value="ad-accounts"');
+    expect(src).toContain("Ad Accounts");
+    expect(src).toContain("MetaAdsAccountsSettings");
+    expect(src).toContain("Owner only");
   });
 
   it("never renders the retired Conversions API tab", () => {
