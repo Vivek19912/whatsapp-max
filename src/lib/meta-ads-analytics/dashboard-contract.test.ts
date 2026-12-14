@@ -25,18 +25,25 @@ describe("overview KPI contract", () => {
     expect("reach" in fixture).toBe(false);
   });
 
-  it("dashboard reads reach_total (never the bare reach key)", () => {
-    const page = readFileSync(`${root}/src/app/(dashboard)/meta-ads-analytics/page.tsx`, "utf8");
-    expect(page).toContain("overview.reach_total");
-    expect(page).not.toMatch(/overview\.reach(?![\w])/);
+  it("dashboard reads reach_total on the client type (never a bare reach key)", () => {
+    // The AdsOverview client type must keep the exact RPC key name so a
+    // backend rename surfaces loudly instead of rendering N/A forever.
+    // (Checked against the type, not the page: the simplified UI no
+    // longer displays every RPC key. Other interfaces, e.g. daily and
+    // campaign rows, legitimately carry their own `reach` fields.)
+    const client = readFileSync(`${root}/src/lib/meta-ads-analytics/client.ts`, "utf8");
+    const overviewBlock = client.slice(
+      client.indexOf("export interface AdsOverview"),
+      client.indexOf("export function loadAdsOverview"),
+    );
+    expect(overviewBlock).toContain("reach_total: number | string | null;");
+    expect(overviewBlock).not.toMatch(/^\s*reach[?:,]/m);
   });
 
   it("every displayed KPI key exists on the client type", () => {
     const page = readFileSync(`${root}/src/app/(dashboard)/meta-ads-analytics/page.tsx`, "utf8");
     for (const key of [
-      "spend", "leads_onsite", "cost_per_lead", "impressions", "reach_total",
-      "frequency", "cpm", "clicks_all", "ctr_all", "cpc_all",
-      "link_clicks", "link_ctr", "link_cpc",
+      "spend", "leads_onsite", "cost_per_lead",
     ] as const) {
       // Direct access (overview.<key>) or cast access ((overview as …).<key>).
       expect(page.includes(`overview.${key}`) || page.includes(`).${key}`)).toBe(true);

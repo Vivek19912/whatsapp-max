@@ -15,7 +15,7 @@ import {
   Search,
   Users,
 } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { useAuth } from "@/hooks/use-auth";
 import { Badge } from "@/components/ui/badge";
@@ -79,16 +79,6 @@ function fmtMoney(v: unknown, currency: string | null): string {
   } catch {
     return `${currency ?? ""} ${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`.trim();
   }
-}
-
-function fmtPct(v: unknown): string {
-  const n = num(v);
-  return n === null ? "N/A" : `${n.toFixed(2)}%`;
-}
-
-function fmtFreq(v: unknown): string {
-  const n = num(v);
-  return n === null ? "N/A" : n.toFixed(2);
 }
 
 function StatusBadge({ status }: { status: string | null }) {
@@ -641,40 +631,11 @@ export default function MetaAdsAnalyticsPage() {
             <PrimaryStat title="On-Meta Leads" value={fmtInt((overview as AdsOverview).leads_onsite)} icon={Users} subtitle="onsite_conversion.lead_grouped" />
             <PrimaryStat title="Cost per Lead" value={overview.cost_per_lead == null ? "N/A" : fmtMoney(overview.cost_per_lead, currency)} icon={Eye} subtitle="Spend ÷ On-Meta Leads" />
           </div>
-          {/* Secondary KPIs */}
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Secondary metrics">
-            <SecondaryStat label="Impressions" value={fmtInt(overview.impressions)} hint="Total ad views" />
-            <SecondaryStat label="Reach" value={fmtInt(overview.reach_total)} hint="Unique people reached (period)" />
-            <SecondaryStat label="Frequency" value={fmtFreq(overview.frequency)} hint="Avg. views per person (period)" />
-            <SecondaryStat label="CPM" value={overview.cpm == null ? "N/A" : fmtMoney(overview.cpm, currency)} hint="Cost per 1,000 impressions" />
-            <SecondaryStat label="Clicks (All)" value={fmtInt(overview.clicks_all)} hint="All clicks on ads" />
-            <SecondaryStat label="CTR (All)" value={fmtPct(overview.ctr_all)} hint="All clicks ÷ impressions" />
-            <SecondaryStat label="CPC (All)" value={overview.cpc_all == null ? "N/A" : fmtMoney(overview.cpc_all, currency)} hint="Spend ÷ all clicks" />
-            <SecondaryStat label="Link Clicks" value={fmtInt(overview.link_clicks)} hint="Outbound link clicks" />
-            <SecondaryStat label="Link CTR" value={fmtPct(overview.link_ctr)} hint="Link clicks ÷ impressions" />
-            <SecondaryStat label="Link CPC" value={overview.link_cpc == null ? "N/A" : fmtMoney(overview.link_cpc, currency)} hint="Spend ÷ link clicks" />
-          </div>
           {/* Charts */}
           <div className="grid gap-3 xl:grid-cols-2">
             <DailyBarCard title="Daily Ad Spend" days={days} dataKey="spend" currency={currency} />
             <DailyBarCard title="Daily Lead Volume" days={days} dataKey="leads" currency={currency} />
           </div>
-          <Card>
-            <CardContent className="p-4">
-              <h2 className="text-sm font-semibold">Daily Cost per Lead</h2>
-              <div className="mt-2 h-[260px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={days.map((d) => ({ date: d.day.slice(5), cpl: d.cost_per_lead == null ? null : Number(d.cost_per_lead) }))}>
-                    <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
-                    <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} />
-                    <Tooltip />
-                    <Line type="monotone" dataKey="cpl" name="CPL" stroke="var(--color-primary, #2563eb)" dot={false} connectNulls />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            </CardContent>
-          </Card>
           {/* Campaign table */}
           <Card>
             <CardContent className="space-y-3 p-4">
@@ -712,18 +673,11 @@ export default function MetaAdsAnalyticsPage() {
                       <TableHead className="text-right"><SortButton label="Spend" active={campaignSort === "spend"} dir={campaignDir} onClick={() => toggleSort("spend")} /></TableHead>
                       <TableHead className="text-right"><SortButton label="Leads" active={campaignSort === "leads_onsite"} dir={campaignDir} onClick={() => toggleSort("leads_onsite")} /></TableHead>
                       <TableHead className="text-right"><SortButton label="CPL" active={campaignSort === "cost_per_lead"} dir={campaignDir} onClick={() => toggleSort("cost_per_lead")} /></TableHead>
-                      <TableHead className="text-right">Impressions</TableHead>
-                      <TableHead className="text-right">Reach</TableHead>
-                      <TableHead className="text-right">Frequency</TableHead>
-                      <TableHead className="text-right">CPM</TableHead>
-                      <TableHead className="text-right">Link Clicks</TableHead>
-                      <TableHead className="text-right">Link CTR</TableHead>
-                      <TableHead className="text-right">Link CPC</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {campaigns.length === 0 ? (
-                      <TableRow><TableCell colSpan={12} className="py-8 text-center text-sm text-muted-foreground">No campaigns with activity in this range.</TableCell></TableRow>
+                      <TableRow><TableCell colSpan={5} className="py-8 text-center text-sm text-muted-foreground">No campaigns with activity in this range.</TableCell></TableRow>
                     ) : (
                       campaigns.map((c) => (
                         <TableRow key={c.campaign_id}>
@@ -732,13 +686,6 @@ export default function MetaAdsAnalyticsPage() {
                           <TableCell className="text-right tabular-nums">{fmtMoney(c.spend, currency)}</TableCell>
                           <TableCell className="text-right tabular-nums">{fmtInt(c.leads_onsite)}</TableCell>
                           <TableCell className="text-right tabular-nums">{c.cost_per_lead == null ? "N/A" : fmtMoney(c.cost_per_lead, currency)}</TableCell>
-                          <TableCell className="text-right tabular-nums">{fmtInt(c.impressions)}</TableCell>
-                          <TableCell className="text-right tabular-nums">{fmtInt(c.reach)}</TableCell>
-                          <TableCell className="text-right tabular-nums">{fmtFreq(c.frequency)}</TableCell>
-                          <TableCell className="text-right tabular-nums">{c.cpm == null ? "N/A" : fmtMoney(c.cpm, currency)}</TableCell>
-                          <TableCell className="text-right tabular-nums">{fmtInt(c.link_clicks)}</TableCell>
-                          <TableCell className="text-right tabular-nums">{fmtPct(c.link_ctr)}</TableCell>
-                          <TableCell className="text-right tabular-nums">{c.link_cpc == null ? "N/A" : fmtMoney(c.link_cpc, currency)}</TableCell>
                         </TableRow>
                       ))
                     )}
@@ -760,9 +707,6 @@ export default function MetaAdsAnalyticsPage() {
                           <div><dt className="text-[11px] text-muted-foreground">Spend</dt><dd className="tabular-nums font-medium">{fmtMoney(c.spend, currency)}</dd></div>
                           <div><dt className="text-[11px] text-muted-foreground">Leads</dt><dd className="tabular-nums font-medium">{fmtInt(c.leads_onsite)}</dd></div>
                           <div><dt className="text-[11px] text-muted-foreground">CPL</dt><dd className="tabular-nums">{c.cost_per_lead == null ? "N/A" : fmtMoney(c.cost_per_lead, currency)}</dd></div>
-                          <div><dt className="text-[11px] text-muted-foreground">Impressions</dt><dd className="tabular-nums">{fmtInt(c.impressions)}</dd></div>
-                          <div><dt className="text-[11px] text-muted-foreground">Reach</dt><dd className="tabular-nums">{fmtInt(c.reach)}</dd></div>
-                          <div><dt className="text-[11px] text-muted-foreground">Link CTR</dt><dd className="tabular-nums">{fmtPct(c.link_ctr)}</dd></div>
                         </dl>
                       </CardContent>
                     </Card>
@@ -819,15 +763,6 @@ function PrimaryStat({ title, value, icon: Icon, subtitle }: { title: string; va
       </div>
       <p className="mt-2 text-[34px] leading-none font-bold tracking-tight tabular-nums text-foreground">{value}</p>
       <p className="mt-2 text-[13px] text-muted-foreground">{subtitle}</p>
-    </div>
-  );
-}
-
-function SecondaryStat({ label, value, hint }: { label: string; value: string; hint: string }) {
-  return (
-    <div className="rounded-xl border border-border bg-card p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-      <p className="text-[13px] font-medium text-muted-foreground" title={hint}>{label}</p>
-      <p className="mt-2 text-2xl font-bold tracking-tight tabular-nums text-foreground">{value}</p>
     </div>
   );
 }
