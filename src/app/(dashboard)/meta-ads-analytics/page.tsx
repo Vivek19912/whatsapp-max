@@ -14,10 +14,12 @@ import {
   RefreshCw,
   Search,
   Users,
+  Wallet,
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { useAuth } from "@/hooks/use-auth";
+import { loadAdsBalance, type AdsBalanceResult } from "@/lib/meta-ads-analytics/balance";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -120,6 +122,9 @@ export default function MetaAdsAnalyticsPage() {
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState<string | null>(null);
+  const [balance, setBalance] = useState<AdsBalanceResult | null>(null);
+  const [balanceLoading, setBalanceLoading] = useState(false);
+  const balanceReqRef = useRef(0);
   const [syncInfo, setSyncInfo] = useState<{
     last_synced_at?: string | null;
     status?: string;
@@ -176,6 +181,33 @@ export default function MetaAdsAnalyticsPage() {
   const loadGenRef = useRef(0);
   const autoInFlightRef = useRef<string | null>(null);
   const [autoState, setAutoState] = useState<"idle" | "loading" | "error">("idle");
+
+  // Available balance is account-level (independent of date range and
+  // campaign). It loads once per selected ad account — never on filter
+  // changes — and never blocks the reporting dashboard on failure.
+  const loadBalance = useCallback(async () => {
+    if (!isOwner || !adAccount) {
+      setBalance(null);
+      return;
+    }
+    const id = ++balanceReqRef.current;
+    setBalanceLoading(true);
+    try {
+      const b = await loadAdsBalance(adAccount);
+      if (balanceReqRef.current !== id) return; // stale account, ignore
+      setBalance(b);
+    } catch {
+      if (balanceReqRef.current !== id) return;
+      setBalance({ status: "unavailable", amount: null, currency: null, fetchedAt: new Date().toISOString() });
+    } finally {
+      if (balanceReqRef.current === id) setBalanceLoading(false);
+    }
+  }, [isOwner, adAccount]);
+
+  useEffect(() => {
+    setBalance(null);
+    void loadBalance();
+  }, [loadBalance]);
 
   const load = useCallback(async () => {
     if (!isOwner || !adAccount) return;
@@ -386,6 +418,7 @@ export default function MetaAdsAnalyticsPage() {
     if (!adAccount || refreshing) return;
     setRefreshing(true);
     setRefreshMsg(null);
+    void loadBalance();
     try {
       const res = await postAdsRefresh(adAccount, range.from, range.to);
       const r = res as { pending?: boolean; cooldown?: boolean; queued?: boolean; message?: string; retryInSec?: number };
@@ -626,10 +659,30 @@ export default function MetaAdsAnalyticsPage() {
       ) : (
         <>
           {/* Primary KPIs — strongest visual hierarchy */}
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <PrimaryStat title="Amount Spent" value={fmtMoney(overview.spend, currency)} icon={CircleDollarSign} subtitle={`${range.label} · ${currency}`} />
             <PrimaryStat title="On-Meta Leads" value={fmtInt((overview as AdsOverview).leads_onsite)} icon={Users} subtitle="onsite_conversion.lead_grouped" />
             <PrimaryStat title="Cost per Lead" value={overview.cost_per_lead == null ? "N/A" : fmtMoney(overview.cost_per_lead, currency)} icon={Eye} subtitle="Spend ÷ On-Meta Leads" />
+            <PrimaryStat
+              title="Available Balance"
+              value={
+                balance?.status === "verified"
+                  ? fmtMoney(balance.amount, balance.currency)
+                  : balanceLoading
+                    ? "…"
+                    : "N/A"
+              }
+              icon={Wallet}
+              subtitle={
+                balance?.status === "verified"
+                  ? `Prepaid balance · Updated ${new Date(balance.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                  : balance?.status === "postpaid"
+                    ? "Postpaid billing"
+                    : balanceLoading
+                      ? "Checking balance…"
+                      : "Balance unavailable"
+              }
+            />
           </div>
           {/* Charts */}
           <div className="grid gap-3 xl:grid-cols-2">
