@@ -16,6 +16,7 @@ import type {
   MetaLeadStageSplit,
 } from '@/lib/meta-leads-dashboard/types'
 import { KpiCard } from '@/components/dashboard/kpi-card'
+import { DashboardTabs } from '@/components/dashboard/dashboard-tabs'
 import { SkeletonCard } from '@/components/dashboard/skeleton'
 import { MetaDailyChart } from '@/components/meta-leads-dashboard/meta-daily-chart'
 import { MetaMonthlyChart } from '@/components/meta-leads-dashboard/meta-monthly-chart'
@@ -58,6 +59,7 @@ function DashboardLoadingState() {
   return (
     <div className="space-y-5">
       <h1 className="text-2xl font-bold tracking-tight text-foreground">Dashboard</h1>
+      <DashboardTabs />
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <SkeletonCard key="kpi-today" />
         <SkeletonCard key="kpi-yesterday" />
@@ -156,6 +158,7 @@ function OwnerDashboard() {
   return (
     <div className="space-y-5">
       <h1 className="text-2xl font-bold tracking-tight text-foreground">Dashboard</h1>
+      <DashboardTabs />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {kpiLoading ? (
@@ -257,6 +260,7 @@ function AgentDashboard() {
   return (
     <div className="space-y-5">
       <h1 className="text-2xl font-bold tracking-tight text-foreground">My Dashboard</h1>
+      <DashboardTabs />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {kpiLoading ? (

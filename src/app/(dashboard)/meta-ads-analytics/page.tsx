@@ -25,6 +25,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { EmptyState } from "@/components/dashboard/empty-state";
+import { DashboardTabs } from "@/components/dashboard/dashboard-tabs";
 import { SkeletonCard } from "@/components/dashboard/skeleton";
 import {
   loadAdsAccounts,
@@ -516,6 +517,7 @@ export default function MetaAdsAnalyticsPage() {
         <h1 className="text-2xl font-bold tracking-tight text-foreground">Meta Ads Analytics</h1>
         <p className="mt-1 text-sm text-muted-foreground">Track advertising spend, lead generation and campaign performance.</p>
       </div>
+      <DashboardTabs />
 
       {/* Header controls */}
       <Card>

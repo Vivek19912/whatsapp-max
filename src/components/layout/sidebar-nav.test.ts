@@ -16,23 +16,22 @@ describe('Features removal — sidebar', () => {
     );
   });
 
-  it('leads with Dashboard, Meta Ads Analytics, then Call Analytics', () => {
+  it('leads with Dashboard, Call Analytics, then Workspace', () => {
     expect(navItems[0]).toMatchObject({ href: '/meta-lead-ads/dashboard', label: 'Dashboard' });
-    expect(navItems[1]).toMatchObject({ href: '/meta-ads-analytics', label: 'Meta Ads Analytics' });
-    expect(navItems[2]).toMatchObject({ href: '/calls', label: 'Call Analytics' });
+    expect(navItems[1]).toMatchObject({ href: '/calls', label: 'Call Analytics' });
+    expect(navItems[2]).toMatchObject({ href: '/workspace', label: 'Workspace' });
   });
 
   it('follows the required sidebar order', () => {
-    expect(navItems[3]).toMatchObject({ href: '/workspace' });
-    expect(navItems[4]).toMatchObject({ href: '/plus-workspace' });
-    expect(navItems[5]).toMatchObject({ href: '/recordings' });
-    expect(navItems[6]).toMatchObject({ href: '/inbox' });
+    expect(navItems[3]).toMatchObject({ href: '/plus-workspace' });
+    expect(navItems[4]).toMatchObject({ href: '/recordings' });
+    expect(navItems[5]).toMatchObject({ href: '/inbox' });
+    expect(navItems[6]).toMatchObject({ href: '/broadcasts' });
   });
 
   it('keeps every other entry in the required order', () => {
     expect(navItems.map((i) => i.href)).toEqual([
       '/meta-lead-ads/dashboard',
-      '/meta-ads-analytics',
       '/calls',
       '/workspace',
       '/plus-workspace',
@@ -72,16 +71,26 @@ describe('Features removal — sidebar', () => {
     ).toBe('Dashboard');
   });
 
-  it('places Meta Ads Analytics second, owner-only, with no Beta badge', () => {
-    expect(navItems[1]).toMatchObject({ href: '/meta-ads-analytics', label: 'Meta Ads Analytics' });
-    expect(navItems[1].beta ?? false).toBe(false);
+  it('moved Meta Ads Analytics inside Dashboard (no sidebar entry; pages untouched)', () => {
+    // Active feature relocated as Dashboard subtabs — not retired.
+    // The /meta-ads-analytics page, API route, RPCs, and data are
+    // untouched and both URLs keep working.
+    const hrefs = navItems.map((i) => i.href);
+    expect(hrefs).not.toContain('/meta-ads-analytics');
+    expect(
+      navItems.some((i) => i.label === 'Meta Ads Analytics')
+    ).toBe(false);
+    expect(existsSync(join(root, 'src/app/(dashboard)/meta-ads-analytics/page.tsx'))).toBe(true);
+    const tabsSrc = readFileSync(join(root, 'src/components/dashboard/dashboard-tabs.tsx'), 'utf8');
+    expect(tabsSrc).toContain("DASHBOARD_ADS_HREF = '/meta-ads-analytics'");
+    expect(tabsSrc).toContain("DASHBOARD_OVERVIEW_HREF = '/meta-lead-ads/dashboard'");
     const sidebarSrc = readFileSync(join(root, 'src/components/layout/sidebar.tsx'), 'utf8');
-    expect(sidebarSrc).toContain('if (item.href === "/meta-ads-analytics") return isOwner;');
+    expect(sidebarSrc).toContain('pathname.startsWith("/meta-ads-analytics")');
   });
 
-  it('places Workspace fourth with no Beta badge', () => {
-    expect(navItems[3]).toMatchObject({ href: '/workspace' });
-    expect(navItems[3].beta ?? false).toBe(false);
+  it('places Workspace third with no Beta badge', () => {
+    expect(navItems[2]).toMatchObject({ href: '/workspace' });
+    expect(navItems[2].beta ?? false).toBe(false);
   });
 
   it('places Chat Assignment last', () => {

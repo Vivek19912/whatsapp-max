@@ -11,7 +11,6 @@ import Image from "next/image";
 import {
   CalendarClock,
   CalendarDays,
-  ChartNoAxesCombined,
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -55,7 +54,10 @@ export const navItems: NavItem[] = [
   // The page (/meta-lead-ads/team-performance), API route, RPCs, and
   // historical data are untouched and the direct URL keeps working.
   // Do NOT restore or reuse this entry without explicit approval.
-  { href: "/meta-ads-analytics", label: "Meta Ads Analytics", icon: ChartNoAxesCombined },
+  // Meta Ads Analytics lives inside Dashboard as a subtab (see
+  // DashboardTabs) — same page and route, only the navigation entry
+  // point moved. Active feature: do NOT mark retired and do not gate
+  // it here; the subtab enforces the existing owner-only visibility.
   { href: "/calls", label: "Call Analytics", icon: Phone },
   { href: "/workspace", label: "Workspace", icon: Table2 },
   { href: "/plus-workspace", label: "Workspace Plus", icon: Headset },
@@ -163,8 +165,10 @@ export function Sidebar({ open = false, onClose, collapsed = false, onToggleColl
     // RETIRED — Team Performance has no sidebar entry (see navItems
     // above). Its page, route, RPCs, and data are untouched and the
     // direct URL keeps working. Do not restore without approval.
-    // Meta Ads Analytics is owner-only (route + RPC enforce it too).
-    if (item.href === "/meta-ads-analytics") return isOwner;
+    // Meta Ads Analytics has no sidebar entry (it is a Dashboard
+    // subtab now) — Dashboard stays highlighted on both subtab
+    // routes via the rule below. Page, route, RPCs and data are
+    // untouched. Do not restore a separate entry without approval.
     // Table Assignments is owner-only (route + API enforce it too).
     if (item.href === "/table-assignments") return isOwner;
     // Team Availability is owner-only (route + API enforce it too).
@@ -294,7 +298,11 @@ export function Sidebar({ open = false, onClose, collapsed = false, onToggleColl
             {visibleNavItems.map((item) => {
               const isActive =
                 pathname === item.href ||
-                (item.href !== "/dashboard" && pathname.startsWith(item.href));
+                (item.href !== "/dashboard" && pathname.startsWith(item.href)) ||
+                // Dashboard covers both of its subtabs: the overview
+                // route and the Meta Ads Analytics route highlight it.
+                (item.href === "/meta-lead-ads/dashboard" &&
+                  pathname.startsWith("/meta-ads-analytics"));
 
               const showUnreadDot =
                 item.href === "/inbox" && totalUnread > 0 && !isActive;
