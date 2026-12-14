@@ -1,7 +1,7 @@
 // GET /api/plus-workspace/reports — My Reports aggregation.
 //
-// Server-side aggregates over OUTGOING call_events via 208 RPCs
-// (all CallVault channels, NOT Plus-exclusive — see UI subtitle).
+// Server-side aggregates over SUBMITTED plus_workspace_dispositions
+// (208 auth helper + 209 disposition source; never CallVault).
 // account_id always derives from the session; agents are forced to self.
 // Admins/owners may request agent=all|me|<uuid in account>. Viewers 403.
 import { NextResponse } from 'next/server';
@@ -105,18 +105,18 @@ export async function GET(request: Request) {
 
     const rows = ((summaryRes.data ?? []) as Array<{
       agent_user_id: string; attempted: number | string; connected: number | string;
-      unknown_count: number | string; first_at: string | null; last_at: string | null;
+      not_connected: number | string; first_at: string | null; last_at: string | null;
     }>).map((r) => ({
       agentUserId: r.agent_user_id,
       attempted: Number(r.attempted) || 0,
       connected: Number(r.connected) || 0,
-      unknown: Number(r.unknown_count) || 0,
+      notConnected: Number(r.not_connected) || 0,
       firstCallAt: r.first_at,
       lastCallAt: r.last_at,
     }));
 
-    const buckets = ((bucketsRes.data ?? []) as Array<{ bucket: string; attempted: number | string; connected: number | string; unknown_count: number | string }>)
-      .map((b) => ({ bucket: b.bucket, attempted: Number(b.attempted) || 0, connected: Number(b.connected) || 0, unknown: Number(b.unknown_count) || 0 }));
+    const buckets = ((bucketsRes.data ?? []) as Array<{ bucket: string; attempted: number | string; connected: number | string; not_connected: number | string }>)
+      .map((b) => ({ bucket: b.bucket, attempted: Number(b.attempted) || 0, connected: Number(b.connected) || 0, notConnected: Number(b.not_connected) || 0 }));
 
     const byId = new Map(rows.map((r) => [r.agentUserId, r]));
 
@@ -134,13 +134,13 @@ export async function GET(request: Request) {
     }
     const names = new Map(roster.map((m) => [m.user_id, m.full_name ?? m.email ?? null]));
 
-    const withRate = (r: { agentUserId: string; attempted: number; connected: number; unknown: number; firstCallAt: string | null; lastCallAt: string | null }) => ({
+    const withRate = (r: { agentUserId: string; attempted: number; connected: number; notConnected: number; firstCallAt: string | null; lastCallAt: string | null }) => ({
       agentUserId: r.agentUserId,
       agentName: names.get(r.agentUserId) ?? null,
       attempted: r.attempted,
       connected: r.connected,
-      unknown: r.unknown,
-      connectionRate: r.attempted > 0 ? (r.connected / r.attempted) * 100 : null,
+      notConnected: r.notConnected,
+      connectionRate: r.attempted > 0 ? (r.connected / r.attempted) * 100 : 0,
       firstCallAt: r.firstCallAt,
       lastCallAt: r.lastCallAt,
     });
@@ -154,21 +154,21 @@ export async function GET(request: Request) {
           agentName: m.full_name ?? m.email ?? null,
           attempted: 0,
           connected: 0,
-          unknown: 0,
-          connectionRate: null as number | null,
+          notConnected: 0,
+          connectionRate: 0 as number | null,
           firstCallAt: null as string | null,
           lastCallAt: null as string | null,
         };
       });
       const attempted = agents.reduce((s, a) => s + a.attempted, 0);
       const connected = agents.reduce((s, a) => s + a.connected, 0);
-      const unknown = agents.reduce((s, a) => s + a.unknown, 0);
+      const notConnected = agents.reduce((s, a) => s + a.notConnected, 0);
       return NextResponse.json({
         scope: 'team',
         window: { from: fromISO, to: toISO, tz, singleDay },
         me: null,
         agent: null,
-        team: { attempted, connected, unknown, connectionRate: attempted > 0 ? (connected / attempted) * 100 : null },
+        team: { attempted, connected, notConnected, connectionRate: attempted > 0 ? (connected / attempted) * 100 : 0 },
         agents,
         buckets,
       });
@@ -183,8 +183,8 @@ export async function GET(request: Request) {
           agentName: names.get(mineId) ?? null,
           attempted: 0,
           connected: 0,
-          unknown: 0,
-          connectionRate: null as number | null,
+          notConnected: 0,
+          connectionRate: 0 as number | null,
           firstCallAt: null as string | null,
           lastCallAt: null as string | null,
         };

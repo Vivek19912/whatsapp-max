@@ -24,7 +24,8 @@ import { cn } from '@/lib/utils';
 type AgentOption = { id: string; label: string };
 
 function formatRate(v: number | null): string {
-  if (v === null || !Number.isFinite(v)) return '—';
+  if (v === null || !Number.isFinite(v)) return '0%';
+  if (v === 0) return '0%';
   return `${v.toFixed(1)}%`;
 }
 
@@ -81,6 +82,15 @@ export function PlusReportsView() {
   const [error, setError] = useState<string | null>(null);
   const reqId = useRef(0);
 
+  const rangeLabel = useMemo(
+    () => PLUS_REPORTS_RANGE_OPTIONS.find((o) => o.key === rangeKey)?.label ?? rangeKey,
+    [rangeKey]
+  );
+  const agentLabel = useMemo(() => {
+    if (agent === 'all') return 'All Agents';
+    if (agent === 'me') return 'My Reports';
+    return roster.find((r) => r.id === agent)?.label ?? agent.slice(0, 8);
+  }, [agent, roster]);
   const window = useMemo(() => {
     try {
       return plusReportsWindow(rangeKey, Date.now(), tz, rangeKey === 'custom' ? { from: customFrom, to: customTo } : undefined);
@@ -136,7 +146,7 @@ export function PlusReportsView() {
       if (!t) return null;
       return {
         agentUserId: 'team', agentName: 'All Agents',
-        attempted: t.attempted, connected: t.connected, unknown: t.unknown,
+        attempted: t.attempted, connected: t.connected, notConnected: t.notConnected,
         connectionRate: t.connectionRate, firstCallAt: null, lastCallAt: null,
       };
     }
@@ -175,8 +185,7 @@ export function PlusReportsView() {
     <div className="mx-auto max-w-5xl space-y-4 py-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">My Reports</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Calling performance for all outgoing calls recorded by CallVault.</p>
-        <p className="mt-1 text-xs text-muted-foreground">Reports include all outgoing calls recorded by CallVault, not exclusively Workspace Plus calls. Unknown outcomes are carrier-unconfirmed and are never counted as unsuccessful.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Track your calling performance and lead dispositions from Workspace Plus.</p>
       </div>
 
       <Card>
@@ -185,7 +194,7 @@ export function PlusReportsView() {
             <p className="mb-1 text-xs font-medium text-muted-foreground">Date range</p>
             <Select value={rangeKey} onValueChange={(v: string | null) => { if (v) setRangeKey(v as PlusReportsRangeKey); }}>
               <SelectTrigger className="min-h-[44px] w-full">
-                <SelectValue placeholder="Select range" />
+                <SelectValue placeholder="Select range">{rangeLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {PLUS_REPORTS_RANGE_OPTIONS.map((o) => (
@@ -211,7 +220,7 @@ export function PlusReportsView() {
               <p className="mb-1 text-xs font-medium text-muted-foreground">Agent</p>
               <Select value={agent} onValueChange={(v: string | null) => { if (v) setAgent(v); }}>
                 <SelectTrigger className="min-h-[44px] w-full">
-                  <SelectValue placeholder="Select agent" />
+                  <SelectValue placeholder="Select agent">{agentLabel}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Agents</SelectItem>
@@ -242,31 +251,39 @@ export function PlusReportsView() {
           </CardContent>
         </Card>
       ) : !focus || (focus.attempted === 0 && (data?.scope !== 'team' || (data?.team?.attempted ?? 0) === 0)) ? (
-        <Card>
-          <CardContent className="p-6 text-center">
-            <p className="text-sm font-medium">No calling activity</p>
-            <p className="mt-1 text-sm text-muted-foreground">No outgoing CallVault calls in this period. This is confirmed zero activity, not missing data.</p>
-          </CardContent>
-        </Card>
+        <>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <MetricCard label="Total Calling Attempts" value="0" />
+            <MetricCard label="Connected Calls" value="0" />
+            <MetricCard label="Not Connected Calls" value="0" />
+            <MetricCard label="Connection Rate" value="0%" sub="No attempts" />
+          </div>
+          <Card>
+            <CardContent className="p-6 text-center">
+              <p className="text-sm font-medium">No calling activity</p>
+              <p className="mt-1 text-sm text-muted-foreground">No calling activity recorded for the selected period.</p>
+            </CardContent>
+          </Card>
+        </>
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <MetricCard label="Calls Attempted" value={formatCount(focus.attempted)} />
-            <MetricCard label="Reported Connected Calls" value={formatCount(focus.connected)} />
-            <MetricCard label="Unknown Outcomes" value={formatCount(focus.unknown)} />
-            <MetricCard label="Reported Connection Rate" value={formatRate(focus.connectionRate)} sub={focus.attempted > 0 ? `${focus.connected} of ${focus.attempted}` : 'No attempts'} />
+            <MetricCard label="Total Calling Attempts" value={formatCount(focus.attempted)} />
+            <MetricCard label="Connected Calls" value={formatCount(focus.connected)} />
+            <MetricCard label="Not Connected Calls" value={formatCount(focus.notConnected)} />
+            <MetricCard label="Connection Rate" value={focus.connectionRate === 0 ? '0%' : formatRate(focus.connectionRate)} sub={focus.attempted > 0 ? `${focus.connected} of ${focus.attempted}` : 'No attempts'} />
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Card>
               <CardContent className="p-4 sm:p-5">
-                <p className="text-[13px] font-medium text-muted-foreground">First Call Time</p>
+                <p className="text-[13px] font-medium text-muted-foreground">First Disposition</p>
                 <p className="mt-1 text-lg font-semibold">{formatTs(focus.firstCallAt, tz, !!data?.window.singleDay)}</p>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="p-4 sm:p-5">
-                <p className="text-[13px] font-medium text-muted-foreground">Last Call Time</p>
+                <p className="text-[13px] font-medium text-muted-foreground">Last Disposition</p>
                 <p className="mt-1 text-lg font-semibold">{formatTs(focus.lastCallAt, tz, !!data?.window.singleDay)}</p>
               </CardContent>
             </Card>
@@ -276,7 +293,7 @@ export function PlusReportsView() {
             <CardHeader className="border-b border-border px-5 py-4">
               <CardTitle className="text-[15px]">Call Activity</CardTitle>
               <p className="mt-0.5 text-[13px] text-muted-foreground">
-                {data?.window.singleDay ? 'Hourly attempted vs connected' : 'Daily attempted vs connected'} · {tz}
+                {data?.window.singleDay ? 'Hourly connected vs not connected' : 'Daily connected vs not connected'} · {tz}
               </p>
             </CardHeader>
             <CardContent className="h-[280px] p-4">
@@ -287,8 +304,8 @@ export function PlusReportsView() {
                   <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                   <Tooltip />
                   <Legend />
-                  <Bar dataKey="attempted" name="Attempted" fill="#2563eb" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="connected" name="Connected" fill="#22c55e" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="notConnected" name="Not Connected" fill="#ef4444" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </CardContent>
@@ -307,10 +324,10 @@ export function PlusReportsView() {
                       <TableHead>Agent Name</TableHead>
                       <TableHead className={cn('cursor-pointer')} onClick={() => toggleSort('attempted')}>Attempted</TableHead>
                       <TableHead className={cn('cursor-pointer')} onClick={() => toggleSort('connected')}>Connected</TableHead>
-                      <TableHead>Unknown</TableHead>
+                      <TableHead>Not Connected</TableHead>
                       <TableHead className={cn('cursor-pointer')} onClick={() => toggleSort('connectionRate')}>Rate</TableHead>
-                      <TableHead className={cn('cursor-pointer')} onClick={() => toggleSort('firstCallAt')}>First Call</TableHead>
-                      <TableHead className={cn('cursor-pointer')} onClick={() => toggleSort('lastCallAt')}>Last Call</TableHead>
+                      <TableHead className={cn('cursor-pointer')} onClick={() => toggleSort('firstCallAt')}>First Disposition</TableHead>
+                      <TableHead className={cn('cursor-pointer')} onClick={() => toggleSort('lastCallAt')}>Last Disposition</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -326,8 +343,8 @@ export function PlusReportsView() {
                         </TableCell>
                         <TableCell>{formatCount(a.attempted)}</TableCell>
                         <TableCell>{formatCount(a.connected)}</TableCell>
-                        <TableCell>{formatCount(a.unknown)}</TableCell>
-                        <TableCell>{a.attempted > 0 ? <Badge variant="secondary">{formatRate(a.connectionRate)}</Badge> : <span className="text-muted-foreground">—</span>}</TableCell>
+                        <TableCell>{formatCount(a.notConnected)}</TableCell>
+                        <TableCell><Badge variant="secondary">{a.connectionRate === 0 ? '0%' : formatRate(a.connectionRate)}</Badge></TableCell>
                         <TableCell className="whitespace-nowrap text-[13px]">{formatTs(a.firstCallAt, tz, !!data?.window.singleDay)}</TableCell>
                         <TableCell className="whitespace-nowrap text-[13px]">{formatTs(a.lastCallAt, tz, !!data?.window.singleDay)}</TableCell>
                       </TableRow>

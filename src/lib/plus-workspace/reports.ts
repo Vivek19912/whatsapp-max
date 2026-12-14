@@ -1,8 +1,9 @@
 // Workspace Plus My Reports — date ranges, types, client fetch.
-// Authoritative source: OUTGOING call_events (all CallVault channels,
-// not Plus-exclusive — see UI subtitle). Attempted = carrier rows;
-// connected = outcome answered (reported); unknown listed separately,
-// never forced into not-connected.
+// Authoritative source: SUBMITTED plus_workspace_dispositions
+// (Start Calling → Dispose Lead → Submit). Attempted = committed
+// disposition rows; connected/not_connected split by outcome;
+// rate = connected/attempted*100, 0 when attempted=0. Timestamps
+// are submission times (labelled First/Last Disposition).
 export type PlusReportsRangeKey =
   | 'today'
   | 'yesterday'
@@ -132,7 +133,7 @@ export interface PlusAgentReport {
   agentName: string | null;
   attempted: number;
   connected: number;
-  unknown: number;
+  notConnected: number;
   connectionRate: number | null;
   firstCallAt: string | null;
   lastCallAt: string | null;
@@ -142,7 +143,7 @@ export interface PlusReportsBucket {
   bucket: string;
   attempted: number;
   connected: number;
-  unknown: number;
+  notConnected: number;
 }
 
 export interface PlusReportsResponse {
@@ -153,7 +154,7 @@ export interface PlusReportsResponse {
   team: {
     attempted: number;
     connected: number;
-    unknown: number;
+    notConnected: number;
     connectionRate: number | null;
   } | null;
   agents: PlusAgentReport[];

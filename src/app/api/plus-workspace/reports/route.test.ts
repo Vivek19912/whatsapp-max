@@ -78,9 +78,9 @@ beforeEach(() => {
   h.plusEnabled = true;
   h.rpcCalls = [];
   h.summaryRows = [
-    { agent_user_id: h.userId, attempted: 3, connected: 2, unknown_count: 1, first_at: '2026-12-06T09:00:00Z', last_at: '2026-12-06T11:00:00Z' },
+    { agent_user_id: h.userId, attempted: 2, connected: 1, not_connected: 1, first_at: '2026-12-06T09:00:00Z', last_at: '2026-12-06T11:00:00Z' },
   ];
-  h.bucketRows = [{ bucket: '09', attempted: 1, connected: 1, unknown_count: 0 }];
+  h.bucketRows = [{ bucket: '09', attempted: 1, connected: 1, not_connected: 0 }];
   h.members = [{ user_id: h.userId, full_name: 'Agent One', email: 'a@x.in', account_role: 'agent' }];
 });
 
@@ -95,8 +95,8 @@ describe('plus reports auth', () => {
   it('admin can request team scope and rate is weighted', async () => {
     h.role = 'owner';
     h.summaryRows = [
-      { agent_user_id: 'u1', attempted: 3, connected: 2, unknown_count: 1, first_at: WIN.from, last_at: WIN.from },
-      { agent_user_id: 'u2', attempted: 1, connected: 0, unknown_count: 1, first_at: WIN.from, last_at: WIN.from },
+      { agent_user_id: 'u1', attempted: 2, connected: 2, not_connected: 0, first_at: WIN.from, last_at: WIN.from },
+      { agent_user_id: 'u2', attempted: 2, connected: 0, not_connected: 2, first_at: WIN.from, last_at: WIN.from },
     ];
     h.members = [
       { user_id: 'u1', full_name: 'A', email: 'a@x', account_role: 'agent' },
@@ -105,13 +105,23 @@ describe('plus reports auth', () => {
     ];
     const res = await GET(req({ ...WIN, agent: 'all', tz: 'Asia/Kolkata' }));
     expect(res.status).toBe(200);
-    const json = (await res.json()) as { team: { attempted: number; connected: number; unknown: number; connectionRate: number }; agents: Array<{ attempted: number; unknown: number }> };
+    const json = (await res.json()) as { team: { attempted: number; connected: number; notConnected: number; connectionRate: number }; agents: Array<{ attempted: number; notConnected: number; connectionRate: number | null }> };
     expect(json.team.attempted).toBe(4);
     expect(json.team.connected).toBe(2);
-    expect(json.team.unknown).toBe(2);
+    expect(json.team.notConnected).toBe(2);
     expect(json.team.connectionRate).toBeCloseTo(50);
     expect(json.agents.length).toBe(3);
     expect(json.agents.find((a) => a.attempted === 0)).toBeTruthy();
+  });
+  it('zero activity returns 0% rate with four zero values', async () => {
+    h.role = 'owner';
+    h.summaryRows = [];
+    h.bucketRows = [];
+    h.members = [{ user_id: h.userId, full_name: 'A', email: 'a@x', account_role: 'agent' }];
+    const res = await GET(req({ ...WIN, agent: 'all', tz: 'Asia/Kolkata' }));
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { team: { attempted: number; connected: number; notConnected: number; connectionRate: number } };
+    expect(json.team).toEqual({ attempted: 0, connected: 0, notConnected: 0, connectionRate: 0 });
   });
   it('cross-account agent id is rejected', async () => {
     h.role = 'owner';
