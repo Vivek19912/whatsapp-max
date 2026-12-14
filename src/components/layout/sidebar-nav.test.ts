@@ -40,7 +40,6 @@ describe('Features removal — sidebar', () => {
       '/inbox',
       '/broadcasts',
       '/quick-replies',
-      '/automations',
       '/followups',
       '/templates',
       '/table-assignments',
@@ -123,6 +122,20 @@ describe('Features removal — sidebar', () => {
       navItems.some((i) => i.label === 'Team Performance')
     ).toBe(false);
     expect(existsSync(join(root, 'src/app/(dashboard)/meta-lead-ads/team-performance/page.tsx'))).toBe(true);
+  });
+
+  it('contains no Automations entry (moved to Settings, sidebar-only visibility change)', () => {
+    // The /automations page, route, APIs, and configuration are
+    // untouched — only its sidebar entry is gone (it now lives in
+    // Settings as a rail link to the same page).
+    const hrefs = navItems.map((i) => i.href);
+    expect(hrefs).not.toContain('/automations');
+    expect(
+      navItems.some((i) => i.label === 'Automations')
+    ).toBe(false);
+    expect(existsSync(join(root, 'src/app/(dashboard)/automations/page.tsx'))).toBe(true);
+    const railSrc = readFileSync(join(root, 'src/components/settings/settings-rail.tsx'), 'utf8');
+    expect(railSrc).toContain("href: '/automations'");
   });
 
   it('contains no Lead Assignment entry (sidebar-only visibility change)', () => {

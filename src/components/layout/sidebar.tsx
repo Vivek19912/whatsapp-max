@@ -29,7 +29,6 @@ import {
   Users,
   UsersRound,
   X,
-  Zap,
   UserX,
 } from "lucide-react";
 import {
@@ -64,7 +63,9 @@ export const navItems: NavItem[] = [
   { href: "/inbox", label: "Inbox", icon: MessageSquare },
   { href: "/broadcasts", label: "Bulk Messages", icon: Radio },
   { href: "/quick-replies", label: "Quick Replies", icon: MessageSquareText },
-  { href: "/automations", label: "Automations", icon: Zap },
+  // Automations lives in Settings (rail link to /automations) for all
+  // roles — same page and route, only the navigation entry point moved.
+  // Active feature: do NOT mark retired; do not gate by role here.
   { href: "/followups", label: "Reminders", icon: CalendarClock },
   { href: "/templates", label: "Templates", icon: FileText },
   { href: "/table-assignments", label: "Table Assignments", icon: Users },

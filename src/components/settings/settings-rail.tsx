@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { ChevronDown, ChevronUp, Sheet, Workflow } from 'lucide-react';
+import { ChevronDown, ChevronUp, Sheet, Workflow, Zap } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import {
@@ -24,6 +24,15 @@ const RAIL_DESKTOP_MIN_PX = 1024;
  * page are untouched, only the navigation entry point moved.
  */
 export const SETTINGS_FLOWS_LINK = { href: '/flows', label: 'Flows' } as const;
+
+/**
+ * Single link of the Settings → Automations item.
+ * Same destination as the old main-sidebar entry — the route and
+ * page are untouched, only the navigation entry point moved.
+ * Active feature (not retired): visible to every role that can open
+ * Settings, matching the old sidebar visibility.
+ */
+export const SETTINGS_AUTOMATIONS_LINK = { href: '/automations', label: 'Automations' } as const;
 
 /**
  * Child links of the Settings → Workspace → Google Sheets group.
@@ -64,11 +73,17 @@ export function SettingsRail({
   visibleSections,
   showSheetsLinks = false,
   showFlowsLink = false,
+  showAutomationsLink = true,
 }: {
   active: SettingsSection;
   onSelect: (section: SettingsSection) => void;
   hints?: Partial<Record<SettingsSection, ReactNode>>;
   visibleSections?: ReadonlySet<SettingsSection>;
+  /**
+   * Show the Automations link below Flows. No role gate, matching the
+   * old main-sidebar visibility — the route and page are untouched.
+   */
+  showAutomationsLink?: boolean;
   /**
    * Show the Google Sheets group (Flow Sheets + All Sheets) as the
    * final Workspace item. Owner-only, matching the old main-sidebar
@@ -183,6 +198,29 @@ export function SettingsRail({
               >
                 <Workflow className="size-4 shrink-0" aria-hidden="true" />
                 <span className="flex-1">{SETTINGS_FLOWS_LINK.label}</span>
+              </Link>
+            ) : null}
+            {/* Automations sits below Flows: same rail item styling
+                as the section buttons, active while on /automations. */}
+            {group === 'workspace' && showAutomationsLink ? (
+              <Link
+                key={SETTINGS_AUTOMATIONS_LINK.href}
+                href={SETTINGS_AUTOMATIONS_LINK.href}
+                aria-current={
+                  pathname != null && pathname.startsWith(SETTINGS_AUTOMATIONS_LINK.href)
+                    ? 'page'
+                    : undefined
+                }
+                className={cn(
+                  'flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors',
+                  'lg:w-full',
+                  pathname != null && pathname.startsWith(SETTINGS_AUTOMATIONS_LINK.href)
+                    ? 'bg-primary-soft text-primary'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+              >
+                <Zap className="size-4 shrink-0" aria-hidden="true" />
+                <span className="flex-1">{SETTINGS_AUTOMATIONS_LINK.label}</span>
               </Link>
             ) : null}
             {/* Google Sheets is always the final Workspace item,
