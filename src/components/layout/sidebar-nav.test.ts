@@ -16,24 +16,22 @@ describe('Features removal — sidebar', () => {
     );
   });
 
-  it('leads with Dashboard, Team Performance, Meta Ads Analytics, then Call Analytics', () => {
+  it('leads with Dashboard, Meta Ads Analytics, then Call Analytics', () => {
     expect(navItems[0]).toMatchObject({ href: '/meta-lead-ads/dashboard', label: 'Dashboard' });
-    expect(navItems[1]).toMatchObject({ href: '/meta-lead-ads/team-performance', label: 'Team Performance' });
-    expect(navItems[2]).toMatchObject({ href: '/meta-ads-analytics', label: 'Meta Ads Analytics' });
-    expect(navItems[3]).toMatchObject({ href: '/calls', label: 'Call Analytics' });
+    expect(navItems[1]).toMatchObject({ href: '/meta-ads-analytics', label: 'Meta Ads Analytics' });
+    expect(navItems[2]).toMatchObject({ href: '/calls', label: 'Call Analytics' });
   });
 
   it('follows the required sidebar order', () => {
-    expect(navItems[4]).toMatchObject({ href: '/workspace' });
-    expect(navItems[5]).toMatchObject({ href: '/plus-workspace' });
-    expect(navItems[6]).toMatchObject({ href: '/recordings' });
-    expect(navItems[7]).toMatchObject({ href: '/inbox' });
+    expect(navItems[3]).toMatchObject({ href: '/workspace' });
+    expect(navItems[4]).toMatchObject({ href: '/plus-workspace' });
+    expect(navItems[5]).toMatchObject({ href: '/recordings' });
+    expect(navItems[6]).toMatchObject({ href: '/inbox' });
   });
 
   it('keeps every other entry in the required order', () => {
     expect(navItems.map((i) => i.href)).toEqual([
       '/meta-lead-ads/dashboard',
-      '/meta-lead-ads/team-performance',
       '/meta-ads-analytics',
       '/calls',
       '/workspace',
@@ -75,16 +73,16 @@ describe('Features removal — sidebar', () => {
     ).toBe('Dashboard');
   });
 
-  it('places Meta Ads Analytics third, owner-only, with no Beta badge', () => {
-    expect(navItems[2]).toMatchObject({ href: '/meta-ads-analytics', label: 'Meta Ads Analytics' });
-    expect(navItems[2].beta ?? false).toBe(false);
+  it('places Meta Ads Analytics second, owner-only, with no Beta badge', () => {
+    expect(navItems[1]).toMatchObject({ href: '/meta-ads-analytics', label: 'Meta Ads Analytics' });
+    expect(navItems[1].beta ?? false).toBe(false);
     const sidebarSrc = readFileSync(join(root, 'src/components/layout/sidebar.tsx'), 'utf8');
     expect(sidebarSrc).toContain('if (item.href === "/meta-ads-analytics") return isOwner;');
   });
 
-  it('places Workspace fifth with no Beta badge', () => {
-    expect(navItems[4]).toMatchObject({ href: '/workspace' });
-    expect(navItems[4].beta ?? false).toBe(false);
+  it('places Workspace fourth with no Beta badge', () => {
+    expect(navItems[3]).toMatchObject({ href: '/workspace' });
+    expect(navItems[3].beta ?? false).toBe(false);
   });
 
   it('places Chat Assignment last', () => {
@@ -98,7 +96,7 @@ describe('Features removal — sidebar', () => {
     expect(navItems.find((i) => i.href === '/table-assignments')?.label).toBe(
       'Table Assignments',
     );
-    // Owner-only gate lives next to the Team Performance gate (the
+    // Owner-only gate lives next to the other owner-only gates (the
     // API enforces 403 for everyone else — this is display-only).
     const sidebarSrc = readFileSync(join(root, 'src/components/layout/sidebar.tsx'), 'utf8');
     expect(sidebarSrc).toContain('if (item.href === "/table-assignments") return isOwner;');
@@ -114,9 +112,20 @@ describe('Features removal — sidebar', () => {
     expect(sidebarSrc).toContain('if (item.href === "/team-availability") return isOwner;');
   });
 
+  it('contains no Team Performance entry (retired sidebar-only visibility change)', () => {
+    // RETIRED — the /meta-lead-ads/team-performance page, API route,
+    // RPCs, migrations, and historical data are untouched and the
+    // direct URL keeps working — only its sidebar entry is gone for
+    // all accounts and roles. Do not restore without explicit approval.
+    const hrefs = navItems.map((i) => i.href);
+    expect(hrefs).not.toContain('/meta-lead-ads/team-performance');
+    expect(
+      navItems.some((i) => i.label === 'Team Performance')
+    ).toBe(false);
+    expect(existsSync(join(root, 'src/app/(dashboard)/meta-lead-ads/team-performance/page.tsx'))).toBe(true);
+  });
+
   it('contains no Lead Assignment entry (sidebar-only visibility change)', () => {
-    // The /lead-assignment page, route, APIs, and configuration
-    // are untouched — only its sidebar entry is gone.
     const hrefs = navItems.map((i) => i.href);
     expect(hrefs).not.toContain('/lead-assignment');
     expect(

@@ -51,7 +51,11 @@ interface NavItem {
 
 export const navItems: NavItem[] = [
   { href: "/meta-lead-ads/dashboard", label: "Dashboard", icon: Megaphone },
-  { href: "/meta-lead-ads/team-performance", label: "Team Performance", icon: UsersRound },
+  // RETIRED / INACTIVE — Team Performance (Meta Lead Ads).
+  // Intentionally removed from navigation for all accounts and roles.
+  // The page (/meta-lead-ads/team-performance), API route, RPCs, and
+  // historical data are untouched and the direct URL keeps working.
+  // Do NOT restore or reuse this entry without explicit approval.
   { href: "/meta-ads-analytics", label: "Meta Ads Analytics", icon: ChartNoAxesCombined },
   { href: "/calls", label: "Call Analytics", icon: Phone },
   { href: "/workspace", label: "Workspace", icon: Table2 },
@@ -155,8 +159,9 @@ export function Sidebar({ open = false, onClose, collapsed = false, onToggleColl
     // Chat Assignment is hidden from the sidebar UI. The page,
     // route, APIs, and configuration are untouched.
     if (item.href === "/chat-assignment") return false;
-    // Team Performance is owner-only (route + RPC enforce it too).
-    if (item.href === "/meta-lead-ads/team-performance") return isOwner;
+    // RETIRED — Team Performance has no sidebar entry (see navItems
+    // above). Its page, route, RPCs, and data are untouched and the
+    // direct URL keeps working. Do not restore without approval.
     // Meta Ads Analytics is owner-only (route + RPC enforce it too).
     if (item.href === "/meta-ads-analytics") return isOwner;
     // Table Assignments is owner-only (route + API enforce it too).
