@@ -13,7 +13,6 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
-  FileText,
   Headset,
   MessageSquare,
   MessageSquareText,
@@ -69,7 +68,9 @@ export const navItems: NavItem[] = [
   // roles — same page and route, only the navigation entry point moved.
   // Active feature: do NOT mark retired; do not gate by role here.
   { href: "/followups", label: "Reminders", icon: CalendarClock },
-  { href: "/templates", label: "Templates", icon: FileText },
+  // Message Templates lives in Settings (rail link to /templates) for all
+  // roles — same page and route, only the navigation entry point moved.
+  // Active feature: do NOT mark as retired and do not gate by role.
   { href: "/table-assignments", label: "Table Assignments", icon: Users },
   { href: "/team-availability", label: "Team Availability", icon: CalendarDays },
   { href: "/chat-assignment", label: "Chat Assignment", icon: Route },

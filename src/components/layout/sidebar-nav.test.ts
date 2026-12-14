@@ -40,7 +40,6 @@ describe('Features removal — sidebar', () => {
       '/broadcasts',
       '/quick-replies',
       '/followups',
-      '/templates',
       '/table-assignments',
       '/team-availability',
       '/chat-assignment',
@@ -98,9 +97,9 @@ describe('Features removal — sidebar', () => {
     expect(hrefs[hrefs.length - 1]).toBe('/chat-assignment');
   });
 
-  it('shows Table Assignments after Templates and only to owners', () => {
+  it('shows Table Assignments after Reminders and only to owners', () => {
     const hrefs = navItems.map((i) => i.href);
-    expect(hrefs.indexOf('/table-assignments')).toBe(hrefs.indexOf('/templates') + 1);
+    expect(hrefs.indexOf('/table-assignments')).toBe(hrefs.indexOf('/followups') + 1);
     expect(navItems.find((i) => i.href === '/table-assignments')?.label).toBe(
       'Table Assignments',
     );
@@ -131,6 +130,20 @@ describe('Features removal — sidebar', () => {
       navItems.some((i) => i.label === 'Team Performance')
     ).toBe(false);
     expect(existsSync(join(root, 'src/app/(dashboard)/meta-lead-ads/team-performance/page.tsx'))).toBe(true);
+  });
+
+  it('contains no Templates entry (moved to Settings, sidebar-only visibility change)', () => {
+    // The /templates page, route, APIs, and configuration are untouched —
+    // only its sidebar entry is gone (it now lives in Settings as a
+    // "Message Templates" rail link to the same page). Active feature:
+    // not retired, no role gate.
+    const hrefs = navItems.map((i) => i.href);
+    expect(hrefs).not.toContain('/templates');
+    expect(navItems.some((i) => i.label === 'Templates')).toBe(false);
+    expect(existsSync(join(root, 'src/app/(dashboard)/templates/page.tsx'))).toBe(true);
+    const railSrc = readFileSync(join(root, 'src/components/settings/settings-rail.tsx'), 'utf8');
+    expect(railSrc).toContain("href: '/templates'");
+    expect(railSrc).toContain('Message Templates');
   });
 
   it('contains no Automations entry (moved to Settings, sidebar-only visibility change)', () => {

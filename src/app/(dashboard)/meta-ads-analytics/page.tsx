@@ -20,6 +20,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 
 import { useAuth } from "@/hooks/use-auth";
 import { loadAdsBalance, type AdsBalanceResult } from "@/lib/meta-ads-analytics/balance";
+import { formatChartDay } from "@/lib/meta-ads-analytics/chart-format";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -825,7 +826,7 @@ function DailyBarCard({ title, days, dataKey, currency }: { title: string; days:
   const data = days.map((d) => {
     const raw = dataKey === "spend" ? d.spend : (d as AdsDay).leads_onsite;
     const n = raw === null || raw === undefined || raw === "" ? null : Number(raw);
-    return { date: d.day.slice(5), value: n === null || !Number.isFinite(n) ? null : n };
+    return { date: formatChartDay(d.day), value: n === null || !Number.isFinite(n) ? null : n };
   });
   return (
     <Card>

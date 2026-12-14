@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { ChevronDown, ChevronUp, Sheet, Workflow, Zap } from 'lucide-react';
+import { ChevronDown, ChevronUp, FileText, Sheet, Workflow, Zap } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import {
@@ -33,6 +33,13 @@ export const SETTINGS_FLOWS_LINK = { href: '/flows', label: 'Flows' } as const;
  * Settings, matching the old sidebar visibility.
  */
 export const SETTINGS_AUTOMATIONS_LINK = { href: '/automations', label: 'Automations' } as const;
+
+/**
+ * Single link of the Settings → Message Templates item.
+ * Same destination as the old main-sidebar entry — the route and
+ * page are untouched, only the navigation entry point moved.
+ */
+export const SETTINGS_TEMPLATES_LINK = { href: '/templates', label: 'Message Templates' } as const;
 
 /**
  * Child links of the Settings → Workspace → Google Sheets group.
@@ -74,6 +81,7 @@ export function SettingsRail({
   showSheetsLinks = false,
   showFlowsLink = false,
   showAutomationsLink = true,
+  showTemplatesLink = true,
 }: {
   active: SettingsSection;
   onSelect: (section: SettingsSection) => void;
@@ -84,6 +92,12 @@ export function SettingsRail({
    * old main-sidebar visibility — the route and page are untouched.
    */
   showAutomationsLink?: boolean;
+  /**
+   * Show the Message Templates link below Automations. No role gate,
+   * matching the old main-sidebar visibility — the route and page
+   * are untouched.
+   */
+  showTemplatesLink?: boolean;
   /**
    * Show the Google Sheets group (Flow Sheets + All Sheets) as the
    * final Workspace item. Owner-only, matching the old main-sidebar
@@ -221,6 +235,29 @@ export function SettingsRail({
               >
                 <Zap className="size-4 shrink-0" aria-hidden="true" />
                 <span className="flex-1">{SETTINGS_AUTOMATIONS_LINK.label}</span>
+              </Link>
+            ) : null}
+            {/* Message Templates sits below Automations: same rail item
+                styling as the section buttons, active while on /templates. */}
+            {group === 'workspace' && showTemplatesLink ? (
+              <Link
+                key={SETTINGS_TEMPLATES_LINK.href}
+                href={SETTINGS_TEMPLATES_LINK.href}
+                aria-current={
+                  pathname != null && pathname.startsWith(SETTINGS_TEMPLATES_LINK.href)
+                    ? 'page'
+                    : undefined
+                }
+                className={cn(
+                  'flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors',
+                  'lg:w-full',
+                  pathname != null && pathname.startsWith(SETTINGS_TEMPLATES_LINK.href)
+                    ? 'bg-primary-soft text-primary'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+              >
+                <FileText className="size-4 shrink-0" aria-hidden="true" />
+                <span className="flex-1">{SETTINGS_TEMPLATES_LINK.label}</span>
               </Link>
             ) : null}
             {/* Google Sheets is always the final Workspace item,
