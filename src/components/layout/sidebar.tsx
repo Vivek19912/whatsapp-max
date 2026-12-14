@@ -356,9 +356,7 @@ export function Sidebar({ open = false, onClose, collapsed = false, onToggleColl
           {/* Bottom section: Team Members standalone page above Settings.
               Identical row markup to the entries below. */}
           {/* Settings — visible to all roles. */}
-          <div className="my-4 border-t border-border" />
-
-              <ul className="flex flex-col gap-1">
+              <ul className="flex flex-col gap-1 mt-1">
                 {canEditSettings && (
                   <li key="/team-members">
                     <NavTip label="Team Members" collapsed={collapsed}>
