@@ -96,6 +96,23 @@ describe("GET /api/meta-ads-analytics/balance", () => {
     expect(((await (await GET(req("act_100000000000002"))).json()) as Record<string, unknown>).status).toBe("unavailable");
   });
 
+  it("verifies stored funds even when the account is not flagged prepaid", async () => {
+    // Regression: is_prepay_account must not gate fund display — accounts
+    // can hold stored funds (type 20) without the prepaid flag.
+    h.graph = { is_prepay_account: false, currency: "INR", funding_source_details: { id: "x", type: 20, display_string: "Available Funds: ₹788.80" } };
+    const res = await GET(req("act_100000000000002"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: "verified", amount: 788.8, currency: "INR" });
+    h.graph = { is_prepay_account: false, currency: "INR", funding_source_details: { id: "x", type: 20, display_string: "no numbers here" } };
+    const res2 = await GET(req("act_100000000000002"));
+    expect(((await res2.json()) as Record<string, unknown>).status).toBe("unavailable");
+  });
+
+  it("returns unavailable (not postpaid) when the billing flag is missing", async () => {
+    h.graph = { currency: "INR", funding_source_details: { id: "x", type: 1, display_string: "x" } };
+    expect(((await (await GET(req("act_100000000000002"))).json()) as Record<string, unknown>).status).toBe("unavailable");
+  });
+
   it("returns postpaid for non-prepaid accounts without exposing the bill", async () => {
     h.graph = { is_prepay_account: false, currency: "INR", balance: "18248", funding_source_details: { id: "x", type: 1, display_string: "5100********1234" } };
     const res = await GET(req("act_848420044582449"));

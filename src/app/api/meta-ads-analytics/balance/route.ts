@@ -6,7 +6,11 @@
 // Prepaid: verified STORED_BALANCE (funding type 20) display figure —
 // verified only when the string reads as an available-funds statement
 // (see parseStoredBalanceFunds); bare numbers, including bare zeros,
-// are unavailable, never verified.
+// are unavailable, never verified. The type-20 source is authoritative
+// regardless of the is_prepay_account flag: accounts can hold stored
+// funds without being flagged prepaid, so the flag must never gate
+// fund display. is_prepay_account is used only to label the no-funds
+// postpaid case.
 // Postpaid: N/A ("Postpaid billing") — Meta's `balance` is the bill due,
 // never available funds, and is deliberately not exposed here.
 // Anything else (no type-20 source, unparseable figure, Meta error):
@@ -56,21 +60,26 @@ export async function GET(request: Request) {
 
     const currency = typeof row.currency === "string" ? row.currency.toUpperCase() : null;
     const fetchedAt = new Date().toISOString();
-    if (row.is_prepay_account !== true) {
+    const fs = (row.funding_source_details ?? null) as { type?: unknown; display_string?: unknown } | null;
+    // A STORED_BALANCE source (type 20) carries the prepaid funds figure
+    // in its display string — regardless of the is_prepay_account flag.
+    // (Proven live: an account with is_prepay_account=false and a Visa
+    // primary source can still sit beside stored funds; conversely the
+    // flag alone never proves a readable figure exists.)
+    if (typeof fs === "object" && fs !== null && fs.type === 20 && typeof fs.display_string === "string") {
+      const parsed = parseStoredBalanceFunds(fs.display_string, currency);
+      if (parsed) {
+        return NextResponse.json(
+          { status: "verified", amount: parsed.amount, currency: parsed.currency, fetchedAt },
+          { headers: noStore },
+        );
+      }
+      return NextResponse.json({ status: "unavailable", amount: null, currency, fetchedAt }, { headers: noStore });
+    }
+    if (row.is_prepay_account === false) {
       return NextResponse.json({ status: "postpaid", amount: null, currency, fetchedAt }, { headers: noStore });
     }
-    const fs = (row.funding_source_details ?? null) as { type?: unknown; display_string?: unknown } | null;
-    if (!fs || typeof fs !== "object" || fs.type !== 20 || typeof fs.display_string !== "string") {
-      return NextResponse.json({ status: "unavailable", amount: null, currency, fetchedAt }, { headers: noStore });
-    }
-    const parsed = parseStoredBalanceFunds(fs.display_string, currency);
-    if (!parsed) {
-      return NextResponse.json({ status: "unavailable", amount: null, currency, fetchedAt }, { headers: noStore });
-    }
-    return NextResponse.json(
-      { status: "verified", amount: parsed.amount, currency: parsed.currency, fetchedAt },
-      { headers: noStore },
-    );
+    return NextResponse.json({ status: "unavailable", amount: null, currency, fetchedAt }, { headers: noStore });
   } catch (err) {
     return errorResponse(err);
   }
