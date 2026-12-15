@@ -12,7 +12,7 @@ import { supabaseAdmin } from "@/lib/flows/admin-client";
 import { metaAdsAnalyticsConfig } from "@/lib/meta-ads-analytics/config";
 import { manualVerifyErrorMessage, normalizeManualActId, sanitizeManualToken } from "@/lib/meta-ads-analytics/manual";
 import { ManualVerifyError, probeConnectedAccount, verifyManualToken } from "@/lib/meta-ads-analytics/manual-verify";
-import { saveAdsConnection } from "@/lib/meta-ads-analytics/store";
+import { oldestConnectedAdsAccount, saveAdsConnection, setSelectedAdsAccount } from "@/lib/meta-ads-analytics/store";
 
 export async function POST(request: Request) {
   try {
@@ -93,6 +93,22 @@ export async function POST(request: Request) {
         { error: "No selected account passed reporting verification.", failed },
         { status: 403 },
       );
+    }
+    // A lone connected account is the analytics account automatically —
+    // nothing to choose between, so persist the choice (Settings and
+    // the dashboard both fall back to it anyway).
+    try {
+      const { count } = await admin
+        .from("meta_ads_account_connections")
+        .select("ad_account_id", { count: "exact", head: true })
+        .eq("account_id", ctx.accountId)
+        .eq("status", "connected");
+      if ((count ?? 0) === 1) {
+        const only = await oldestConnectedAdsAccount(admin, ctx.accountId);
+        if (only) await setSelectedAdsAccount(admin, ctx.accountId, only);
+      }
+    } catch {
+      // Selection is a preference, never a connect blocker.
     }
     return NextResponse.json({ connected, failed: failed.length > 0 ? failed : undefined });
   } catch (err) {

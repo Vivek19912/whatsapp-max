@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 
 import { ForbiddenError, getCurrentAccount, toErrorResponse } from "@/lib/auth/account";
+import { META_ADS_MAX_RANGE_DAYS } from "./limits";
 
 export interface AnalyticsContext {
   supabase: Awaited<ReturnType<typeof getCurrentAccount>>["supabase"];
@@ -28,7 +29,9 @@ export function validatedRange(from: unknown, to: unknown): { from: string; to: 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return null;
   if (from > to) return null;
   const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
-  if (!Number.isFinite(days) || days < 0 || days > 400) return null;
+  // Ceiling matches the SQL guards (migration 211): the Maximum preset
+  // spans up to 37 months of Meta retention (~1126 days).
+  if (!Number.isFinite(days) || days < 0 || days > META_ADS_MAX_RANGE_DAYS) return null;
   return { from, to };
 }
 

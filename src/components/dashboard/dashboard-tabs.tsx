@@ -2,7 +2,6 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Infinity as InfinityIcon, LayoutGrid } from 'lucide-react';
 
 import { useAuth } from '@/hooks/use-auth';
 import { cn } from '@/lib/utils';
@@ -47,14 +46,13 @@ export function DashboardTabs() {
   const showAds = !profileLoading && accountRole === 'owner';
 
   return (
-    <nav aria-label="Dashboard views" className="border-b border-border">
+    <nav aria-label="Dashboard views">
       <div className="flex gap-6 overflow-x-auto">
         <Link
           href={DASHBOARD_OVERVIEW_HREF}
           aria-current={active === 'overview' ? 'page' : undefined}
           className={tabClass(active === 'overview')}
         >
-          <LayoutGrid className="size-4 shrink-0" aria-hidden="true" />
           Overview
         </Link>
         {showAds ? (
@@ -63,7 +61,6 @@ export function DashboardTabs() {
             aria-current={active === 'ads' ? 'page' : undefined}
             className={tabClass(active === 'ads')}
           >
-            <InfinityIcon className="size-4 shrink-0" aria-hidden="true" />
             Meta Ads Analytics
           </Link>
         ) : null}

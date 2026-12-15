@@ -8,6 +8,7 @@ import { NextResponse } from "next/server";
 
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
 import { supabaseAdmin } from "@/lib/flows/admin-client";
+import { META_ADS_MAX_RANGE_DAYS } from "@/lib/meta-ads-analytics/limits";
 import { evaluateRefresh } from "@/lib/meta-ads-analytics/refresh-policy";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +24,7 @@ function validRange(from: unknown, to: unknown): { from: string; to: string } | 
   if (typeof from !== "string" || typeof to !== "string") return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return null;
   if (from > to) return null;
-  if ((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 > 400) return null;
+  if ((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 > META_ADS_MAX_RANGE_DAYS) return null;
   return { from, to };
 }
 

@@ -13,7 +13,7 @@ export async function GET() {
     const admin = supabaseAdmin();
     const { data, error } = await admin
       .from("meta_ads_account_list")
-      .select("id,ad_account_id,account_name,currency,timezone,status,last_error,last_synced_at,has_scopes,created_at")
+      .select("id,ad_account_id,account_name,currency,timezone,status,last_error,last_synced_at,has_scopes,is_selected,created_at")
       .eq("account_id", ctx.accountId)
       .order("created_at", { ascending: true });
     if (error) throw error;

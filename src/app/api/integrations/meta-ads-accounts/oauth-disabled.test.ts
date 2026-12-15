@@ -23,7 +23,6 @@ vi.mock("@/lib/flows/admin-client", () => ({
 }));
 
 const { GET: oauthConnect } = await import("./oauth/connect/route");
-const { POST: oauthSelect } = await import("./select/route");
 const { GET: oauthSession } = await import("./oauth/session/route");
 const { GET: oauthCallback } = await import("./oauth/callback/route");
 
@@ -33,11 +32,6 @@ describe("disabled analytics OAuth", () => {
     expect(res.status).toBe(410);
     const json = (await res.json()) as { error: string };
     expect(json.error).toMatch(/System User/i);
-  });
-
-  it("select refuses with 410", async () => {
-    const res = await oauthSelect();
-    expect(res.status).toBe(410);
   });
 
   it("session always reports expired with no accounts", async () => {

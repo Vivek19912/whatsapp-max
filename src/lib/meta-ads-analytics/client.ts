@@ -2,9 +2,11 @@
 // All dates are account-local YYYY-MM-DD computed in the SELECTED ad
 // account's timezone (never the browser timezone for reporting bounds).
 
+import { META_ADS_MAX_LOOKBACK_MONTHS, subtractMonths } from "./limits";
+
 export type AdsDatePreset =
   | "today" | "yesterday" | "last7" | "last14" | "last30"
-  | "thisMonth" | "lastMonth" | "custom";
+  | "thisMonth" | "lastMonth" | "maximum" | "custom";
 
 export interface AdsRange {
   from: string;
@@ -103,6 +105,14 @@ export function resolveAdsRange(
       const { first: pf, last: pl } = shiftMonth(first, -1, tz);
       return { from: pf, to: pl, label: "Last Month" };
     }
+    case "maximum": {
+      // Full Meta history for the account: 37-month retention lookback
+      // through today (today included — Maximum reports the current day
+      // as well). Missing history backfills through the existing sync
+      // and coverage mechanism; unsynced dates never render as zeros.
+      const from = subtractMonths(today, META_ADS_MAX_LOOKBACK_MONTHS);
+      return { from, to: today, label: "Maximum" };
+    }
     case "custom": {
       const ok = (s?: string) => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s);
       if (ok(customFrom) && ok(customTo) && (customFrom as string) <= (customTo as string)) {
@@ -123,6 +133,8 @@ export interface AdsAccount {
   last_error: string | null;
   last_synced_at: string | null;
   has_scopes: boolean;
+  /** Owner-picked account for Meta Ads Analytics (Settings → Meta). */
+  is_selected: boolean;
 }
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -134,6 +146,23 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
 
 export function loadAdsAccounts(signal?: AbortSignal): Promise<{ accounts: AdsAccount[] }> {
   return getJson("/api/integrations/meta-ads-accounts/accounts", signal);
+}
+
+/**
+ * The analytics account: the owner's explicit selection when present,
+ * otherwise the single connected account, otherwise the first one.
+ * Pure — same rule on the dashboard and in Settings.
+ */
+export function resolveSelectedAccount(accounts: AdsAccount[]): AdsAccount | null {
+  if (accounts.length === 0) return null;
+  return accounts.find((a) => a.is_selected) ?? accounts[0] ?? null;
+}
+
+/** Persist the owner's analytics-account choice (Settings → Meta). */
+export function selectAdsAccount(adAccountId: string): Promise<{ ok: boolean; ad_account_id: string }> {
+  return postManualJson("/api/integrations/meta-ads-accounts/select", {
+    ad_account_id: adAccountId,
+  });
 }
 
 export interface AdsOverview {

@@ -13,6 +13,7 @@ import { extractLeadActions, parseAdsAmount, parseAdsInt } from "./insights";
 import { MetaAdsGraphError } from "./graph-client";
 import { getAdsConnectionToken, markAdsNeedsReauth } from "./store";
 import { normalizeManualActId } from "./manual";
+import { META_ADS_FETCH_SLICE_DAYS, META_ADS_MAX_RANGE_DAYS, splitRangeByDays } from "./limits";
 import { META_ADS_ATTRIBUTION_KEY, metaAdsReportingParams, type MetaAdsAnalyticsConfig } from "./config";
 
 export const META_ADS_SYNC_WINDOW_DAYS = 37;
@@ -284,7 +285,7 @@ export async function syncAdAccount(args: {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(range.from) || !/^\d{4}-\d{2}-\d{2}$/.test(range.to) || range.from > range.to) {
     return { ok: false, syncedDays: 0, campaigns: 0, error: "Invalid sync range." };
   }
-  if ((Date.parse(`${range.to}T00:00:00Z`) - Date.parse(`${range.from}T00:00:00Z`)) / 86_400_000 > 400) {
+  if ((Date.parse(`${range.to}T00:00:00Z`) - Date.parse(`${range.from}T00:00:00Z`)) / 86_400_000 > META_ADS_MAX_RANGE_DAYS) {
     return { ok: false, syncedDays: 0, campaigns: 0, error: "Sync range too large." };
   }
   // Canonical bare id (`act_<digits>`, no slash): fetchInsightsPage prepends
@@ -358,33 +359,43 @@ export async function syncAdAccount(args: {
     : accountLocalDay(90, timezone);
 
   try {
-    const timeRange = JSON.stringify({ since: range.from, until: range.to });
     const reporting = metaAdsReportingParams();
-    // Account daily grain (exact per-day reach/frequency).
-    const accountDays = await fetchAllPages(
-      objectPath,
-      {
-        time_range: timeRange,
-        time_increment: 1,
-        fields: DAILY_FIELDS,
-        ...reporting,
-      },
-      { token, config },
-    );
+    // Large scopes (Maximum) walk the window in bounded slices inside
+    // this single claim; publishing still happens once, atomically, for
+    // the whole scope below. Ownership is re-verified per slice so a
+    // revoked connection mid-walk aborts before the next Meta call.
+    const slices = splitRangeByDays(range.from, range.to, META_ADS_FETCH_SLICE_DAYS);
+    const accountDays: Array<Record<string, unknown>> = [];
+    const campaignDays: Array<Record<string, unknown>> = [];
+    for (const slice of slices) {
+      await assertActive();
+      // Account daily grain (exact per-day reach/frequency).
+      const timeRange = JSON.stringify({ since: slice.from, until: slice.to });
+      accountDays.push(...await fetchAllPages(
+        objectPath,
+        {
+          time_range: timeRange,
+          time_increment: 1,
+          fields: DAILY_FIELDS,
+          ...reporting,
+        },
+        { token, config },
+      ));
 
-    // Campaign daily grain.
-    const campaignDays = await fetchAllPages(
-      objectPath,
-      {
-        level: "campaign",
-        time_range: timeRange,
-        time_increment: 1,
-        fields: `campaign_id,campaign_name,${DAILY_FIELDS}`,
-        limit: 100,
-        ...reporting,
-      },
-      { token, config },
-    );
+      // Campaign daily grain.
+      campaignDays.push(...await fetchAllPages(
+        objectPath,
+        {
+          level: "campaign",
+          time_range: timeRange,
+          time_increment: 1,
+          fields: `campaign_id,campaign_name,${DAILY_FIELDS}`,
+          limit: 100,
+          ...reporting,
+        },
+        { token, config },
+      ));
+    }
 
     const rows: DailyRow[] = [];
     for (const day of accountDays) {

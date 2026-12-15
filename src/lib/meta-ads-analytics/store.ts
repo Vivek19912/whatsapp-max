@@ -201,6 +201,57 @@ export async function markAdsNeedsReauth(
     .eq("status", "connected");
 }
 
+/** Owner-picked analytics account (Settings → Meta → Ad Accounts).
+ *  Exactly one row per tenant may carry the flag (partial unique
+ *  index); the target must exist and be connected. */
+export async function setSelectedAdsAccount(
+  db: SupabaseClient,
+  accountId: string,
+  adAccountId: string,
+): Promise<void> {
+  const { data: target, error: targetError } = await db
+    .from("meta_ads_account_connections")
+    .select("status")
+    .eq("account_id", accountId)
+    .eq("ad_account_id", adAccountId)
+    .maybeSingle();
+  if (targetError) throw targetError;
+  const row = (target ?? null) as { status?: string } | null;
+  if (!row) throw new Error("Advertising account not connected.");
+  if (row.status !== "connected") {
+    throw new Error("Only a connected ad account can be selected for Analytics.");
+  }
+  const { error: clearError } = await db
+    .from("meta_ads_account_connections")
+    .update({ is_selected: false, updated_at: new Date().toISOString() })
+    .eq("account_id", accountId)
+    .eq("is_selected", true);
+  if (clearError) throw clearError;
+  const { error } = await db
+    .from("meta_ads_account_connections")
+    .update({ is_selected: true, updated_at: new Date().toISOString() })
+    .eq("account_id", accountId)
+    .eq("ad_account_id", adAccountId);
+  if (error) throw error;
+}
+
+/** Oldest connected row for a tenant (selection fallback / reselect). */
+export async function oldestConnectedAdsAccount(
+  db: SupabaseClient,
+  accountId: string,
+): Promise<string | null> {
+  const { data, error } = await db
+    .from("meta_ads_account_connections")
+    .select("ad_account_id")
+    .eq("account_id", accountId)
+    .eq("status", "connected")
+    .order("created_at", { ascending: true })
+    .limit(1);
+  if (error) throw error;
+  const row = (Array.isArray(data) ? data[0] : null) as { ad_account_id?: string } | null;
+  return row?.ad_account_id ?? null;
+}
+
 export async function disconnectAdsConnection(
   db: SupabaseClient,
   accountId: string,
@@ -235,4 +286,24 @@ export async function disconnectAdsConnection(
     .eq("account_id", accountId)
     .eq("ad_account_id", adAccountId);
   if (syncError) throw syncError;
+  // Selection follows the connection: a disconnected account is never
+  // the analytics account. When the selected one goes away, fall back
+  // to the oldest remaining connected account (or none).
+  const { data: was } = await db
+    .from("meta_ads_account_connections")
+    .select("is_selected")
+    .eq("account_id", accountId)
+    .eq("ad_account_id", adAccountId)
+    .maybeSingle();
+  if ((was as { is_selected?: boolean } | null)?.is_selected === true) {
+    await db
+      .from("meta_ads_account_connections")
+      .update({ is_selected: false, updated_at: new Date().toISOString() })
+      .eq("account_id", accountId)
+      .eq("ad_account_id", adAccountId);
+    const fallback = await oldestConnectedAdsAccount(db, accountId);
+    if (fallback) {
+      await setSelectedAdsAccount(db, accountId, fallback);
+    }
+  }
 }

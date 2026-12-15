@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import {
   connectManualAccounts,
+  selectAdsAccount,
   updateManualToken,
   verifyManualToken,
   verifyStoredConnection,
@@ -29,6 +30,7 @@ interface ConnectedAccount {
   last_error: string | null;
   last_synced_at: string | null;
   has_scopes: boolean;
+  is_selected: boolean;
 }
 
 /**
@@ -64,6 +66,7 @@ export function MetaAdsAccountsSettings() {
   const [showUpdateToken, setShowUpdateToken] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [verifyingConn, setVerifyingConn] = useState<string | null>(null);
+  const [selecting, setSelecting] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!isOwner) {
@@ -87,6 +90,29 @@ export function MetaAdsAccountsSettings() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // A lone connected account is the analytics account automatically —
+  // persist the choice so the dashboard (and every login) uses it.
+  useEffect(() => {
+    if (loading || selecting || accounts.length !== 1) return;
+    const only = accounts[0];
+    if (!only || only.is_selected || only.status !== "connected") return;
+    let cancelled = false;
+    setSelecting(only.ad_account_id);
+    selectAdsAccount(only.ad_account_id)
+      .then(() => {
+        if (!cancelled) void load();
+      })
+      .catch(() => {
+        if (!cancelled) void load();
+      })
+      .finally(() => {
+        if (!cancelled) setSelecting(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, accounts, selecting, load]);
 
   async function handleVerify() {
     if (verifying || busy) return;
@@ -180,6 +206,22 @@ export function MetaAdsAccountsSettings() {
       await load();
     } finally {
       setVerifyingConn(null);
+    }
+  }
+
+  async function handleSelect(adAccountId: string, silent = false) {
+    if (selecting) return;
+    setSelecting(adAccountId);
+    if (!silent) setNotice(null);
+    try {
+      await selectAdsAccount(adAccountId);
+      await load();
+      if (!silent) setNotice("Analytics will now use the selected ad account.");
+    } catch (err) {
+      if (!silent) setNotice(err instanceof Error ? err.message : "Could not select ad account.");
+      else await load();
+    } finally {
+      setSelecting(null);
     }
   }
 
@@ -353,8 +395,16 @@ export function MetaAdsAccountsSettings() {
                     ) : (
                       <Badge variant="outline"><XCircle className="size-3" /> {a.status === "needs_reauth" ? "Reconnect needed" : a.status}</Badge>
                     )}
+                    {a.is_selected ? (
+                      <Badge variant="outline" className="border-primary/40 text-primary">Selected for Analytics</Badge>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap gap-2">
+                    {a.status === "connected" && !a.is_selected ? (
+                      <Button variant="outline" size="sm" onClick={() => void handleSelect(a.ad_account_id)} disabled={selecting !== null}>
+                        {selecting === a.ad_account_id ? (<><Loader2 className="size-4 animate-spin" /> Selecting…</>) : "Use for Analytics"}
+                      </Button>
+                    ) : null}
                     <Button variant="outline" size="sm" onClick={() => void handleVerifyConnection(a.ad_account_id)} disabled={verifyingConn !== null}>
                       {verifyingConn === a.ad_account_id ? (<><Loader2 className="size-4 animate-spin" /> Verifying…</>) : (<><ShieldCheck className="size-4" /> Verify Connection</>)}
                     </Button>
