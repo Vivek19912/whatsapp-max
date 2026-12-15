@@ -171,7 +171,9 @@ export async function GET() {
 //      is rejected, so crafted requests cannot escalate.
 //   6. admin.createUser({ email_confirm: true }) — no verification
 //      mail, immediate login. Duplicate email → 409, existing
-//      user untouched.
+//      user untouched. A same-account duplicate reports "already a
+//      team member"; any other duplicate is rejected WITHOUT moving,
+//      re-adding, or resetting anything (see note below).
 //   7. The signup trigger auto-creates a personal account +
 //      owner-profile for the new id; we MOVE that profile row
 //      into this account with the requested role and delete the
@@ -180,8 +182,46 @@ export async function GET() {
 //      directly instead.
 //   8. If anything after Auth creation fails, ONLY the just-
 //      created Auth user is deleted (rollback). Never broad.
+//
+// NOTE — no direct re-add of ex-members here, by design.
+// remove_account_member() keeps the Auth identity and leaves no
+// ledger of which account removed whom, so a duplicate email whose
+// profile sits in a lone personal account is NOT proof that THIS
+// account removed them (it could be a stranger's fresh signup).
+// Pulling such a user in — and especially resetting their password
+// from the dialog-supplied value — would be an account takeover and
+// data-loss vector. Direct re-add therefore needs a new removal
+// ledger migration first; until then duplicates are rejected safely
+// and the supplied password is never applied to an existing user.
 // ============================================================
 
+/**
+ * True when an Auth error means "that email is already registered".
+ *
+ * Structured `code` first (GoTrue `email_exists` and siblings), then
+ * the human message. NOTE on the message match: the live GoTrue text
+ * is "A user with this email address has already been registered" —
+ * an exact-phrase check for "already registered" MISSES it (the word
+ * "been" sits in between), which previously surfaced duplicates as a
+ * generic 500 instead of the intended 409.
+ */
+const DUPLICATE_EMAIL_CODES = new Set([
+  "email_exists",
+  "user_already_exists",
+  "identity_already_exists",
+  "email_conflict_identity_not_deletable",
+  "conflict",
+]);
+
+export function isDuplicateEmailError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const e = err as Record<string, unknown>;
+  if (typeof e.code === "string" && DUPLICATE_EMAIL_CODES.has(e.code.toLowerCase())) return true;
+  const text = [e.message, e.msg, typeof e.error === "string" ? e.error : ""]
+    .filter((v): v is string => typeof v === "string")
+    .join(" | ");
+  return /already[\s\S]{0,30}(regist|exist)|duplicate|taken/i.test(text);
+}
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LEN = 6;
 // Display-name ceiling — matches the existing name conventions
@@ -266,11 +306,43 @@ export async function POST(request: Request) {
         user_metadata: { full_name: name },
       });
     if (createError || !created?.user) {
-      const message = `${createError?.message ?? ""} ${createError?.code ?? ""}`;
-      if (/already (registered|exists)|duplicate|taken/i.test(message)) {
+      if (isDuplicateEmailError(createError)) {
+        // Triage (read-only): is this email already a member HERE?
+        // A same-account hit is a harmless re-entry — say so plainly.
+        // Anything else (ex-member's personal account, another team's
+        // member, Auth-only row) is rejected with the generic message
+        // and NOTHING is moved, created, or overwritten: a lone
+        // personal account alone proves nothing about who removed
+        // whom, so no existing infrastructure can authorize a direct
+        // pull into this account (see the route header note).
+        try {
+          const { data: existing } = await admin
+            .from("profiles")
+            .select("account_id")
+            .eq("email", email)
+            .maybeSingle();
+          if (
+            (existing as { account_id?: string } | null)?.account_id ===
+            ctx.accountId
+          ) {
+            return NextResponse.json(
+              {
+                error: "This user is already a team member.",
+                code: "EMAIL_EXISTS",
+              },
+              { status: 409 },
+            );
+          }
+        } catch {
+          // Lookup failure must not change the outcome: the Auth
+          // identity still exists, so the generic duplicate stands.
+        }
         return NextResponse.json(
-          { error: "A user with this email already exists." },
-          { status: 409 }
+          {
+            error: "A user with this email already exists.",
+            code: "EMAIL_EXISTS",
+          },
+          { status: 409 },
         );
       }
       console.error("[POST /api/account/members] auth create error:", createError?.message);

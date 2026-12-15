@@ -4,7 +4,7 @@ const h = vi.hoisted(() => ({
   role: "owner" as string | null,
   accountId: "acct-1",
   // Auth admin behavior.
-  createResult: "ok" as "ok" | "duplicate" | "error",
+  createResult: "ok" as "ok" | "duplicate" | "duplicate-exact" | "duplicate-code" | "error",
   createdWith: null as Record<string, unknown> | null,
   deletedUsers: [] as string[],
   // DB state.
@@ -53,6 +53,12 @@ vi.mock("@/lib/auth/account", () => ({
   },
 }));
 
+vi.mock("@/lib/rate-limit", () => ({
+  checkRateLimit: () => ({ success: true }),
+  rateLimitResponse: () => Response.json({ error: "Rate limited" }, { status: 429 }),
+  RATE_LIMITS: { adminAction: { limit: 30, windowMs: 60_000 } },
+}));
+
 vi.mock("@/lib/flows/admin-client", () => ({
   supabaseAdmin: () => ({
     auth: {
@@ -63,6 +69,24 @@ vi.mock("@/lib/flows/admin-client", () => ({
             return {
               data: { user: null },
               error: { message: "User already registered", code: 422 },
+            };
+          }
+          if (h.createResult === "duplicate-exact") {
+            // Live GoTrue wording (the reported prod failure): the word
+            // "been" sits between "already" and "registered".
+            return {
+              data: { user: null },
+              error: {
+                message:
+                  "A user with this email address has already been registered",
+              },
+            };
+          }
+          if (h.createResult === "duplicate-code") {
+            // Structured-code path: message is generic, code carries it.
+            return {
+              data: { user: null },
+              error: { message: "Database error creating new user", code: "email_exists" },
             };
           }
           if (h.createResult === "error") {
@@ -295,8 +319,9 @@ describe("POST /api/account/members (owner creates user)", () => {
     h.createResult = "duplicate";
     const res = await post({ email: "taken@example.com", password: "secret123", role: "agent" });
     expect(res.status).toBe(409);
-    const json = (await res.json()) as { error: string };
+    const json = (await res.json()) as { error: string; code: string };
     expect(json.error).toBe("A user with this email already exists.");
+    expect(json.code).toBe("EMAIL_EXISTS");
     // A second attempt at the same email fails identically (race-safe).
     const res2 = await post({ email: "taken@example.com", password: "secret123", role: "agent" });
     expect(res2.status).toBe(409);
@@ -304,6 +329,69 @@ describe("POST /api/account/members (owner creates user)", () => {
     expect(h.profileWrites).toEqual([]);
     expect(h.deletedUsers).toEqual([]);
     expect(h.deletedAccounts).toEqual([]);
+  });
+
+  it("duplicate: live GoTrue wording ('already been registered') maps to 409, not 500", async () => {
+    h.createResult = "duplicate-exact";
+    const res = await post({ email: "sales1@travelixy.com", password: "secret123", role: "agent" });
+    expect(res.status).toBe(409);
+    const json = (await res.json()) as { error: string };
+    expect(json.error).toBe("A user with this email already exists.");
+    expect(h.profileWrites).toEqual([]);
+    expect(h.deletedUsers).toEqual([]);
+  });
+
+  it("duplicate: structured code email_exists maps to 409 even with a generic message", async () => {
+    h.createResult = "duplicate-code";
+    const res = await post({ email: "taken@example.com", password: "secret123", role: "agent" });
+    expect(res.status).toBe(409);
+    expect(h.profileWrites).toEqual([]);
+    expect(h.deletedUsers).toEqual([]);
+  });
+
+  it("duplicate triage: email already in THIS account reports 'already a team member'", async () => {
+    h.createResult = "duplicate";
+    // The email lookup finds a profile in the caller's own account.
+    h.freshProfile = { account_id: "acct-1" };
+    const res = await post({ email: "mate@example.com", password: "secret123", role: "agent" });
+    expect(res.status).toBe(409);
+    const json = (await res.json()) as { error: string; code: string };
+    expect(json.error).toBe("This user is already a team member.");
+    expect(json.code).toBe("EMAIL_EXISTS");
+    // Read-only triage: nothing moved, created, or deleted.
+    expect(h.profileWrites).toEqual([]);
+    expect(h.deletedUsers).toEqual([]);
+    expect(h.deletedAccounts).toEqual([]);
+  });
+
+  it("duplicate triage: ex-member personal account is NOT pulled in automatically", async () => {
+    h.createResult = "duplicate-exact";
+    // Lone personal account from a past removal — explicitly NOT
+    // sufficient authorization to move them (could be anyone's).
+    h.freshProfile = { account_id: "orphan-acct" };
+    const res = await post({ email: "sales1@travelixy.com", password: "secret123", role: "agent" });
+    expect(res.status).toBe(409);
+    const json = (await res.json()) as { error: string };
+    expect(json.error).toBe("A user with this email already exists.");
+    // No transfer, no password applied, no deletions, history intact.
+    expect(h.profileWrites).toEqual([]);
+    expect(h.deletedUsers).toEqual([]);
+    expect(h.deletedAccounts).toEqual([]);
+  });
+
+  it("isDuplicateEmailError: code-first, message-fallback contract", async () => {
+    const { isDuplicateEmailError } = await import("./route");
+    expect(isDuplicateEmailError({ code: "email_exists", message: "x" })).toBe(true);
+    expect(isDuplicateEmailError({ code: "EMAIL_EXISTS" })).toBe(true);
+    expect(
+      isDuplicateEmailError({
+        message: "A user with this email address has already been registered",
+      }),
+    ).toBe(true);
+    expect(isDuplicateEmailError({ message: "User already registered" })).toBe(true);
+    expect(isDuplicateEmailError({ message: "duplicate key value" })).toBe(true);
+    expect(isDuplicateEmailError({ message: "boom" })).toBe(false);
+    expect(isDuplicateEmailError(null)).toBe(false);
   });
 
   it("11/12. membership and role land in the caller's account, always as agent", async () => {
