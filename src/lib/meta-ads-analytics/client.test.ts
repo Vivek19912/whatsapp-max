@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  expandDailySeries,
   resolveAdsRange,
   resolveSelectedAccount,
   type AdsAccount,
+  type AdsDay,
 } from "./client";
 
 const BASE: AdsAccount = {
@@ -34,6 +36,49 @@ describe("resolveAdsRange maximum", () => {
     const r = resolveAdsRange("maximum", "UTC", undefined, undefined, nowMs);
     expect(r.to).toBe("2026-12-15");
     expect(r.from < r.to).toBe(true);
+  });
+});
+
+describe("expandDailySeries", () => {
+  const day = (d: string, spend: unknown, leads: unknown): AdsDay => ({
+    day: d,
+    spend: spend as number | null,
+    leads_onsite: leads as number | null,
+    cost_per_lead: null,
+    impressions: null,
+    reach: null,
+    frequency: null,
+  });
+  const fmt = (key: string) => key;
+
+  it("emits every calendar day in the range", () => {
+    const pts = expandDailySeries("2026-12-01", "2026-12-07", [], (d) => d.spend, fmt, false);
+    expect(pts).toHaveLength(7);
+    expect(pts[0]).toEqual({ date: "2026-12-01", value: null });
+  });
+
+  it("keeps cached values and leaves missing dates as gaps when uncovered", () => {
+    const pts = expandDailySeries(
+      "2026-12-08",
+      "2026-12-10",
+      [day("2026-12-08", 100, 3)],
+      (d) => d.spend,
+      fmt,
+      false,
+    );
+    expect(pts.map((p) => p.value)).toEqual([100, null, null]);
+  });
+
+  it("renders verified zeros only when the scope is covered", () => {
+    const rows = [day("2026-12-08", 100, 3)];
+    const uncovered = expandDailySeries("2026-12-08", "2026-12-09", rows, (d) => d.spend, fmt, false);
+    expect(uncovered.map((p) => p.value)).toEqual([100, null]);
+    const covered = expandDailySeries("2026-12-08", "2026-12-09", rows, (d) => d.spend, fmt, true);
+    expect(covered.map((p) => p.value)).toEqual([100, 0]);
+  });
+
+  it("rejects inverted ranges", () => {
+    expect(expandDailySeries("2026-12-10", "2026-12-01", [], (d) => d.spend, fmt, true)).toEqual([]);
   });
 });
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowDown,
@@ -8,14 +8,10 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
-  CircleDollarSign,
-  Eye,
   Loader2,
   RefreshCw,
   Search,
-  Users,
 } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { useAuth } from "@/hooks/use-auth";
 import { formatChartDay } from "@/lib/meta-ads-analytics/chart-format";
@@ -28,7 +24,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { DashboardTabs } from "@/components/dashboard/dashboard-tabs";
 import { SkeletonCard } from "@/components/dashboard/skeleton";
+import { DailyBarCard, PrimaryStat, fmtInt, fmtMoney } from "@/components/meta-ads-analytics/ads-dashboard-cards";
 import {
+  expandDailySeries,
   loadAdsAccounts,
   loadAdsCampaigns,
   loadAdsDaily,
@@ -58,31 +56,6 @@ const PRESETS: Array<{ value: AdsDatePreset; label: string }> = [
   { value: "maximum", label: "Maximum" },
   { value: "custom", label: "Custom Date Range" },
 ];
-
-function num(v: unknown): number | null {
-  if (v === null || v === undefined) return null;
-  const n = typeof v === "string" ? Number(v) : (v as number);
-  return Number.isFinite(n) ? n : null;
-}
-
-function fmtInt(v: unknown): string {
-  const n = num(v);
-  return n === null ? "N/A" : Math.trunc(n).toLocaleString("en-IN");
-}
-
-function fmtMoney(v: unknown, currency: string | null): string {
-  const n = num(v);
-  if (n === null) return "N/A";
-  try {
-    return new Intl.NumberFormat(currency?.toUpperCase() === "INR" ? "en-IN" : "en-US", {
-      style: "currency",
-      currency: (currency || "USD").toUpperCase(),
-      maximumFractionDigits: 2,
-    }).format(n);
-  } catch {
-    return `${currency ?? ""} ${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`.trim();
-  }
-}
 
 function StatusBadge({ status }: { status: string | null }) {
   const s = (status ?? "unknown").toUpperCase().replace(/_/g, " ");
@@ -457,6 +430,23 @@ export default function MetaAdsAnalyticsPage() {
     await load();
   }
 
+  const cf = syncInfo?.last_covered_from ?? null;
+  const ct = syncInfo?.last_covered_to ?? null;
+  const scopeCovered =
+    (syncInfo?.covered as boolean | null | undefined) ??
+    (cf && ct ? cf <= range.from && range.to <= ct : null);
+
+  // One point per calendar day in the selected range. Missing cached
+  // rows are gaps unless the scope is fully covered (verified zeros).
+  const spendSeries = useMemo(
+    () => expandDailySeries(range.from, range.to, days, (d) => d.spend, formatChartDay, scopeCovered === true),
+    [range.from, range.to, days, scopeCovered],
+  );
+  const leadsSeries = useMemo(
+    () => expandDailySeries(range.from, range.to, days, (d) => (d as AdsDay).leads_onsite, formatChartDay, scopeCovered === true),
+    [range.from, range.to, days, scopeCovered],
+  );
+
   if (profileLoading) {
     return (
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -484,63 +474,45 @@ export default function MetaAdsAnalyticsPage() {
     overview.impressions == null &&
     overview.clicks_all == null &&
     overview.link_clicks == null;
-  const cf = syncInfo?.last_covered_from ?? null;
-  const ct = syncInfo?.last_covered_to ?? null;
-  const scopeCovered =
-    (syncInfo?.covered as boolean | null | undefined) ??
-    (cf && ct ? cf <= range.from && range.to <= ct : null);
   const isVerifiedEmpty =
     !loading && !error && overview != null && overviewMetricsNull &&
     days.length === 0 && scopeCovered === true && !syncInfo?.pending;
 
   return (
-    <div className="space-y-4">
-      <div>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold tracking-tight text-foreground">Meta Ads Analytics</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          {preset === "custom" ? (
+            <>
+              <Input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className="h-9 w-36" aria-label="Custom start date" />
+              <Input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className="h-9 w-36" aria-label="Custom end date" />
+            </>
+          ) : null}
+          <Select value={preset} onValueChange={(v) => setPreset(v as AdsDatePreset)}>
+            <SelectTrigger className="h-9 w-44" aria-label="Select date range"><SelectValue>{PRESETS.find((p) => p.value === preset)?.label ?? preset}</SelectValue></SelectTrigger>
+            <SelectContent>
+              {PRESETS.map((p) => (
+                <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button onClick={handleRefresh} disabled={refreshing || !adAccount} size="sm" className="min-h-[36px]">
+            {refreshing ? (<><Loader2 className="size-4 animate-spin" /> Refreshing…</>) : (<><RefreshCw className="size-4" /> Refresh</>)}
+          </Button>
+        </div>
       </div>
       <DashboardTabs />
 
-      {/* Header controls */}
-      <Card>
-        <CardContent className="flex flex-wrap items-end gap-3 p-4">
-          <div className="min-w-36 flex-1 space-y-1.5">
-            <p className="text-xs font-medium text-muted-foreground">Date range</p>
-            <Select value={preset} onValueChange={(v) => setPreset(v as AdsDatePreset)}>
-              <SelectTrigger aria-label="Select date range"><SelectValue>{PRESETS.find((p) => p.value === preset)?.label ?? preset}</SelectValue></SelectTrigger>
-              <SelectContent>
-                {PRESETS.map((p) => (
-                  <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {preset === "custom" ? (
-            <>
-              <div className="space-y-1.5">
-                <p className="text-xs font-medium text-muted-foreground">From</p>
-                <Input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className="w-40" aria-label="Custom start date" />
-              </div>
-              <div className="space-y-1.5">
-                <p className="text-xs font-medium text-muted-foreground">To</p>
-                <Input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className="w-40" aria-label="Custom end date" />
-              </div>
-            </>
-          ) : null}
-          <Button onClick={handleRefresh} disabled={refreshing || !adAccount} className="min-h-[40px]">
-            {refreshing ? (<><Loader2 className="size-4 animate-spin" /> Refreshing…</>) : (<><RefreshCw className="size-4" /> Refresh</>)}
-          </Button>
-        </CardContent>
-        <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-xs text-muted-foreground">
-          <CalendarDays className="size-3.5" />
-          <span>{range.from} → {range.to} ({activeAccount?.timezone ?? "account timezone"})</span>
-          <span aria-live="polite">
-            {syncInfo?.last_synced_at ? ` · Last synced ${new Date(syncInfo.last_synced_at).toLocaleString()}` : " · Sync pending"}
-          </span>
-          {syncInfo?.pending ? <span> · Sync in progress…</span> : null}
-          {autoState === "loading" ? <span> · Updating…</span> : null}
-          {refreshMsg ? <span role="status"> · {refreshMsg}</span> : null}
-        </div>
-      </Card>
+      {/* Scope + freshness line (replaces the old filter card footer). */}
+      <p className="text-xs text-muted-foreground" aria-live="polite">
+        <CalendarDays className="mr-1 inline size-3.5" aria-hidden="true" />
+        {range.from} → {range.to} ({activeAccount?.timezone ?? "account timezone"})
+        {syncInfo?.last_synced_at ? <> · Last synced {new Date(syncInfo.last_synced_at).toLocaleString()}</> : " · Sync pending"}
+        {syncInfo?.pending ? " · Sync in progress…" : null}
+        {autoState === "loading" ? " · Updating…" : null}
+        {refreshMsg ? <> · <span role="status">{refreshMsg}</span></> : null}
+      </p>
 
       {accountsLoading ? (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -596,14 +568,14 @@ export default function MetaAdsAnalyticsPage() {
               and no balance request is ever issued. Backend (route +
               parser) is untouched so it can be restored with approval. */}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            <PrimaryStat title="Amount Spent" value={fmtMoney(overview.spend, currency)} icon={CircleDollarSign} subtitle={`${range.label} · ${currency}`} />
-            <PrimaryStat title="On-Meta Leads" value={fmtInt((overview as AdsOverview).leads_onsite)} icon={Users} subtitle="onsite_conversion.lead_grouped" />
-            <PrimaryStat title="Cost per Lead" value={overview.cost_per_lead == null ? "N/A" : fmtMoney(overview.cost_per_lead, currency)} icon={Eye} subtitle="Spend ÷ On-Meta Leads" />
+            <PrimaryStat title="Amount Spent" value={fmtMoney(overview.spend, currency)} subtitle={`${range.label} · ${currency}`} />
+            <PrimaryStat title="On-Meta Leads" value={fmtInt((overview as AdsOverview).leads_onsite)} subtitle={range.label} />
+            <PrimaryStat title="Cost per Lead" value={overview.cost_per_lead == null ? "N/A" : fmtMoney(overview.cost_per_lead, currency)} subtitle={range.label} />
           </div>
           {/* Charts */}
           <div className="grid gap-3 xl:grid-cols-2">
-            <DailyBarCard title="Daily Ad Spend" days={days} dataKey="spend" currency={currency} />
-            <DailyBarCard title="Daily Lead Volume" days={days} dataKey="leads" currency={currency} />
+            <DailyBarCard title="Daily Ad Spend" data={spendSeries} dataKey="spend" currency={currency} />
+            <DailyBarCard title="Daily Lead Volume" data={leadsSeries} dataKey="leads" currency={currency} />
           </div>
           {/* Campaign table */}
           <Card>
@@ -719,48 +691,6 @@ export default function MetaAdsAnalyticsPage() {
       setCampaignDir("desc");
     }
   }
-}
-
-function PrimaryStat({ title, value, icon: Icon, subtitle }: { title: string; value: string; icon: ComponentType<{ className?: string }>; subtitle: string }) {
-  return (
-    <div className="rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-      <div className="flex items-start justify-between gap-3">
-        <p className="text-sm font-semibold text-foreground">{title}</p>
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400">
-          <Icon className="h-[18px] w-[18px]" />
-        </span>
-      </div>
-      <p className="mt-2 text-[34px] leading-none font-bold tracking-tight tabular-nums text-foreground">{value}</p>
-      <p className="mt-2 text-[13px] text-muted-foreground">{subtitle}</p>
-    </div>
-  );
-}
-
-function DailyBarCard({ title, days, dataKey, currency }: { title: string; days: AdsDay[]; dataKey: "spend" | "leads"; currency: string | null }) {
-  // Missing metrics stay null (gap); confirmed zeros render as 0 bars.
-  const data = days.map((d) => {
-    const raw = dataKey === "spend" ? d.spend : (d as AdsDay).leads_onsite;
-    const n = raw === null || raw === undefined || raw === "" ? null : Number(raw);
-    return { date: formatChartDay(d.day), value: n === null || !Number.isFinite(n) ? null : n };
-  });
-  return (
-    <Card>
-      <CardContent className="p-4">
-        <h2 className="text-sm font-semibold">{title}</h2>
-        <div className="mt-2 h-[240px]">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={data}>
-              <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
-              <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-              <YAxis tick={{ fontSize: 11 }} />
-              <Tooltip formatter={(v) => (dataKey === "spend" ? fmtMoney(Number(v), currency) : fmtInt(Number(v)))} />
-              <Bar dataKey="value" name={title} fill="var(--color-primary, #2563eb)" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </CardContent>
-    </Card>
-  );
 }
 
 function SortButton({ label, active, dir, onClick }: { label: string; active: boolean; dir: string; onClick: () => void }) {

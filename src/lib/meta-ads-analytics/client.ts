@@ -206,6 +206,55 @@ export interface AdsDay {
   frequency: number | string | null;
 }
 
+/** Every YYYY-MM-DD key in [from, to] inclusive (calendar math, no DST drift). */
+export function eachDayKey(from: string, to: string): string[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) return [];
+  const out: string[] = [];
+  const endMs = Date.parse(`${to}T00:00:00Z`);
+  for (let ms = Date.parse(`${from}T00:00:00Z`); ms <= endMs; ms += 86_400_000) {
+    out.push(new Date(ms).toISOString().slice(0, 10));
+  }
+  return out;
+}
+
+function toFiniteNumber(raw: unknown): number | null {
+  const n = raw === null || raw === undefined || raw === "" ? null : Number(raw);
+  return n === null || !Number.isFinite(n) ? null : n;
+}
+
+export interface ChartPoint {
+  /** "8 Dec"-style label. */
+  date: string;
+  /** Null renders as a gap (unverified), never as zero. */
+  value: number | null;
+}
+
+/**
+ * One chart point per calendar day in the selected range.
+ * - Days with cached rows keep their values.
+ * - Days without rows render as gaps (null) — unless the scope is
+ *   fully covered, in which case they are verified zeros.
+ * Never invents zeros for unsynced dates.
+ */
+export function expandDailySeries(
+  from: string,
+  to: string,
+  days: AdsDay[],
+  pick: (d: AdsDay) => unknown,
+  formatDay: (key: string) => string,
+  scopeCovered: boolean,
+): ChartPoint[] {
+  const byDay = new Map<string, AdsDay>();
+  for (const d of days) {
+    if (d && typeof d.day === "string" && !byDay.has(d.day)) byDay.set(d.day, d);
+  }
+  return eachDayKey(from, to).map((key) => {
+    const row = byDay.get(key);
+    const value = row ? toFiniteNumber(pick(row)) : null;
+    return { date: formatDay(key), value: value ?? (scopeCovered ? 0 : null) };
+  });
+}
+
 export function loadAdsDaily(
   params: { ad_account: string; from: string; to: string; campaign?: string | null },
   signal?: AbortSignal,
