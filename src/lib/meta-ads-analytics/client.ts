@@ -222,36 +222,92 @@ function toFiniteNumber(raw: unknown): number | null {
   return n === null || !Number.isFinite(n) ? null : n;
 }
 
-export interface ChartPoint {
-  /** "8 Dec"-style label. */
-  date: string;
-  /** Null renders as a gap (unverified), never as zero. */
-  value: number | null;
+export interface StackCampaign {
+  id: string;
+  name: string | null;
 }
 
 /**
- * One chart point per calendar day in the selected range.
- * - Days with cached rows keep their values.
- * - Days without rows render as gaps (null) — unless the scope is
- *   fully covered, in which case they are verified zeros.
- * Never invents zeros for unsynced dates.
+ * Top-N campaigns by a range metric, using only verified cached
+ * aggregates. Filters out zero-activity campaigns so slots are never
+ * wasted on flat series. Deterministic order: metric desc, id asc.
  */
-export function expandDailySeries(
-  from: string,
-  to: string,
-  days: AdsDay[],
-  pick: (d: AdsDay) => unknown,
-  formatDay: (key: string) => string,
-  scopeCovered: boolean,
-): ChartPoint[] {
-  const byDay = new Map<string, AdsDay>();
-  for (const d of days) {
-    if (d && typeof d.day === "string" && !byDay.has(d.day)) byDay.set(d.day, d);
+export function pickTopCampaigns(
+  rows: AdsCampaignRow[],
+  metric: "spend" | "leads_onsite",
+  n: number,
+): StackCampaign[] {
+  return rows
+    .map((r) => ({
+      id: String(r.campaign_id ?? ""),
+      name: r.campaign_name ?? null,
+      v: toFiniteNumber(r[metric]),
+    }))
+    .filter((c) => c.id !== "" && c.v !== null && (c.v as number) > 0)
+    .sort((a, b) => (b.v as number) - (a.v as number) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .slice(0, Math.max(0, n))
+    .map(({ id, name }) => ({ id, name }));
+}
+
+export interface StackedDayRow {
+  /** "8 Dec"-style label. */
+  date: string;
+  /** Account-grain total (Meta-computed, never recomputed here). */
+  total: number | null;
+  /** Per-campaign values keyed by campaign id. Null = gap. */
+  values: Record<string, number | null>;
+  /** "Other campaigns" remainder, or null when it cannot be computed
+   *  cleanly (any input missing) or when there is no remainder bucket. */
+  other: number | null;
+}
+
+/**
+ * Stacked-chart rows: one point per calendar day with a per-campaign
+ * breakdown drawn exclusively from cached rows.
+ * - Uncovered scope: missing inputs stay null (gaps), including Other.
+ * - Covered scope: missing inputs are verified zeros.
+ * - Other = account total minus the shown segments, only when every
+ *   input for the day is known; sub-cent rounding residue is absorbed,
+ *   never shown as a negative sliver.
+ * Never fabricates activity, never rewrites the account total.
+ */
+export function buildStackedDaily(args: {
+  from: string;
+  to: string;
+  accountDays: AdsDay[];
+  perCampaign: Record<string, AdsDay[]>;
+  campaignIds: string[];
+  metric: "spend" | "leads_onsite";
+  formatDay: (key: string) => string;
+  covered: boolean;
+  hasOther: boolean;
+  roundCents: boolean;
+}): StackedDayRow[] {
+  const acct = new Map<string, AdsDay>();
+  for (const d of args.accountDays) {
+    if (d && typeof d.day === "string" && !acct.has(d.day)) acct.set(d.day, d);
   }
-  return eachDayKey(from, to).map((key) => {
-    const row = byDay.get(key);
-    const value = row ? toFiniteNumber(pick(row)) : null;
-    return { date: formatDay(key), value: value ?? (scopeCovered ? 0 : null) };
+  const camp = new Map<string, Map<string, AdsDay>>();
+  for (const id of args.campaignIds) {
+    const m = new Map<string, AdsDay>();
+    for (const d of args.perCampaign[id] ?? []) {
+      if (d && typeof d.day === "string" && !m.has(d.day)) m.set(d.day, d);
+    }
+    camp.set(id, m);
+  }
+  return eachDayKey(args.from, args.to).map((key) => {
+    const total = toFiniteNumber(acct.get(key)?.[args.metric]) ?? (args.covered ? 0 : null);
+    const values: Record<string, number | null> = {};
+    for (const id of args.campaignIds) {
+      values[id] = toFiniteNumber(camp.get(id)?.get(key)?.[args.metric]) ?? (args.covered ? 0 : null);
+    }
+    let other: number | null = null;
+    if (args.hasOther && total !== null && args.campaignIds.every((id) => values[id] !== null)) {
+      let rest = (total as number) - args.campaignIds.reduce((s, id) => s + (values[id] as number), 0);
+      if (args.roundCents) rest = Math.round(rest * 100) / 100;
+      other = rest < 0 ? 0 : rest;
+    }
+    return { date: args.formatDay(key), total, values, other };
   });
 }
 

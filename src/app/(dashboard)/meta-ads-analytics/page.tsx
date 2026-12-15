@@ -15,6 +15,7 @@ import {
 
 import { useAuth } from "@/hooks/use-auth";
 import { formatChartDay } from "@/lib/meta-ads-analytics/chart-format";
+import { assignFlowColors, OTHERS_COLOR } from "@/lib/dashboard/flow-colors";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -26,12 +27,13 @@ import { DashboardTabs } from "@/components/dashboard/dashboard-tabs";
 import { SkeletonCard } from "@/components/dashboard/skeleton";
 import { DailyBarCard, PrimaryStat, fmtInt, fmtMoney } from "@/components/meta-ads-analytics/ads-dashboard-cards";
 import {
-  expandDailySeries,
+  buildStackedDaily,
   loadAdsAccounts,
   loadAdsCampaigns,
   loadAdsDaily,
   loadAdsOverview,
   loadAdsSyncStatus,
+  pickTopCampaigns,
   postAdsRefresh,
   requestAdsCoverage,
   resolveAdsRange,
@@ -103,6 +105,25 @@ export default function MetaAdsAnalyticsPage() {
     last_covered_from?: string | null;
     last_covered_to?: string | null;
   } | null>(null);
+  // Stacked-chart breakdown (per-campaign daily series). Raw series stay
+  // in a ref so a later coverage confirmation can rebuild the rows
+  // without refetching; rendered stacks live in state.
+  interface BreakdownRaw {
+    key: string;
+    spendSegs: Array<{ id: string; name: string | null }>;
+    leadsSegs: Array<{ id: string; name: string | null }>;
+    totalCampaigns: number;
+    perCampaign: Record<string, AdsDay[]>;
+  }
+  interface ChartStack {
+    rows: Array<{ date: string; total: number | null; values: Record<string, number | null>; other: number | null }>;
+    segments: Array<{ id: string; name: string | null }>;
+    hasOther: boolean;
+  }
+  const [spendStack, setSpendStack] = useState<ChartStack | null>(null);
+  const [leadsStack, setLeadsStack] = useState<ChartStack | null>(null);
+  const [stackColors, setStackColors] = useState<Map<string, string>>(new Map());
+  const breakdownRef = useRef<BreakdownRaw | null>(null);
 
   const activeAccount = accounts.find((a) => a.ad_account_id === adAccount) ?? null;
   const accountTz = activeAccount?.timezone || "Asia/Kolkata";
@@ -155,6 +176,46 @@ export default function MetaAdsAnalyticsPage() {
   const autoInFlightRef = useRef<string | null>(null);
   const [autoState, setAutoState] = useState<"idle" | "loading" | "error">("idle");
 
+  // Stacked-chart breakdown: top campaigns by range metric (from the
+  // cached aggregates — no Meta calls), then one cached daily-grain
+  // fetch per shown campaign. Breakdown failure never fails the
+  // dashboard: charts fall back to plain account-total bars.
+  async function fetchBreakdownRaw(from: string, to: string): Promise<BreakdownRaw> {
+    const [spendList, leadsList] = await withTimeout(Promise.all([
+      loadAdsCampaigns({ ad_account: adAccount, from, to, sort: "spend", dir: "desc", page: 1, page_size: 100, visibility: "all" }),
+      loadAdsCampaigns({ ad_account: adAccount, from, to, sort: "leads_onsite", dir: "desc", page: 1, page_size: 100, visibility: "all" }),
+    ]), 45000, "Top campaigns");
+    const spendSegs = pickTopCampaigns(spendList.campaigns, "spend", 7);
+    const leadsSegs = pickTopCampaigns(leadsList.campaigns, "leads_onsite", 7);
+    const totalCampaigns = Number(spendList.total ?? 0) || 0;
+    const union = [...new Set([...spendSegs, ...leadsSegs].map((s) => s.id))];
+    const perCampaign: Record<string, AdsDay[]> = {};
+    if (union.length > 0) {
+      const settled = await withTimeout(
+        Promise.allSettled(union.map((id) => loadAdsDaily({ ad_account: adAccount, from, to, campaign: id }))),
+        45000,
+        "Campaign daily",
+      );
+      settled.forEach((r, i) => {
+        perCampaign[union[i]] = r.status === "fulfilled" ? r.value.days : [];
+      });
+    }
+    return { key: "", spendSegs, leadsSegs, totalCampaigns, perCampaign };
+  }
+
+  function buildStacks(raw: BreakdownRaw, from: string, to: string, covered: boolean, accountDays: AdsDay[]) {
+    const mk = (segs: Array<{ id: string; name: string | null }>, metric: "spend" | "leads_onsite") =>
+      buildStackedDaily({
+        from, to, accountDays, perCampaign: raw.perCampaign,
+        campaignIds: segs.map((s) => s.id), metric, formatDay: formatChartDay,
+        covered, hasOther: raw.totalCampaigns > segs.length,
+        roundCents: metric === "spend",
+      });
+    setSpendStack({ rows: mk(raw.spendSegs, "spend"), segments: raw.spendSegs, hasOther: raw.totalCampaigns > raw.spendSegs.length });
+    setLeadsStack({ rows: mk(raw.leadsSegs, "leads_onsite"), segments: raw.leadsSegs, hasOther: raw.totalCampaigns > raw.leadsSegs.length });
+    setStackColors(assignFlowColors([...new Set([...raw.spendSegs, ...raw.leadsSegs].map((s) => s.id))]));
+  }
+
   const load = useCallback(async () => {
     if (!isOwner || !adAccount) return;
     const gen = ++loadGenRef.current;
@@ -168,6 +229,8 @@ export default function MetaAdsAnalyticsPage() {
     setError(null);
     setOverview(null);
     setDays([]);
+    setSpendStack(null);
+    setLeadsStack(null);
     setCampaigns([]);
     setCampaignTotal(0);
     setAutoState("idle");
@@ -206,6 +269,23 @@ export default function MetaAdsAnalyticsPage() {
         last_covered_to: (sync?.last_covered_to as string | undefined) ?? null,
       };
       setSyncInfo(syncState);
+
+      // Stacked breakdown for this exact scope (cached reads only).
+      // Degrades to plain totals when the breakdown is unavailable —
+      // never an error panel on the charts' behalf.
+      try {
+        const raw = await fetchBreakdownRaw(range.from, range.to);
+        if (gen !== loadGenRef.current) return;
+        raw.key = key;
+        breakdownRef.current = raw;
+        buildStacks(raw, range.from, range.to, syncState.covered === true, dy.days);
+      } catch (err) {
+        if (gen !== loadGenRef.current) return;
+        console.error("[ads] stacked breakdown unavailable, using totals:", err);
+        breakdownRef.current = null;
+        const fallback: BreakdownRaw = { key, spendSegs: [], leadsSegs: [], totalCampaigns: 0, perCampaign: {} };
+        buildStacks(fallback, range.from, range.to, syncState.covered === true, dy.days);
+      }
 
       if (syncState.covered) {
         // Complete cache for this exact scope: render with its timestamp.
@@ -297,6 +377,12 @@ export default function MetaAdsAnalyticsPage() {
       setDays(snapshot.days);
       setCampaigns(snapshot.campaigns);
       setCampaignTotal(snapshot.campaignTotal);
+      // Scope is now covered: rebuild the stacks from the already
+      // fetched breakdown (no refetch) so gaps become verified zeros.
+      const raw = breakdownRef.current;
+      if (raw && raw.key === key) {
+        buildStacks(raw, range.from, range.to, true, dy.days);
+      }
       const sync = (sy.sync ?? null) as { last_success_at?: string | null; status?: string; pending?: boolean; covered?: boolean | null } | null;
       setSyncInfo((prev) => ({
         ...(prev ?? {}),
@@ -436,16 +522,18 @@ export default function MetaAdsAnalyticsPage() {
     (syncInfo?.covered as boolean | null | undefined) ??
     (cf && ct ? cf <= range.from && range.to <= ct : null);
 
-  // One point per calendar day in the selected range. Missing cached
-  // rows are gaps unless the scope is fully covered (verified zeros).
-  const spendSeries = useMemo(
-    () => expandDailySeries(range.from, range.to, days, (d) => d.spend, formatChartDay, scopeCovered === true),
-    [range.from, range.to, days, scopeCovered],
+  // Stacked-chart view models: campaign colors come from one shared
+  // map so a campaign keeps its color across both charts and reloads.
+  const spendSegments = useMemo(
+    () => (spendStack?.segments ?? []).map((s) => ({ key: s.id, label: s.name ?? s.id, color: stackColors.get(s.id) ?? "#2563eb" })),
+    [spendStack, stackColors],
   );
-  const leadsSeries = useMemo(
-    () => expandDailySeries(range.from, range.to, days, (d) => (d as AdsDay).leads_onsite, formatChartDay, scopeCovered === true),
-    [range.from, range.to, days, scopeCovered],
+  const leadsSegments = useMemo(
+    () => (leadsStack?.segments ?? []).map((s) => ({ key: s.id, label: s.name ?? s.id, color: stackColors.get(s.id) ?? "#2563eb" })),
+    [leadsStack, stackColors],
   );
+  const spendOther = spendStack && spendStack.hasOther ? { label: "Other", color: OTHERS_COLOR } : null;
+  const leadsOther = leadsStack && leadsStack.hasOther ? { label: "Other", color: OTHERS_COLOR } : null;
 
   if (profileLoading) {
     return (
@@ -574,8 +662,8 @@ export default function MetaAdsAnalyticsPage() {
           </div>
           {/* Charts */}
           <div className="grid gap-3 xl:grid-cols-2">
-            <DailyBarCard title="Daily Ad Spend" data={spendSeries} dataKey="spend" currency={currency} />
-            <DailyBarCard title="Daily Lead Volume" data={leadsSeries} dataKey="leads" currency={currency} />
+            <DailyBarCard title="Daily Ad Spend" data={spendStack?.rows ?? []} segments={spendSegments} other={spendOther} currency={currency} isLeads={false} />
+            <DailyBarCard title="Daily Lead Volume" data={leadsStack?.rows ?? []} segments={leadsSegments} other={leadsOther} currency={currency} isLeads />
           </div>
           {/* Campaign table */}
           <Card>

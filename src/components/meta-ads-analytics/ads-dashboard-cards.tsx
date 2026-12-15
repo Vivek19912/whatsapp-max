@@ -1,15 +1,14 @@
 // Meta Ads Analytics — dashboard cards (presentational only).
 //
-// Compact KPI cards (no icons, equal heights) and daily bar charts
-// with capped bar widths. All data shaping happens in the page via
-// expandDailySeries; these components only render what they get —
-// null values render as gaps (unverified), zeros render as zeros.
+// Compact KPI cards (no icons, equal heights) and stacked daily bar
+// charts with capped bar widths. All data shaping happens in the page;
+// these components only render what they get — null values render as
+// gaps (unverified), zeros render as zero-height segments.
 "use client";
 
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Card, CardContent } from "@/components/ui/card";
-import type { ChartPoint } from "@/lib/meta-ads-analytics/client";
 
 export function num(v: unknown): number | null {
   if (v === null || v === undefined) return null;
@@ -59,29 +58,53 @@ export function PrimaryStat({ title, value, subtitle }: { title: string; value: 
   );
 }
 
-const TOOLTIP_STYLE = {
-  borderRadius: 10,
-  border: "1px solid var(--border)",
-  background: "var(--popover)",
-  color: "var(--foreground)",
-  fontSize: 12,
-  boxShadow: "0 8px 24px rgba(15, 23, 42, 0.12)",
-  padding: "8px 10px",
-} as const;
+export interface StackSegment {
+  key: string;
+  label: string;
+  color: string;
+}
 
+export interface StackedRow {
+  date: string;
+  total: number | null;
+  values: Record<string, number | null>;
+  other: number | null;
+}
+
+/**
+ * Stacked daily bar chart: one vertical bar per day, split into
+ * per-campaign segments with an optional "Other" remainder on top.
+ * Nulls render as gaps (unverified dates); confirmed zeros render as
+ * zero-height segments. With no segments at all it degrades to the
+ * plain single-series bar (account total only).
+ */
 export function DailyBarCard({
   title,
   data,
-  dataKey,
+  segments,
+  other,
   currency,
+  isLeads,
 }: {
   title: string;
-  data: ChartPoint[];
-  dataKey: "spend" | "leads";
+  data: StackedRow[];
+  segments: StackSegment[];
+  other: { label: string; color: string } | null;
   currency: string | null;
+  isLeads: boolean;
 }) {
   // ~12 date labels no matter the span (1 day → every label, Maximum → thinned).
   const interval = Math.max(0, Math.ceil(data.length / 12) - 1);
+  const fmtTotal = (v: number | null) =>
+    v === null ? "N/A" : isLeads ? fmtInt(v) : fmtMoney(v, currency);
+  const fmtSeg = (v: number | null) =>
+    v === null ? "N/A" : isLeads ? fmtInt(v) : fmtMoney(v, currency);
+  // Stack order: campaigns bottom-up, "Other" on top. Only the topmost
+  // bar element carries rounded corners.
+  const bars: Array<{ key: string; label: string; color: string; get: (r: StackedRow) => number | null }> = [
+    ...segments.map((s) => ({ key: s.key, label: s.label, color: s.color, get: (r: StackedRow) => r.values[s.key] ?? null })),
+    ...(other ? [{ key: "__other__", label: other.label, color: other.color, get: (r: StackedRow) => r.other }] : []),
+  ];
   return (
     <Card className="h-full">
       <CardContent className="flex h-full flex-col p-4">
@@ -98,15 +121,7 @@ export function DailyBarCard({
                 interval={interval}
                 minTickGap={16}
               />
-              {dataKey === "spend" ? (
-                <YAxis
-                  tick={{ fontSize: 11 }}
-                  tickLine={false}
-                  axisLine={false}
-                  width={44}
-                  tickFormatter={(v: number | string) => fmtAxisMoney(v, currency)}
-                />
-              ) : (
+              {isLeads ? (
                 <YAxis
                   tick={{ fontSize: 11 }}
                   tickLine={false}
@@ -115,23 +130,74 @@ export function DailyBarCard({
                   allowDecimals={false}
                   tickFormatter={(v: number | string) => fmtInt(v)}
                 />
+              ) : (
+                <YAxis
+                  tick={{ fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                  width={44}
+                  tickFormatter={(v: number | string) => fmtAxisMoney(v, currency)}
+                />
               )}
               <Tooltip
-                contentStyle={{ ...TOOLTIP_STYLE }}
-                labelStyle={{ fontWeight: 600, marginBottom: 2 }}
+                content={({ active, payload, label }: { active?: boolean; payload?: readonly unknown[]; label?: unknown }) => {
+                  if (!active || !payload || payload.length === 0) return null;
+                  const row = data.find((d) => d.date === label);
+                  if (!row) return null;
+                  return (
+                    <div className="rounded-[10px] border border-border bg-popover px-2.5 py-2 text-xs shadow-[0_8px_24px_rgba(15,23,42,0.12)]">
+                      <p className="font-semibold text-foreground">{String(label ?? "")}</p>
+                      {row.total === null ? (
+                        <p className="mt-0.5 text-muted-foreground">No verified data yet</p>
+                      ) : (
+                        <p className="mt-0.5 text-muted-foreground">
+                          {fmtTotal(row.total)} total
+                        </p>
+                      )}
+                      {bars.map((b) => {
+                        const v = b.get(row);
+                        if (v === null || v <= 0) return null;
+                        return (
+                          <p key={b.key} className="mt-0.5 flex items-center gap-1.5 text-foreground">
+                            <span className="inline-block h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: b.color }} />
+                            <span className="max-w-48 truncate">{b.label}</span>
+                            <span className="ml-auto pl-2 tabular-nums">{fmtSeg(v)}</span>
+                          </p>
+                        );
+                      })}
+                    </div>
+                  );
+                }}
                 cursor={{ fill: "var(--muted)", opacity: 0.35 }}
-                formatter={(v) => (dataKey === "spend" ? fmtMoney(Number(v), currency) : fmtInt(Number(v)))}
               />
-              <Bar
-                dataKey="value"
-                name={title}
-                fill="var(--color-primary, #2563eb)"
-                radius={[4, 4, 0, 0]}
-                maxBarSize={30}
-              />
+              {bars.length === 0 ? (
+                <Bar dataKey="total" name={title} fill="var(--color-primary, #2563eb)" radius={[4, 4, 0, 0]} maxBarSize={30} />
+              ) : (
+                bars.map((b, i) => (
+                  <Bar
+                    key={b.key}
+                    dataKey={b.get}
+                    name={b.label}
+                    stackId="v"
+                    fill={b.color}
+                    radius={i === bars.length - 1 ? [4, 4, 0, 0] : 0}
+                    maxBarSize={30}
+                  />
+                ))
+              )}
             </BarChart>
           </ResponsiveContainer>
         </div>
+        {bars.length > 0 ? (
+          <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1" aria-label={`${title} legend`}>
+            {bars.map((b) => (
+              <span key={b.key} className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: b.color }} />
+                <span className="max-w-56 truncate">{b.label}</span>
+              </span>
+            ))}
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );
