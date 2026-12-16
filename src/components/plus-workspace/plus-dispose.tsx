@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Loader2 } from 'lucide-react';
+import { Info, Loader2, Phone, PhoneOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -21,6 +21,13 @@ interface FieldDef {
   options?: string[] | null;
   visibility?: { field?: string; equals?: string } | null;
 }
+
+/** Human-readable stage labels for display; stored values stay raw. */
+const STAGE_LABELS: Record<string, string> = {
+  in_progress: 'In Progress',
+  converted: 'Converted',
+  lost: 'Lost',
+};
 
 export function PlusDispose({
   runId,
@@ -160,41 +167,38 @@ export function PlusDispose({
   void contactId;
 
   return (
-    <div className="mx-auto w-full max-w-[880px] space-y-4 p-5">
-      {/* Outcome */}
-      <div className="rounded-lg border border-border p-4 text-center">
-        <p className="mb-3 text-sm font-medium">Was call connected?</p>
-        <div className="flex flex-col justify-center gap-3 sm:flex-row">
-          <Button
+    <div className="w-full space-y-5 p-4 sm:p-5">
+      {/* Outcome — selectable cards with subtle accents (values unchanged). */}
+      <div className="space-y-3">
+        <p className="text-sm font-medium">Was call connected?</p>
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
             type="button"
-            variant="outline"
             aria-pressed={outcome === 'not_connected'}
             className={cn(
-              'min-h-[44px] w-full px-6 text-sm font-medium text-white sm:w-auto',
-              'border-red-700 bg-red-600 hover:border-red-800 hover:bg-red-700 hover:text-white active:bg-red-800',
-              'focus-visible:ring-red-500',
-              'dark:border-red-800 dark:bg-red-700 dark:hover:border-red-900 dark:hover:bg-red-800 dark:hover:text-white dark:active:bg-red-900 dark:focus-visible:ring-red-400',
-              outcome === 'not_connected' &&
-                'border-red-900 bg-red-800 font-semibold ring-2 ring-red-950/40 ring-offset-2 ring-offset-background dark:border-red-950 dark:bg-red-900 dark:ring-white/30'
+              'flex min-h-[72px] w-full flex-col items-center justify-center gap-1.5 rounded-xl border p-3 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+              outcome === 'not_connected'
+                ? 'border-red-500/70 bg-red-500/15 ring-1 ring-red-500/50'
+                : 'border-border bg-muted/30 hover:border-red-500/40 hover:bg-red-500/5',
             )}
             onClick={() => {
               setOutcome('not_connected');
               setAnswers({});
             }}
           >
-            Not Connected
-          </Button>
-          <Button
+            <span className="flex size-8 items-center justify-center rounded-full bg-red-500/15 text-red-600 dark:text-red-400">
+              <PhoneOff className="size-4" />
+            </span>
+            <span className="text-sm font-medium">Not Connected</span>
+          </button>
+          <button
             type="button"
-            variant="outline"
             aria-pressed={outcome === 'connected'}
             className={cn(
-              'min-h-[44px] w-full px-6 text-sm font-medium text-white sm:w-auto',
-              'border-green-800 bg-green-700 hover:border-green-900 hover:bg-green-800 hover:text-white active:bg-green-900',
-              'focus-visible:ring-green-600',
-              'dark:border-green-900 dark:bg-green-700 dark:hover:border-green-950 dark:hover:bg-green-800 dark:hover:text-white dark:active:bg-green-900 dark:focus-visible:ring-green-500',
-              outcome === 'connected' &&
-                'border-green-950 bg-green-900 font-semibold ring-2 ring-green-950/40 ring-offset-2 ring-offset-background dark:border-green-950 dark:bg-green-900 dark:ring-white/30'
+              'flex min-h-[72px] w-full flex-col items-center justify-center gap-1.5 rounded-xl border p-3 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+              outcome === 'connected'
+                ? 'border-emerald-500/70 bg-emerald-500/15 ring-1 ring-emerald-500/50'
+                : 'border-border bg-muted/30 hover:border-emerald-500/40 hover:bg-emerald-500/5',
             )}
             onClick={() => {
               setOutcome('connected');
@@ -202,18 +206,28 @@ export function PlusDispose({
               setOtherReason('');
             }}
           >
-            Yes Connected
-          </Button>
+            <span className="flex size-8 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+              <Phone className="size-4" />
+            </span>
+            <span className="text-sm font-medium">Yes Connected</span>
+          </button>
         </div>
       </div>
 
       {outcome === 'not_connected' ? (
-        <div className="rounded-lg border border-border p-4">
-          <p className="mb-2 text-sm font-medium">Please specify the reason. *</p>
-          <div className="space-y-2">
+        <div className="space-y-3">
+          <p className="text-sm font-medium">Please specify the reason. *</p>
+          <div className="grid gap-2 sm:grid-cols-2">
             {PLUS_NOT_CONNECTED_REASONS.map((r) => (
               <Fragment key={r}>
-                <label className="flex min-h-[44px] cursor-pointer items-start gap-3 rounded-md border border-transparent p-2 hover:bg-muted/50">
+                <label
+                  className={cn(
+                    'flex min-h-[40px] cursor-pointer items-center gap-2.5 rounded-lg border p-2.5 transition-colors has-focus-visible:ring-2 has-focus-visible:ring-ring',
+                    reason === r
+                      ? 'border-primary bg-primary-soft ring-1 ring-primary'
+                      : 'border-border bg-background hover:bg-muted/50',
+                  )}
+                >
                   <input
                     type="radio"
                     name="plus-reason"
@@ -224,12 +238,12 @@ export function PlusDispose({
                       // value is never submitted for an unrelated reason.
                       if (r !== 'Other Reason') setOtherReason('');
                     }}
-                    className="mt-1"
+                    className="size-4 shrink-0 accent-primary"
                   />
-                  <span className="text-sm">{r}</span>
+                  <span className="text-[13px] break-words">{r}</span>
                 </label>
                 {r === 'Other Reason' && reason === 'Other Reason' ? (
-                  <div className="ml-7 space-y-2 pb-1">
+                  <div className="space-y-2 sm:col-span-2">
                     <Label>Please specify the reason. *</Label>
                     <Textarea
                       placeholder="Enter the reason why the call was not connected."
@@ -245,10 +259,13 @@ export function PlusDispose({
       ) : null}
 
       {outcome === 'connected' ? (
-        <div className="rounded-lg border border-border p-4">
-          <h3 className="mb-3 text-sm font-semibold text-primary">Call Disposition Form</h3>
+        <div className="space-y-3">
+          <h3 className="text-sm font-semibold">Disposition Questions</h3>
           {fields.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No connected-call form configured yet. Ask your admin to publish one under Settings → Workspace Plus. You can still set stage and follow-up below.</p>
+            <p className="flex items-start gap-2 text-[13px] text-muted-foreground">
+              <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span>No connected-call form configured yet. Ask your admin to publish one under Settings → Workspace Plus. You can still set stage and follow-up below.</span>
+            </p>
           ) : (
             <div className="space-y-4">
               {fields.filter(visible).map((f) => (
@@ -335,49 +352,49 @@ export function PlusDispose({
       ) : null}
 
       {outcome ? (
-        <div className="rounded-lg border border-border p-4">
-          <div className="grid gap-4">
-            <div className="space-y-1.5">
-              <Label>Stage *</Label>
-              <Select value={stage} onValueChange={(v) => setStage(typeof v === 'string' && v ? v : 'in_progress')}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="in_progress">In Progress</SelectItem>
-                  <SelectItem value="converted">Converted</SelectItem>
-                  <SelectItem value="lost">Lost</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <p className="text-sm font-medium">Next Follow-up {followRequired ? '' : '(Optional)'}</p>
-              {!followRequired ? (
-                <label className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" checked={followOptional || !!followDate} onChange={(e) => setFollowOptional(e.target.checked)} />
-                  Schedule a follow-up
-                </label>
-              ) : (
-                <p className="text-xs text-muted-foreground">A follow-up is required while this lead is In Progress.</p>
-              )}
-              {(followRequired || followOptional || followDate || followTime) ? (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label>Follow-up Date {followRequired ? '*' : ''}</Label>
-                    <Input type="date" value={followDate} onChange={(e) => setFollowDate(e.target.value)} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>Follow-up Time {followRequired ? '*' : ''}</Label>
-                    <Input type="time" value={followTime} onChange={(e) => setFollowTime(e.target.value)} />
-                  </div>
+        <div className="space-y-5 border-t border-border pt-4">
+          <div className="space-y-1.5">
+            <Label>Lead Stage *</Label>
+            <Select value={stage} onValueChange={(v) => setStage(typeof v === 'string' && v ? v : 'in_progress')}>
+              <SelectTrigger className="w-full sm:w-[220px]">
+                <SelectValue>{STAGE_LABELS[stage] ?? stage}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="in_progress">In Progress</SelectItem>
+                <SelectItem value="converted">Converted</SelectItem>
+                <SelectItem value="lost">Lost</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-2">
+            <p className="text-sm font-medium">Next Follow-up {followRequired ? '' : '(Optional)'}</p>
+            {!followRequired ? (
+              <label className="flex min-h-[36px] items-center gap-2 text-sm">
+                <input type="checkbox" checked={followOptional || !!followDate} onChange={(e) => setFollowOptional(e.target.checked)} className="size-4 accent-primary" />
+                Schedule a follow-up
+              </label>
+            ) : (
+              <p className="text-xs text-muted-foreground">A follow-up is required while this lead is In Progress.</p>
+            )}
+            {(followRequired || followOptional || followDate || followTime) ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label>Follow-up Date {followRequired ? '*' : ''}</Label>
+                  <Input type="date" className="w-full min-w-0" value={followDate} onChange={(e) => setFollowDate(e.target.value)} />
                 </div>
-              ) : null}
-            </div>
+                <div className="space-y-1.5">
+                  <Label>Follow-up Time {followRequired ? '*' : ''}</Label>
+                  <Input type="time" className="w-full min-w-0" value={followTime} onChange={(e) => setFollowTime(e.target.value)} />
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       ) : null}
 
-      {error ? <p className="text-sm text-destructive">{error}</p> : null}
+      {error ? <p className="text-sm text-destructive" role="alert">{error}</p> : null}
 
-      <div className="sticky bottom-0 -mx-5 border-t border-border bg-background/95 px-5 py-3 backdrop-blur">
+      <div className="sticky bottom-0 -mx-4 border-t border-border bg-background/95 px-4 py-3 backdrop-blur [padding-bottom:calc(0.75rem+env(safe-area-inset-bottom))] sm:-mx-5 sm:px-5">
         <Button className="min-h-[44px] w-full" disabled={!outcome || submitting} onClick={submit}>
           {submitting ? (
             <>

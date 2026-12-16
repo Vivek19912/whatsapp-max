@@ -50,13 +50,11 @@ function formatTs(v: string | null, tz: string, singleDay: boolean): string {
 
 function MetricCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
-    <Card>
-      <CardContent className="p-4 sm:p-5">
-        <p className="text-[13px] font-medium text-muted-foreground">{label}</p>
-        <p className="mt-1 text-2xl font-bold tracking-tight">{value}</p>
-        {sub ? <p className="mt-0.5 text-xs text-muted-foreground">{sub}</p> : null}
-      </CardContent>
-    </Card>
+    <div className="flex h-full min-h-[104px] flex-col justify-center gap-1.5 rounded-xl border border-border bg-card p-5">
+      <p className="text-sm font-medium text-muted-foreground">{label}</p>
+      <p className="text-[32px] leading-none font-semibold tracking-[-0.75px] tabular-nums text-foreground">{value}</p>
+      <p className="min-h-4 text-xs text-muted-foreground">{sub ?? "\u00A0"}</p>
+    </div>
   );
 }
 
@@ -182,64 +180,50 @@ export function PlusReportsView() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4 py-6">
+    <div className="space-y-4">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">My Reports</h1>
+        <h1 className="text-2xl font-bold tracking-tight text-foreground">My Reports</h1>
         <p className="mt-1 text-sm text-muted-foreground">Track your calling performance and lead dispositions from Workspace Plus.</p>
       </div>
 
-      <Card>
-        <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:flex-wrap sm:items-end">
-          <div className="min-w-[180px] flex-1">
-            <p className="mb-1 text-xs font-medium text-muted-foreground">Date range</p>
-            <Select value={rangeKey} onValueChange={(v: string | null) => { if (v) setRangeKey(v as PlusReportsRangeKey); }}>
-              <SelectTrigger className="min-h-[44px] w-full">
-                <SelectValue placeholder="Select range">{rangeLabel}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {PLUS_REPORTS_RANGE_OPTIONS.map((o) => (
-                  <SelectItem key={o.key} value={o.key}>{o.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {rangeKey === 'custom' ? (
-            <>
-              <div>
-                <p className="mb-1 text-xs font-medium text-muted-foreground">From</p>
-                <Input type="date" className="min-h-[44px]" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />
-              </div>
-              <div>
-                <p className="mb-1 text-xs font-medium text-muted-foreground">To</p>
-                <Input type="date" className="min-h-[44px]" value={customTo} onChange={(e) => setCustomTo(e.target.value)} />
-              </div>
-            </>
-          ) : null}
-          {canSeeTeam ? (
-            <div className="min-w-[180px] flex-1">
-              <p className="mb-1 text-xs font-medium text-muted-foreground">Agent</p>
-              <Select value={agent} onValueChange={(v: string | null) => { if (v) setAgent(v); }}>
-                <SelectTrigger className="min-h-[44px] w-full">
-                  <SelectValue placeholder="Select agent">{agentLabel}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Agents</SelectItem>
-                  <SelectItem value="me">My Reports</SelectItem>
-                  {roster.filter((r) => r.id !== 'all' && r.id !== 'me').map((r) => (
-                    <SelectItem key={r.id} value={r.id}>{r.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          ) : null}
-          <Button className="min-h-[44px]" variant="outline" onClick={() => void load()}>Refresh</Button>
-        </CardContent>
-      </Card>
+      <div className="flex flex-wrap items-center gap-2">
+        <Select value={rangeKey} onValueChange={(v: string | null) => { if (v) setRangeKey(v as PlusReportsRangeKey); }}>
+          <SelectTrigger className="min-h-[40px] w-[180px]" aria-label="Date range">
+            <SelectValue placeholder="Select range">{rangeLabel}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {PLUS_REPORTS_RANGE_OPTIONS.map((o) => (
+              <SelectItem key={o.key} value={o.key}>{o.label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {rangeKey === 'custom' ? (
+          <>
+            <Input type="date" className="min-h-[40px] w-[160px]" aria-label="From date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />
+            <Input type="date" className="min-h-[40px] w-[160px]" aria-label="To date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} />
+          </>
+        ) : null}
+        {canSeeTeam ? (
+          <Select value={agent} onValueChange={(v: string | null) => { if (v) setAgent(v); }}>
+            <SelectTrigger className="min-h-[40px] w-[180px]" aria-label="Agent">
+              <SelectValue placeholder="Select agent">{agentLabel}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Agents</SelectItem>
+              <SelectItem value="me">My Reports</SelectItem>
+              {roster.filter((r) => r.id !== 'all' && r.id !== 'me').map((r) => (
+                <SelectItem key={r.id} value={r.id}>{r.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
+        <Button className="min-h-[40px]" variant="outline" onClick={() => void load()}>Refresh</Button>
+      </div>
 
       {loading ? (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Loading reports">
           {[0, 1, 2, 3].map((i) => (
-            <Card key={i}><CardContent className="p-4 sm:p-5"><div className="h-4 w-24 animate-pulse rounded bg-muted" /><div className="mt-2 h-7 w-16 animate-pulse rounded bg-muted" /></CardContent></Card>
+            <div key={i} className="rounded-xl border border-border bg-card p-5"><div className="h-4 w-24 animate-pulse rounded bg-muted" /><div className="mt-2 h-8 w-16 animate-pulse rounded bg-muted" /></div>
           ))}
         </div>
       ) : error ? (
@@ -275,18 +259,14 @@ export function PlusReportsView() {
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Card>
-              <CardContent className="p-4 sm:p-5">
-                <p className="text-[13px] font-medium text-muted-foreground">First Disposition</p>
-                <p className="mt-1 text-lg font-semibold">{formatTs(focus.firstCallAt, tz, !!data?.window.singleDay)}</p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4 sm:p-5">
-                <p className="text-[13px] font-medium text-muted-foreground">Last Disposition</p>
-                <p className="mt-1 text-lg font-semibold">{formatTs(focus.lastCallAt, tz, !!data?.window.singleDay)}</p>
-              </CardContent>
-            </Card>
+            <div className="rounded-xl border border-border bg-card p-5">
+              <p className="text-sm font-medium text-muted-foreground">First Disposition</p>
+              <p className="mt-1 text-base font-medium tabular-nums">{formatTs(focus.firstCallAt, tz, !!data?.window.singleDay)}</p>
+            </div>
+            <div className="rounded-xl border border-border bg-card p-5">
+              <p className="text-sm font-medium text-muted-foreground">Last Disposition</p>
+              <p className="mt-1 text-base font-medium tabular-nums">{formatTs(focus.lastCallAt, tz, !!data?.window.singleDay)}</p>
+            </div>
           </div>
 
           <Card>

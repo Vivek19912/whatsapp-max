@@ -13,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { PlusLeadModal } from './plus-lead-modal';
 import { PlusLeadReadonlyModal } from './plus-lead-readonly-modal';
 import { plusCampaignDisplayName } from './plus-campaigns-modal';
+import { formatPlusDateTime } from './plus-date';
 import { myLeadsStageLabel, type MyLeadsCategory } from '@/lib/plus-workspace/my-leads';
 
 export interface MyLeadRow {
@@ -55,12 +56,7 @@ const CATEGORY_META: Record<MyLeadsCategory, { title: string; slug: string }> = 
 };
 
 function formatFollowup(v: string | null): string {
-  if (!v) return '—';
-  try {
-    return new Date(v).toLocaleString();
-  } catch {
-    return '—';
-  }
+  return formatPlusDateTime(v);
 }
 
 function formatOutcome(v: string | null, hasDisposition: boolean): string {
@@ -238,8 +234,8 @@ export function MyLeadsList({ category }: { category: MyLeadsCategory }) {
   const endNo = Math.min(total, safePage * pageSize);
 
   return (
-    <div className="mx-auto max-w-6xl py-6">
-      <div className="mb-4 flex flex-wrap items-center gap-3">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
         <Button variant="ghost" size="sm" className="min-h-[36px]" onClick={() => router.push('/plus-workspace/my-leads')}>
           <ArrowLeft className="size-4" /> My Leads
         </Button>
@@ -264,7 +260,7 @@ export function MyLeadsList({ category }: { category: MyLeadsCategory }) {
           />
         </div>
         <Select value={campaignFilter} onValueChange={(v) => setCampaignFilter(typeof v === 'string' && v ? v : 'all')}>
-          <SelectTrigger aria-label="Filter by campaign"><SelectValue placeholder="All campaigns" /></SelectTrigger>
+          <SelectTrigger aria-label="Filter by campaign"><SelectValue placeholder="All campaigns">{campaignFilter === 'all' ? 'All campaigns' : plusCampaignDisplayName(campaigns.find((c) => c.flowId === campaignFilter)?.flowName)}</SelectValue></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All campaigns</SelectItem>
             {campaigns.map((c) => (
@@ -274,7 +270,7 @@ export function MyLeadsList({ category }: { category: MyLeadsCategory }) {
         </Select>
         {category !== 'new' ? (
           <Select value={followupFilter} onValueChange={(v) => setFollowupFilter(typeof v === 'string' && v ? v : 'all')}>
-            <SelectTrigger aria-label="Filter by follow-up"><SelectValue placeholder="All follow-ups" /></SelectTrigger>
+            <SelectTrigger aria-label="Filter by follow-up"><SelectValue placeholder="All follow-ups">{{ all: 'All', overdue: 'Overdue', today: 'Today', upcoming: 'Upcoming' }[followupFilter] ?? 'All follow-ups'}</SelectValue></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All</SelectItem>
               <SelectItem value="overdue">Overdue</SelectItem>
@@ -332,21 +328,21 @@ export function MyLeadsList({ category }: { category: MyLeadsCategory }) {
           <Button variant="outline" size="sm" onClick={() => void load()}>Retry</Button>
         </div>
       ) : leads.length === 0 ? (
-        <p className="py-12 text-center text-sm text-muted-foreground">No leads found in this category.</p>
+        <p className="rounded-xl border border-dashed border-border px-4 py-10 text-center text-sm text-muted-foreground">No leads found in this category.</p>
       ) : (
         <>
-          <div className="hidden overflow-x-auto rounded-md border border-border md:block">
+          <div className="hidden max-h-[68vh] overflow-auto rounded-md border border-border md:block">
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>No.</TableHead>
-                  <TableHead>Campaign Name</TableHead>
-                  <TableHead>Contact Name</TableHead>
-                  <TableHead>Contact Number</TableHead>
-                  <TableHead>Follow-up</TableHead>
-                  <TableHead>Lead Stage</TableHead>
-                  <TableHead>Last Call Outcome</TableHead>
-                  <TableHead className="text-right">Action</TableHead>
+                  <TableHead className="sticky top-0 z-10 bg-card">No.</TableHead>
+                  <TableHead className="sticky top-0 z-10 bg-card">Campaign Name</TableHead>
+                  <TableHead className="sticky top-0 z-10 bg-card">Contact Name</TableHead>
+                  <TableHead className="sticky top-0 z-10 bg-card">Contact Number</TableHead>
+                  <TableHead className="sticky top-0 z-10 bg-card">Follow-up</TableHead>
+                  <TableHead className="sticky top-0 z-10 bg-card">Lead Stage</TableHead>
+                  <TableHead className="sticky top-0 z-10 bg-card">Last Call Outcome</TableHead>
+                  <TableHead className="sticky top-0 z-10 bg-card text-right">Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -355,14 +351,14 @@ export function MyLeadsList({ category }: { category: MyLeadsCategory }) {
                   const no = (safePage - 1) * pageSize + i + 1;
                   return (
                     <TableRow key={l.run_id}>
-                      <TableCell className="tabular-nums text-muted-foreground">{no}</TableCell>
-                      <TableCell className="max-w-56 font-medium break-words">{plusCampaignDisplayName(l.flow_name)}</TableCell>
-                      <TableCell className="break-words">{l.contact_name ?? '—'}</TableCell>
-                      <TableCell className="break-words tabular-nums">{l.contact_phone ?? '—'}</TableCell>
-                      <TableCell className="whitespace-nowrap">{formatFollowup(l.next_followup_at)}</TableCell>
-                      <TableCell>{myLeadsStageLabel(l.stage, hasDisp || !!l.last_outcome)}</TableCell>
-                      <TableCell>{formatOutcome(l.last_outcome, hasDisp || !!l.last_outcome)}</TableCell>
-                      <TableCell className="text-right">
+                      <TableCell className="py-1.5 tabular-nums text-muted-foreground">{no}</TableCell>
+                      <TableCell className="max-w-56 py-1.5 font-medium break-words">{plusCampaignDisplayName(l.flow_name)}</TableCell>
+                      <TableCell className="py-1.5 break-words">{l.contact_name ?? '—'}</TableCell>
+                      <TableCell className="py-1.5 break-words tabular-nums">{l.contact_phone ?? '—'}</TableCell>
+                      <TableCell className="py-1.5 whitespace-nowrap">{formatFollowup(l.next_followup_at)}</TableCell>
+                      <TableCell className="py-1.5">{myLeadsStageLabel(l.stage, hasDisp || !!l.last_outcome)}</TableCell>
+                      <TableCell className="py-1.5">{formatOutcome(l.last_outcome, hasDisp || !!l.last_outcome)}</TableCell>
+                      <TableCell className="py-1.5 text-right">
                         <Button
                           variant="outline"
                           size="sm"

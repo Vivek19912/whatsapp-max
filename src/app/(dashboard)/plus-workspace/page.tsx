@@ -9,6 +9,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { useAuth } from '@/hooks/use-auth';
 import { PlusLeadModal } from '@/components/plus-workspace/plus-lead-modal';
 import { PlusCampaignsModal } from '@/components/plus-workspace/plus-campaigns-modal';
+import { formatPlusDateTime } from '@/components/plus-workspace/plus-date';
 
 interface PlusLeadPayload {
   lead: {
@@ -165,11 +166,11 @@ export default function PlusWorkspacePage() {
   }
   if (!allowed) {
     return (
-      <div className="mx-auto max-w-xl py-10">
+      <div className="mx-auto max-w-xl py-6">
         <Card>
-          <CardContent className="space-y-2 p-6 text-center">
-            <Headset className="mx-auto size-8 text-muted-foreground" />
-            <h1 className="text-xl font-semibold">Workspace Plus</h1>
+          <CardContent className="space-y-2 p-5 text-center">
+            <Headset className="mx-auto size-6 text-muted-foreground" />
+            <h1 className="text-base font-semibold">Workspace Plus</h1>
             <p className="text-sm text-muted-foreground">Workspace Plus is not enabled for your account. Contact your owner or admin.</p>
           </CardContent>
         </Card>
@@ -179,86 +180,101 @@ export default function PlusWorkspacePage() {
 
   const firstName = (user as { user_metadata?: { full_name?: string } } | null)?.user_metadata?.full_name ?? 'Agent';
 
+  const actions = [
+    {
+      key: 'calling',
+      icon: Headset,
+      title: 'Start Calling',
+      description: 'Call eligible leads across campaigns by priority.',
+      button: (
+        <Button
+          className="mt-auto min-h-[40px] w-full"
+          disabled={starting}
+          onClick={() => void startCalling(null)}
+        >
+          {starting ? (
+            <>
+              <Loader2 className="size-4 animate-spin" /> Finding your next lead…
+            </>
+          ) : (
+            <>
+              <Phone className="size-4" /> Start Calling
+            </>
+          )}
+        </Button>
+      ),
+    },
+    {
+      key: 'campaigns',
+      icon: LayoutGrid,
+      title: 'My Campaigns',
+      description: 'View and call leads campaign-wise.',
+      button: (
+        <Button variant="outline" className="mt-auto min-h-[40px] w-full" onClick={() => setCampaignsOpen(true)}>
+          View Campaigns
+        </Button>
+      ),
+    },
+    {
+      key: 'leads',
+      icon: Users,
+      title: 'My Leads',
+      description: 'View and call leads by current status.',
+      button: (
+        <Button variant="outline" className="mt-auto min-h-[40px] w-full" onClick={() => router.push('/plus-workspace/my-leads')}>
+          View Leads
+        </Button>
+      ),
+    },
+    {
+      key: 'reports',
+      icon: FileText,
+      title: 'My Reports',
+      description: 'Track calling performance and activity.',
+      button: (
+        <Button variant="outline" className="mt-auto min-h-[40px] w-full" onClick={() => router.push('/plus-workspace/reports')}>
+          View Reports
+        </Button>
+      ),
+    },
+  ];
+
   return (
-    <div className="mx-auto max-w-4xl py-8">
-      <div className="mb-6 text-center">
-        <h1 className="text-2xl font-bold tracking-tight">Workspace Plus</h1>
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-foreground">Workspace Plus</h1>
         <p className="mt-1 text-sm text-muted-foreground">Welcome, {String(firstName).split(' ')[0] || 'Agent'}</p>
-        <p className="mt-1 text-sm text-muted-foreground">Start calling your assigned leads and complete their dispositions.</p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <Card>
-          <CardContent className="flex h-full flex-col items-center gap-3 p-6 text-center">
-            <Headset className="size-9 text-primary" />
-            <div>
-              <h2 className="text-base font-semibold">Start Calling</h2>
-              <p className="mt-1 text-sm text-muted-foreground">Start calling across all eligible campaigns by priority.</p>
-            </div>
-            <Button
-              size="lg"
-              className="mt-auto min-h-[44px] w-full px-8"
-              disabled={starting}
-              onClick={() => void startCalling(null)}
-            >
-              {starting ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" /> Finding your next lead…
-                </>
-              ) : (
-                <>
-                  <Phone className="size-4" /> Start Calling
-                </>
-              )}
-            </Button>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="flex h-full flex-col items-center gap-3 p-6 text-center">
-            <LayoutGrid className="size-9 text-primary" />
-            <div>
-              <h2 className="text-base font-semibold">My Campaigns</h2>
-              <p className="mt-1 text-sm text-muted-foreground">View and call leads campaign-wise.</p>
-            </div>
-            <Button size="lg" variant="outline" className="mt-auto min-h-[44px] w-full px-8" onClick={() => setCampaignsOpen(true)}>
-              View Campaigns <ArrowRight className="size-4" />
-            </Button>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="flex h-full flex-col items-center gap-3 p-6 text-center">
-            <Users className="size-9 text-primary" />
-            <div>
-              <h2 className="text-base font-semibold">My Leads</h2>
-              <p className="mt-1 text-sm text-muted-foreground">View and call leads based on their current status.</p>
-            </div>
-            <Button size="lg" variant="outline" className="mt-auto min-h-[44px] w-full px-8" onClick={() => router.push('/plus-workspace/my-leads')}>
-              View Leads <ArrowRight className="size-4" />
-            </Button>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="flex h-full flex-col items-center gap-3 p-6 text-center">
-            <FileText className="size-9 text-primary" />
-            <div>
-              <h2 className="text-base font-semibold">My Reports</h2>
-              <p className="mt-1 text-sm text-muted-foreground">Track your calling performance and activity.</p>
-            </div>
-            <Button size="lg" variant="outline" className="mt-auto min-h-[44px] w-full px-8" onClick={() => router.push('/plus-workspace/reports')}>
-              View Reports <ArrowRight className="size-4" />
-            </Button>
-          </CardContent>
-        </Card>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {actions.map((action) => {
+          const Icon = action.icon;
+          const isPrimary = action.key === 'calling';
+          return (
+            <Card key={action.key} className="h-full transition-colors hover:border-primary-soft-2 hover:bg-card-2">
+              <CardContent className="flex h-full flex-col gap-3 p-4">
+                <div className="flex items-start gap-3.5">
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary-soft text-primary">
+                    <Icon className="size-5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="text-[15px] font-semibold text-foreground">{action.title}</h2>
+                    <p className="mt-0.5 text-[13px] leading-snug text-muted-foreground">{action.description}</p>
+                  </div>
+                  {!isPrimary ? <ArrowRight className="mt-1 size-4 shrink-0 text-muted-foreground" /> : null}
+                </div>
+                {action.button}
+              </CardContent>
+            </Card>
+          );
+        })}
       </div>
 
       {emptyMsg ? (
         <div className="mt-4 rounded-md border border-border bg-muted/40 p-4 text-center text-sm" role="status">
           <p>{emptyMsg}</p>
           {nextAt && !activeCampaignId ? (
-            <p className="mt-1 text-muted-foreground">Next follow-up: {new Date(nextAt).toLocaleString()}</p>
+            <p className="mt-1 text-muted-foreground">Next follow-up: {formatPlusDateTime(nextAt)}</p>
           ) : null}
           {activeCampaignId ? (
             <div className="mt-3 flex flex-col justify-center gap-2 sm:flex-row">

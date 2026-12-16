@@ -109,8 +109,8 @@ export function PlusCampaignsModal({ open, onOpenChange, onStartCampaign, refres
         onOpenChange(next);
       }}
     >
-      <DialogContent className="flex max-h-[90dvh] w-[min(1024px,94vw)] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-[1024px]">
-        <DialogHeader className="shrink-0 border-b border-border px-5 py-4 text-left">
+      <DialogContent className="flex h-dvh max-h-dvh w-full min-w-0 flex-col gap-0 overflow-hidden rounded-none bg-background p-0 sm:h-auto sm:max-h-[90dvh] sm:w-[min(1024px,94vw)] sm:rounded-xl sm:bg-popover sm:max-w-[1024px]">
+        <DialogHeader className="shrink-0 border-b border-border px-5 py-4 text-left [padding-top:max(1rem,env(safe-area-inset-top))]">
           <DialogTitle>Campaign Details</DialogTitle>
           <DialogDescription className="sr-only">
             Workspace Plus lead counts per campaign for your authorized leads.
@@ -187,8 +187,8 @@ export function PlusCampaignsModal({ open, onOpenChange, onStartCampaign, refres
                   </Card>
                 ))}
               </div>
-              {/* Desktop: wide table with sticky header (mobile cards hidden). */}
-              <div className="hidden overflow-x-auto rounded-md border border-border md:block">
+              {/* Desktop: compact table, sticky header + scroll within the dialog. */}
+              <div className="hidden max-h-[62vh] overflow-auto rounded-md border border-border md:block">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -204,16 +204,16 @@ export function PlusCampaignsModal({ open, onOpenChange, onStartCampaign, refres
                   <TableBody>
                     {filtered.map((c, i) => (
                       <TableRow key={c.flowId}>
-                        <TableCell className="tabular-nums text-muted-foreground">{i + 1}</TableCell>
-                        <TableCell className="max-w-72 font-medium break-words">{plusCampaignDisplayName(c.flowName)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{c.total}</TableCell>
-                        <TableCell className="text-right tabular-nums">{c.open}</TableCell>
-                        <TableCell className="text-right tabular-nums">{c.inProgress}</TableCell>
-                        <TableCell className="text-right tabular-nums">{c.closed}</TableCell>
-                        <TableCell className="text-right">
+                        <TableCell className="py-1.5 tabular-nums text-muted-foreground">{i + 1}</TableCell>
+                        <TableCell className="max-w-72 py-1.5 font-medium break-words">{plusCampaignDisplayName(c.flowName)}</TableCell>
+                        <TableCell className="py-1.5 text-right tabular-nums">{c.total}</TableCell>
+                        <TableCell className="py-1.5 text-right tabular-nums">{c.open}</TableCell>
+                        <TableCell className="py-1.5 text-right tabular-nums">{c.inProgress}</TableCell>
+                        <TableCell className="py-1.5 text-right tabular-nums">{c.closed}</TableCell>
+                        <TableCell className="py-1.5 text-right">
                           <Button
                             size="sm"
-                            className="min-h-[44px]"
+                            className="min-h-[36px]"
                             disabled={c.callable <= 0}
                             title={c.callable <= 0 ? 'No callable leads in this campaign right now' : `Call leads from ${plusCampaignDisplayName(c.flowName)}`}
                             onClick={() => handleStart(c.flowId)}
@@ -230,8 +230,8 @@ export function PlusCampaignsModal({ open, onOpenChange, onStartCampaign, refres
           )}
         </div>
 
-        <div className="flex shrink-0 justify-end border-t border-border p-4">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+        <div className="flex shrink-0 justify-end border-t border-border p-4 [padding-bottom:calc(1rem+env(safe-area-inset-bottom))]">
+          <Button variant="outline" className="min-h-[40px]" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
         </div>

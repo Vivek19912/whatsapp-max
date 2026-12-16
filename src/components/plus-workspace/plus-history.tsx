@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
+import { formatPlusDateTime, humanizePlusStage } from './plus-date';
 
 interface HistoryRow {
   id: string;
@@ -49,8 +50,8 @@ export function PlusHistory({ runId, tableName, onClose }: { runId: string; tabl
 
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent className="max-h-[88vh] w-[min(760px,94vw)] overflow-y-auto sm:max-w-[760px]">
-        <DialogHeader>
+      <DialogContent className="h-dvh max-h-dvh w-full overflow-y-auto rounded-none bg-background sm:h-auto sm:max-h-[88dvh] sm:w-[min(760px,94vw)] sm:rounded-xl sm:bg-popover sm:max-w-[760px]">
+        <DialogHeader className="[padding-top:max(0px,env(safe-area-inset-top))]">
           <DialogTitle>Contact History</DialogTitle>
         </DialogHeader>
         <p className="text-sm text-muted-foreground">{tableName}</p>
@@ -59,33 +60,33 @@ export function PlusHistory({ runId, tableName, onClose }: { runId: string; tabl
         ) : !rows || rows.length === 0 ? (
           <p className="py-8 text-center text-sm text-muted-foreground">No contact history available yet.</p>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-3">
             {rows.map((h) => (
               <div key={h.id} className="overflow-hidden rounded-lg border border-border">
-                <div className="flex items-center justify-between bg-muted/50 px-4 py-2">
+                <div className="flex items-center justify-between bg-muted/50 px-3 py-2">
                   <span className="text-sm font-semibold">Call #{h.call_number}</span>
                   <Badge variant="outline">{h.outcome === 'connected' ? 'Connected' : 'Not Connected'}</Badge>
                 </div>
                 <dl className="grid grid-cols-[38%_62%] text-sm sm:grid-cols-[30%_70%]">
                   {[
-                    ['Date', new Date(h.created_at).toLocaleString()],
+                    ['Date', formatPlusDateTime(h.created_at)],
                     ['Executive', h.agent_name],
                     ['Call Outcome', h.outcome === 'connected' ? 'Connected' : 'Not Connected'],
                     ...(h.outcome === 'not_connected' ? [['Reason', h.reason ?? '—']] : []),
                     ...(h.other_reason ? [['Other Reason', h.other_reason]] : []),
-                    ['Stage', h.stage.replace('_', ' ')],
-                    ['Next Follow-up', h.followup_at ? new Date(h.followup_at).toLocaleString() : '—'],
+                    ['Stage', humanizePlusStage(h.stage)],
+                    ['Next Follow-up', h.followup_at ? formatPlusDateTime(h.followup_at) : '—'],
                     ...(fmtDur(h.call_duration_seconds) ? [['Call Duration', fmtDur(h.call_duration_seconds) as string]] : []),
                   ].map(([k, v]) => (
                     <div key={k} className="contents">
-                      <dt className="border-t border-border bg-muted/20 px-4 py-2 text-muted-foreground">{k}</dt>
-                      <dd className="break-words border-t border-border px-4 py-2">{v}</dd>
+                      <dt className="border-t border-border bg-muted/20 px-3 py-1.5 text-muted-foreground">{k}</dt>
+                      <dd className="break-words border-t border-border px-3 py-1.5">{v}</dd>
                     </div>
                   ))}
                   {(h.answers_snapshot ?? []).map((a) => (
                     <div key={a.key} className="contents">
-                      <dt className="border-t border-border bg-muted/20 px-4 py-2 text-muted-foreground">{a.label}</dt>
-                      <dd className="break-words border-t border-border px-4 py-2">
+                      <dt className="border-t border-border bg-muted/20 px-3 py-1.5 text-muted-foreground">{a.label}</dt>
+                      <dd className="break-words border-t border-border px-3 py-1.5">
                         {Array.isArray(a.value) ? a.value.join(', ') : String(a.value ?? '—')}
                       </dd>
                     </div>

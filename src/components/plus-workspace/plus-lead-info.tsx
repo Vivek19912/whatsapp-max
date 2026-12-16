@@ -4,8 +4,8 @@ import { useState } from 'react';
 import { Copy, Check, Phone } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { PlusHistory } from './plus-history';
+import { formatPlusDateTime } from './plus-date';
 
 interface Lead {
   run_id: string;
@@ -80,75 +80,67 @@ export function PlusLeadInfo({ lead, onCall }: { lead: Lead; onCall: () => void 
   const entries = Object.entries(lead.answers).filter(([, v]) => v !== null && v !== '');
 
   return (
-    <div className="space-y-4 p-5">
-      {/* Top summary */}
-      <div className="grid gap-3 rounded-lg border border-border bg-muted/30 p-4 sm:grid-cols-3">
-        <div>
-          <p className="text-xs text-muted-foreground">Campaign Name</p>
-          <p className="text-sm font-medium">{lead.table_name}</p>
-          {lead.meta?.campaign_name ? <p className="text-xs text-muted-foreground">{lead.meta.campaign_name}</p> : null}
-        </div>
-        <div>
-          <p className="text-xs text-muted-foreground">Contact Number</p>
-          <p className="flex items-center gap-2 text-sm font-medium">
-            {lead.phone ?? '—'}
-            {lead.phone ? (
-              <button type="button" onClick={copyNumber} aria-label="Copy number" className="rounded border border-border p-1 hover:bg-muted">
-                {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-              </button>
-            ) : null}
-          </p>
-        </div>
-        <div>
-          <p className="text-xs text-muted-foreground">Contact Name</p>
-          <p className="text-sm font-medium">{lead.name ?? '—'}</p>
-        </div>
+    <div className="space-y-4 p-4 sm:p-5">
+      {/* Contact priority block: name + number first, campaign as context. */}
+      <div className="min-w-0 rounded-xl border border-border bg-muted/40 p-3.5">
+        <p className="truncate text-lg leading-snug font-semibold break-words">{lead.name ?? 'Unknown contact'}</p>
+        <p className="mt-1 flex min-w-0 flex-wrap items-center gap-2 text-base font-medium tabular-nums">
+          <span className="break-all">{lead.phone ?? '—'}</span>
+          {lead.phone ? (
+            <button
+              type="button"
+              onClick={copyNumber}
+              aria-label="Copy number"
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            </button>
+          ) : null}
+        </p>
+        <p className="mt-1 text-[13px] text-muted-foreground">
+          {lead.table_name}
+          {lead.meta?.campaign_name ? ` · ${lead.meta.campaign_name}` : ''}
+        </p>
       </div>
 
-      {/* Contact History */}
-      <Card>
-        <CardContent className="flex items-center justify-between p-4">
-          <span className="text-sm font-medium">Contact History</span>
-          <Button variant="outline" size="sm" onClick={() => setHistoryOpen(true)}>
-            View
-          </Button>
-        </CardContent>
-      </Card>
+      {/* Contact History — inline row, no nested card. */}
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-sm font-medium">Contact History</span>
+        <Button variant="outline" size="sm" className="min-h-[36px]" onClick={() => setHistoryOpen(true)}>
+          View
+        </Button>
+      </div>
 
       {/* Lead Information */}
-      <Card>
-        <CardContent className="space-y-2 p-4">
-          <h3 className="text-sm font-semibold">Lead Information</h3>
-          <dl className="grid gap-2 text-sm sm:grid-cols-2">
-            <div><dt className="text-muted-foreground">Email</dt><dd>{lead.email ?? '—'}</dd></div>
-            <div><dt className="text-muted-foreground">Source</dt><dd>{lead.source ?? '—'}</dd></div>
-            <div><dt className="text-muted-foreground">Submitted On</dt><dd>{new Date(lead.started_at).toLocaleString()}</dd></div>
-            {lead.meta?.ad_name ? <div><dt className="text-muted-foreground">Ad</dt><dd>{lead.meta.ad_name}</dd></div> : null}
-          </dl>
-        </CardContent>
-      </Card>
+      <section className="space-y-2 border-t border-border pt-4">
+        <h3 className="text-sm font-semibold">Lead Information</h3>
+        <dl className="grid gap-x-4 gap-y-2.5 text-sm sm:grid-cols-2">
+          <div className="min-w-0"><dt className="text-xs text-muted-foreground">Email</dt><dd className="font-medium break-words">{lead.email ?? '—'}</dd></div>
+          <div className="min-w-0"><dt className="text-xs text-muted-foreground">Source</dt><dd className="font-medium break-words">{lead.source ?? '—'}</dd></div>
+          <div className="min-w-0"><dt className="text-xs text-muted-foreground">Submitted On</dt><dd className="font-medium">{formatPlusDateTime(lead.started_at)}</dd></div>
+          {lead.meta?.ad_name ? <div className="min-w-0"><dt className="text-xs text-muted-foreground">Ad</dt><dd className="font-medium break-words">{lead.meta.ad_name}</dd></div> : null}
+        </dl>
+      </section>
 
       {/* Original Form Answers */}
-      <Card>
-        <CardContent className="space-y-2 p-4">
-          <h3 className="text-sm font-semibold">Original Form Answers</h3>
-          {entries.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No answers recorded.</p>
-          ) : (
-            <dl className="grid gap-3 text-sm sm:grid-cols-2">
-              {entries.map(([k, v]) => (
-                <div key={k} className="min-w-0">
-                  <dt className="text-muted-foreground">{lead.answer_labels[k] ?? k}</dt>
-                  <dd className="break-words">{v}</dd>
-                </div>
-              ))}
-            </dl>
-          )}
-        </CardContent>
-      </Card>
+      <section className="space-y-2 border-t border-border pt-4">
+        <h3 className="text-sm font-semibold">Original Form Answers</h3>
+        {entries.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No answers recorded.</p>
+        ) : (
+          <dl className="grid gap-x-4 gap-y-3 text-sm sm:grid-cols-2">
+            {entries.map(([k, v]) => (
+              <div key={k} className="min-w-0">
+                <dt className="text-xs break-words text-muted-foreground">{lead.answer_labels[k] ?? k}</dt>
+                <dd className="font-medium break-words">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </section>
 
       {/* Sticky Call Now */}
-      <div className="sticky bottom-0 -mx-5 border-t border-border bg-background/95 px-5 py-3 backdrop-blur">
+      <div className="sticky bottom-0 -mx-4 border-t border-border bg-background/95 px-4 py-3 backdrop-blur [padding-bottom:calc(0.75rem+env(safe-area-inset-bottom))] sm:-mx-5 sm:px-5">
         <Button className="min-h-[44px] w-full" onClick={callNow} disabled={calling || !lead.phone}>
           <Phone className="size-4" /> {calling ? 'Queueing…' : 'Call Now'}
         </Button>

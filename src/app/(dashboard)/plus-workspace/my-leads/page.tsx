@@ -154,9 +154,9 @@ export default function MyLeadsPage() {
     return counts.not_connected_callable;
   };
   const iconFor = (c: MyLeadsCategory) => {
-    if (c === 'new') return <UserPlus className="size-9 text-primary" />;
-    if (c === 'follow_up') return <CalendarClock className="size-9 text-primary" />;
-    return <PhoneOff className="size-9 text-primary" />;
+    if (c === 'new') return <UserPlus className="size-[18px]" />;
+    if (c === 'follow_up') return <CalendarClock className="size-[18px]" />;
+    return <PhoneOff className="size-[18px]" />;
   };
   const slugFor = (c: MyLeadsCategory): string => {
     if (c === 'new') return 'new';
@@ -165,14 +165,14 @@ export default function MyLeadsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl py-6">
-      <div className="mb-6 flex items-center gap-3">
+    <div className="space-y-4">
+      <div className="flex items-center gap-3">
         <Button variant="ghost" size="sm" className="min-h-[36px]" onClick={() => router.push('/plus-workspace')}>
           <ArrowLeft className="size-4" /> Workspace Plus
         </Button>
       </div>
-      <div className="mb-6 text-center">
-        <h1 className="text-2xl font-bold tracking-tight">My Leads</h1>
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-foreground">My Leads</h1>
         <p className="mt-1 text-sm text-muted-foreground">View and call leads based on their current status.</p>
       </div>
 
@@ -186,33 +186,38 @@ export default function MyLeadsPage() {
           <Button variant="outline" size="sm" onClick={() => void loadCounts()}>Retry</Button>
         </div>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {CARDS.map((card) => {
             const total = totalFor(card.category);
             const callable = callableFor(card.category);
             const starting = startingCategory === card.category;
             return (
-              <Card key={card.category}>
-                <CardContent className="flex h-full flex-col items-center gap-3 p-6 text-center">
-                  {iconFor(card.category)}
-                  <div>
-                    <h2 className="text-base font-semibold">{card.title}</h2>
-                    <p className="mt-1 text-sm text-muted-foreground">{card.description}</p>
+              <Card key={card.category} className="h-full">
+                <CardContent className="flex h-full flex-col gap-3 p-4">
+                  <div className="flex items-center gap-3">
+                    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary">
+                      {iconFor(card.category)}
+                    </span>
+                    <h2 className="text-sm font-semibold">{card.title}</h2>
                   </div>
-                  <p className="text-2xl font-bold tabular-nums" aria-live="polite">{total}</p>
-                  <p className="text-xs text-muted-foreground">{callable} callable now</p>
-                  <div className="mt-auto grid w-full gap-2">
+                  <div>
+                    <p className="text-[28px] leading-none font-semibold tracking-[-0.5px] tabular-nums" aria-live="polite">{total}</p>
+                    <p className="mt-1.5">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                        <Phone className="size-3" /> {callable} callable now
+                      </span>
+                    </p>
+                  </div>
+                  <div className="mt-auto grid w-full gap-2 sm:grid-cols-2">
                     <Button
                       variant="outline"
-                      size="lg"
-                      className="min-h-[44px] w-full"
+                      className="min-h-[40px] w-full"
                       onClick={() => router.push(`/plus-workspace/my-leads/${slugFor(card.category)}`)}
                     >
                       View Leads <ArrowRight className="size-4" />
                     </Button>
                     <Button
-                      size="lg"
-                      className="min-h-[44px] w-full"
+                      className="min-h-[40px] w-full"
                       disabled={starting || callable <= 0}
                       title={callable <= 0 ? 'No callable leads in this category right now' : `Start calling ${card.title}`}
                       onClick={() => void startCalling(card.category)}
