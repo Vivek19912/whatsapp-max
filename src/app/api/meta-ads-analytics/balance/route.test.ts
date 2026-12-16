@@ -9,6 +9,8 @@ const h = vi.hoisted(() => ({
   config: { graphVersion: "v26.0" } as Record<string, unknown> | null,
   graph: null as unknown,
   graphError: null as unknown,
+  graphCalls: 0,
+  graphDeferred: null as Promise<unknown> | null,
 }));
 
 vi.mock("@/lib/auth/account", () => ({
@@ -45,6 +47,8 @@ vi.mock("@/lib/meta-ads-analytics/config", () => ({
 
 vi.mock("@/lib/meta-ads-analytics/graph-client", () => ({
   adsGraphRequest: async () => {
+    h.graphCalls += 1;
+    if (h.graphDeferred) return h.graphDeferred;
     if (h.graphError) throw h.graphError;
     return h.graph;
   },
@@ -63,6 +67,8 @@ beforeEach(() => {
   h.config = { graphVersion: "v26.0" };
   h.graph = null;
   h.graphError = null;
+  h.graphCalls = 0;
+  h.graphDeferred = null;
 });
 
 describe("GET /api/meta-ads-analytics/balance", () => {
@@ -121,6 +127,45 @@ describe("GET /api/meta-ads-analytics/balance", () => {
     expect(body.amount).toBeNull();
     expect(JSON.stringify(body)).not.toContain("18248");
     expect(JSON.stringify(body)).not.toContain("1234");
+  });
+
+  it("verifies the exact live Vacation Triangle shape from display_string (never `balance`)", async () => {
+    // Captured live 2026-12-16: type 20, "Available Balance (₹146.15 INR)",
+    // balance field deliberately different — must never be exposed.
+    h.graph = {
+      is_prepay_account: true,
+      currency: "INR",
+      balance: "270766",
+      funding_source_details: { id: "6927528800694656", type: 20, display_string: "Available Balance (₹146.15 INR)" },
+    };
+    const res = await GET(req("act_2149164298713227"));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({ status: "verified", amount: 146.15, currency: "INR" });
+    expect(JSON.stringify(body)).not.toContain("270766");
+    expect(body).not.toHaveProperty("funding_source_details");
+  });
+
+  it("verifies a genuine labelled zero (₹0.00 is data, not N/A)", async () => {
+    h.graph = { is_prepay_account: true, currency: "INR", funding_source_details: { id: "x", type: 20, display_string: "Available Balance (₹0.00 INR)" } };
+    const res = await GET(req("act_100000000000002"));
+    expect(await res.json()).toMatchObject({ status: "verified", amount: 0, currency: "INR" });
+  });
+
+  it("dedupes overlapping concurrent requests into one Meta call", async () => {
+    let resolveGraph: (v: unknown) => void = () => {};
+    h.graphDeferred = new Promise((resolve) => { resolveGraph = resolve; });
+    const p1 = GET(req("act_100000000000002"));
+    const p2 = GET(req("act_100000000000002"));
+    // Let both handlers reach the shared in-flight promise.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.graphCalls).toBe(1);
+    resolveGraph({ is_prepay_account: true, currency: "INR", funding_source_details: { id: "x", type: 20, display_string: "Available Balance (₹146.15 INR)" } });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(((await r1.json()) as Record<string, unknown>).amount).toBe(146.15);
+    expect(h.graphCalls).toBe(1);
   });
 
   it("returns unavailable when the type-20 source or figure is missing", async () => {

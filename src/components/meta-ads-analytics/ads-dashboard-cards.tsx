@@ -48,11 +48,16 @@ export function fmtAxisMoney(v: number | string, currency: string | null): strin
   return `${sym}${Math.trunc(n)}`;
 }
 
-export function PrimaryStat({ title, value }: { title: string; value: string }) {
+export function PrimaryStat({ title, value, stale }: { title: string; value: string; stale?: boolean }) {
   return (
     <div className="flex h-full flex-col justify-center gap-2 rounded-xl border border-border bg-card p-5">
       <p className="text-sm font-medium text-muted-foreground">{title}</p>
-      <p className="text-[32px] leading-none font-semibold tracking-[-0.75px] tabular-nums text-foreground">{value}</p>
+      <p className="text-[32px] leading-none font-semibold tracking-[-0.75px] tabular-nums text-foreground">
+        {value}
+        {stale ? (
+          <span className="ml-2 align-middle text-xs font-medium tracking-normal text-muted-foreground">stale</span>
+        ) : null}
+      </p>
     </div>
   );
 }

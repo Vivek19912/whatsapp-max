@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 
 import { useAuth } from "@/hooks/use-auth";
+import { loadAdsBalance } from "@/lib/meta-ads-analytics/balance";
 import { formatChartDay } from "@/lib/meta-ads-analytics/chart-format";
 import { META_ADS_LIVE_INTERVAL_MS } from "@/lib/meta-ads-analytics/freshness";
 import { assignFlowColors, OTHERS_COLOR } from "@/lib/dashboard/flow-colors";
@@ -130,6 +131,14 @@ export default function MetaAdsAnalyticsPage() {
   // overlapping ticks from this tab (server claim dedupes across tabs).
   const liveGenRef = useRef(0);
   const liveInFlightRef = useRef(false);
+  // Live Available Funds (independent of the analytics date range and of
+  // the analytics Last Synced timestamp): last VERIFIED amount is kept on
+  // any fetch failure and flagged stale; never a fabricated zero.
+  const [fundsVerified, setFundsVerified] = useState<{ amount: number; currency: string; fetchedAt: string } | null>(null);
+  const [fundsStale, setFundsStale] = useState(false);
+  const fundsVerifiedRef = useRef<typeof fundsVerified>(null);
+  const fundsGenRef = useRef(0);
+  const fundsInFlightRef = useRef(false);
   // Stacked-chart breakdown (per-campaign daily series). Raw series stay
   // in a ref so a later coverage confirmation can rebuild the rows
   // without refetching; rendered stacks live in state.
@@ -522,6 +531,9 @@ export default function MetaAdsAnalyticsPage() {
     if (!adAccount || refreshing) return;
     setRefreshing(true);
     setRefreshMsg(null);
+    // Available Funds refetches immediately too (server dedupes subject
+    // to its in-flight guard); analytics queue behavior is unchanged.
+    void loadFunds();
     try {
       const res = await postAdsRefresh(adAccount, range.from, range.to);
       if (res.pending) {
@@ -815,6 +827,61 @@ export default function MetaAdsAnalyticsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOwner, preset, adAccount, range.from, range.to]);
 
+  // One Available Funds fetch: verified amounts replace the last verified
+  // figure; every other outcome (postpaid/unavailable/Meta failure)
+  // preserves it and flags it stale. Never overlaps itself; the server
+  // dedupes identical concurrent requests across users.
+  async function loadFunds() {
+    if (!adAccount || fundsInFlightRef.current) return;
+    const gen = fundsGenRef.current;
+    fundsInFlightRef.current = true;
+    try {
+      const res = await loadAdsBalance(adAccount);
+      if (gen !== fundsGenRef.current) return;
+      if (res.status === "verified") {
+        const verified = { amount: res.amount, currency: res.currency, fetchedAt: res.fetchedAt };
+        fundsVerifiedRef.current = verified;
+        setFundsVerified(verified);
+        setFundsStale(false);
+      } else if (fundsVerifiedRef.current) {
+        setFundsStale(true);
+      }
+    } catch {
+      if (gen === fundsGenRef.current && fundsVerifiedRef.current) {
+        setFundsStale(true);
+      }
+    } finally {
+      if (gen === fundsGenRef.current) fundsInFlightRef.current = false;
+    }
+  }
+
+  // Live Available Funds loop: fetch on open and whenever the ad account
+  // changes, then every 60s while the tab is visible (immediate tick on
+  // becoming visible again). Independent of the selected date range.
+  useEffect(() => {
+    if (!isOwner || !adAccount) return;
+    fundsGenRef.current += 1;
+    fundsInFlightRef.current = false;
+    fundsVerifiedRef.current = null;
+    setFundsVerified(null);
+    setFundsStale(false);
+    void loadFunds();
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") void loadFunds();
+    }, META_ADS_LIVE_INTERVAL_MS);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void loadFunds();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      fundsGenRef.current += 1;
+      fundsInFlightRef.current = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOwner, adAccount]);
+
   const cf = syncInfo?.last_covered_from ?? null;
   const ct = syncInfo?.last_covered_to ?? null;
   const scopeCovered =
@@ -969,10 +1036,18 @@ export default function MetaAdsAnalyticsPage() {
       ) : (
         <>
           {/* Primary KPIs — strongest visual hierarchy.
-              Available Balance is RETIRED / INACTIVE: the card is hidden
-              and no balance request is ever issued. Backend (route +
-              parser) is untouched so it can be restored with approval. */}
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              Available Funds is LIVE (current prepaid stored balance from
+              the verified type-20 display string; range-independent, own
+              60s loop + Refresh refetch, stale-flagged on failure — never
+              from `balance`). The analytics cards below keep their
+              existing calculations; the retired balance backend/parser
+              was verified correct-source before reuse. */}
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <PrimaryStat
+              title="Available Funds"
+              value={fundsVerified ? fmtMoney(fundsVerified.amount, fundsVerified.currency) : "N/A"}
+              stale={fundsStale && fundsVerified !== null}
+            />
             <PrimaryStat title="Total Ad Spend" value={fmtMoney(overview.spend, currency)} />
             <PrimaryStat title="Total Leads" value={fmtInt((overview as AdsOverview).leads_onsite)} />
             <PrimaryStat title="Cost per Lead" value={overview.cost_per_lead == null ? "N/A" : fmtMoney(overview.cost_per_lead, currency)} />
