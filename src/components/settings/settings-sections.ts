@@ -23,10 +23,12 @@ import {
 /**
  * Settings information architecture for the redesigned page.
  *
- * The flat tab strip became a grouped left rail with a new Overview
- * landing. The URL query param stays `?tab=` (deep-linkable, and it
- * keeps the existing links in sidebar.tsx / header.tsx working) — we
- * just map the old values onto the new sections.
+ * The flat tab strip became a grouped left rail. The URL query param
+ * stays `?tab=` (deep-linkable, and it keeps the existing links in
+ * sidebar.tsx / header.tsx working) — we just map the old values onto
+ * the new sections. "Your profile" is the default landing; the legacy
+ * Overview section stays defined (component intact) but is hidden from
+ * the rail and normalizes to Your profile.
  */
 export const SETTINGS_SECTIONS = [
   'overview',
@@ -51,7 +53,7 @@ export const SETTINGS_SECTIONS = [
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
-export const DEFAULT_SECTION: SettingsSection = 'overview';
+export const DEFAULT_SECTION: SettingsSection = 'profile';
 
 /** Rail grouping. `adminOnly` items are hidden for non-admins. */
 export interface SectionMeta {
@@ -73,7 +75,10 @@ export interface SectionMeta {
 }
 
 export const SECTION_META: Record<SettingsSection, SectionMeta> = {
-  overview: { id: 'overview', label: 'Overview', icon: LayoutGrid, group: 'top' },
+  // Hidden from the rail (navigation-only removal): the section and its
+  // SettingsOverview component stay defined and rendered nowhere by
+  // default; ?tab=overview normalizes to Your profile in resolveSection.
+  overview: { id: 'overview', label: 'Overview', icon: LayoutGrid, group: 'top', hideFromRail: true },
   profile: { id: 'profile', label: 'Your profile', icon: User, group: 'account' },
   'connected-number': {
     id: 'connected-number',
@@ -91,7 +96,7 @@ export const SECTION_META: Record<SettingsSection, SectionMeta> = {
   'call-recorder': {
     id: 'call-recorder',
     label: 'Call Recorder',
-    /** Sidebar-only text; the Overview tile and panel keep `label`. */
+    /** Sidebar-only text; the panel keeps `label`. */
     railLabel: 'Download Call Recorder app',
     icon: Download,
     group: 'workspace',
@@ -122,10 +127,11 @@ function isSection(value: string | null): value is SettingsSection {
 /**
  * Resolve a raw `?tab=` value to a section. Legacy tabs from the old
  * flat layout collapse onto their new home (Tags + Custom fields → the
- * merged "Fields & tags" section). Anything unknown falls back to the
- * Overview landing.
+ * merged "Fields & tags" section; the removed Overview subtab →
+ * "Your profile"). Anything unknown falls back to Your profile.
  */
 export function resolveSection(raw: string | null): SettingsSection {
+  if (raw === 'overview') return 'profile';
   if (raw === 'tags' || raw === 'custom-fields') return 'fields';
   // DEAD FEATURE — Meta Conversions API UI. The "conversions-api" tab was
   // retired from Settings → Meta; old URLs pointing at it normalize to the

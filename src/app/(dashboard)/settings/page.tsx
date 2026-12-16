@@ -79,10 +79,10 @@ export default function SettingsPage() {
 
   // The URL (`?tab=`) is the single source of truth for the active
   // section — deep-linkable, and it keeps the existing links in the
-  // app sidebar/header working. Legacy tab values (tags, custom-fields)
-  // resolve onto their new home; unknown/empty → the Overview landing.
+  // app sidebar/header working. Legacy tab values (tags, custom-fields,
+  // overview) resolve onto their new home; unknown/empty → Your profile.
   const resolved = resolveSection(rawTab);
-  const section = visibleSections.has(resolved) ? resolved : 'overview';
+  const section = visibleSections.has(resolved) ? resolved : 'profile';
 
   const go = (next: SettingsSection) => {
     const params = new URLSearchParams(searchParams.toString());
@@ -90,9 +90,8 @@ export default function SettingsPage() {
     router.replace(`/settings?${params.toString()}`, { scroll: false });
   };
 
-  // Cheap, fetch-free rail hints. The Overview landing carries the
-  // full live status/counts; the rail just surfaces the two that are
-  // already in context.
+  // Cheap, fetch-free rail hints. The rail just surfaces the hints
+  // that are already in context.
   const hints: Partial<Record<SettingsSection, ReactNode>> = useMemo(
     () => ({
       appearance: `${mode.charAt(0).toUpperCase() + mode.slice(1)} · ${fontName}`,

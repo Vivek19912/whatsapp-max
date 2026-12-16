@@ -980,7 +980,7 @@ export default function MetaAdsAnalyticsPage() {
           scope, never an unrelated job's timestamp. */}
       <p className="text-xs text-muted-foreground" aria-live="polite">
         <CalendarDays className="mr-1 inline size-3.5" aria-hidden="true" />
-        {formatDisplayDate(range.from)} → {formatDisplayDate(range.to)} ({activeAccount?.timezone ?? "account timezone"})
+        {formatDisplayDate(range.from)} → {formatDisplayDate(range.to)}
         {syncInfo?.last_synced_at ? <> · Last synced: {formatLastSynced(syncInfo.last_synced_at)}</> : " · Sync pending"}
         {queueLabel ? ` · ${queueLabel}` : null}
         {!isSyncActive && refreshMsg ? <> · <span role="status">{refreshMsg}</span></> : null}
