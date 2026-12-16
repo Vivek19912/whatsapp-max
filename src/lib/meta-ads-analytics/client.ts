@@ -217,6 +217,39 @@ export function eachDayKey(from: string, to: string): string[] {
   return out;
 }
 
+/**
+ * Display-only Indian date format (DD/MM/YYYY) for a YYYY-MM-DD key.
+ * Pure string rearrangement — backend keys, API params, and sync logic
+ * always stay YYYY-MM-DD. Invalid keys pass through unchanged.
+ */
+export function formatDisplayDate(key: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key ?? "");
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : key;
+}
+
+/**
+ * Display-only "Last synced" timestamp: DD/MM/YYYY, hh:mm:ss AM/PM.
+ * Parts are assembled from Intl with NO explicit timeZone, preserving
+ * the viewer's existing local timezone exactly as the previous
+ * toLocaleString() rendering did — only the date order changes.
+ * Invalid timestamps pass through unchanged.
+ */
+export function formatLastSynced(iso: string): string {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return iso;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  }).formatToParts(d);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${get("day")}/${get("month")}/${get("year")}, ${get("hour")}:${get("minute")}:${get("second")} ${get("dayPeriod")}`;
+}
+
 function toFiniteNumber(raw: unknown): number | null {
   const n = raw === null || raw === undefined || raw === "" ? null : Number(raw);
   return n === null || !Number.isFinite(n) ? null : n;
@@ -397,6 +430,37 @@ export async function postAdsRefresh(adAccount: string, from?: string, to?: stri
   });
   const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) throw new Error(String((json as { error?: string } | null)?.error || "Refresh failed."));
+  return json ?? {};
+}
+
+export interface LiveTodayResult {
+  fresh?: boolean;
+  queued?: boolean;
+  pending?: boolean;
+  running?: boolean;
+  backoff?: boolean;
+  deferred?: boolean;
+  request_id?: string | null;
+  requested_at?: string | null;
+  last_success_at?: string | null;
+  next_run_at?: string | null;
+  message?: string;
+}
+
+/**
+ * Near-real-time Today tick: asks the server to queue (deduped) and
+ * immediately start a fresh Insights fetch for the account-local today
+ * only. Never fetches Meta from the browser; 202 (queued/running) is a
+ * normal outcome, not an error.
+ */
+export async function postLiveToday(adAccount: string): Promise<LiveTodayResult> {
+  const res = await fetch("/api/meta-ads-analytics/live", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ad_account_id: adAccount }),
+  });
+  const json = (await res.json().catch(() => null)) as (LiveTodayResult & { error?: string }) | null;
+  if (!res.ok) throw new Error(String(json?.error || "Live refresh failed."));
   return json ?? {};
 }
 

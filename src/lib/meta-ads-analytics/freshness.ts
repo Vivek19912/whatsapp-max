@@ -28,6 +28,13 @@ export const META_ADS_RECENT_WINDOW_DAYS = 3;
 /** Auto-ensure re-queue throttle: at most one background queue per scope
  *  per window, so a stale today can never spin into a refresh loop. */
 export const META_ADS_AUTO_ENSURE_THROTTLE_MS = 10 * 60_000;
+/** Live Today auto-refresh cadence (browser ticks while the tab is
+ *  visible): one fresh Insights fetch per minute for the Today scope. */
+export const META_ADS_LIVE_INTERVAL_MS = 60_000;
+/** Server-side live dedupe guard: a successful fetch younger than this
+ *  satisfies every concurrent tab/user tick — no second queue, no second
+ *  Meta call. Shorter than the 60s cadence so normal ticks never block. */
+export const META_ADS_LIVE_MIN_REFETCH_MS = 45_000;
 
 export type FreshnessReason =
   | "fresh"

@@ -15,6 +15,7 @@ import {
 
 import { useAuth } from "@/hooks/use-auth";
 import { formatChartDay } from "@/lib/meta-ads-analytics/chart-format";
+import { META_ADS_LIVE_INTERVAL_MS } from "@/lib/meta-ads-analytics/freshness";
 import { assignFlowColors, OTHERS_COLOR } from "@/lib/dashboard/flow-colors";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,8 @@ import { SkeletonCard } from "@/components/dashboard/skeleton";
 import { DailyBarCard, PrimaryStat, fmtInt, fmtMoney } from "@/components/meta-ads-analytics/ads-dashboard-cards";
 import {
   buildStackedDaily,
+  formatDisplayDate,
+  formatLastSynced,
   loadAdsAccounts,
   loadAdsCampaigns,
   loadAdsDaily,
@@ -35,6 +38,7 @@ import {
   loadAdsSyncStatus,
   pickTopCampaigns,
   postAdsRefresh,
+  postLiveToday,
   requestAdsCoverage,
   resolveAdsRange,
   resolveSelectedAccount,
@@ -121,6 +125,11 @@ export default function MetaAdsAnalyticsPage() {
     id: null,
     atMs: null,
   });
+  // Live Today loop guards: generation invalidates stale polls when the
+  // preset/ad account changes or the page unmounts; in-flight blocks
+  // overlapping ticks from this tab (server claim dedupes across tabs).
+  const liveGenRef = useRef(0);
+  const liveInFlightRef = useRef(false);
   // Stacked-chart breakdown (per-campaign daily series). Raw series stay
   // in a ref so a later coverage confirmation can rebuild the rows
   // without refetching; rendered stacks live in state.
@@ -601,7 +610,13 @@ export default function MetaAdsAnalyticsPage() {
         const freshSatisfied = (sync.fresh ?? sync.covered) === true && requestSatisfied;
         if (freshSatisfied && !sync.pending && !isRunning) {
           setRefreshMsg("Updated successfully.");
-          await load();
+          // Today: silent in-place swap (no skeleton flicker). Other
+          // ranges keep the existing full reload behavior untouched.
+          if (preset === "today") {
+            await silentReloadToday(liveGenRef.current);
+          } else {
+            await load();
+          }
           return;
         }
         if (Date.now() - startedAt > 120000 && (sync.pending || isRunning)) {
@@ -625,6 +640,180 @@ export default function MetaAdsAnalyticsPage() {
     // cached figures and say so — never claim freshness, never clear data.
     setRefreshMsg("Sync is still queued behind the worker — showing last valid data.");
   }
+
+  // Silent Today reload: re-read KPIs, charts (fresh per-campaign
+  // breakdown), campaign table and sync info WITHOUT clearing rendered
+  // figures or flashing skeletons. Any failure preserves current data.
+  async function silentReloadToday(genAtStart: number): Promise<boolean> {
+    try {
+      const [ov, dy, cp, sy] = await withTimeout(Promise.all([
+        loadAdsOverview({ ad_account: adAccount, from: range.from, to: range.to, campaign: null }),
+        loadAdsDaily({ ad_account: adAccount, from: range.from, to: range.to, campaign: null }),
+        loadAdsCampaigns({
+          ad_account: adAccount, from: range.from, to: range.to,
+          search: debouncedSearch || null, sort: campaignSort, dir: campaignDir,
+          page: campaignPage, page_size: campaignPageSize, visibility: campaignVisibility,
+        }),
+        loadAdsSyncStatus(adAccount, {
+          from: range.from, to: range.to,
+          level: "account",
+        }).catch(() => ({ account: null, sync: null })),
+      ]), 45000, "Dashboard data");
+      if (genAtStart !== liveGenRef.current) return false;
+      const s = (sy.sync ?? null) as {
+        last_success_at?: string | null; scope_synced_at?: string | null; scope_fetched_at?: string | null;
+        status?: string; pending?: boolean; covered?: boolean | null; fresh?: boolean | null;
+        refresh_request_id?: string | null; refresh_requested_at?: string | null;
+        last_covered_from?: string | null; last_covered_to?: string | null;
+      } | null;
+      const displayedAt =
+        (s?.scope_fetched_at as string | undefined)
+        ?? (s?.scope_synced_at as string | undefined)
+        ?? (s?.last_success_at as string | undefined) ?? null;
+      setSyncInfo((prev) => ({
+        ...(prev ?? {}),
+        last_synced_at: displayedAt ?? prev?.last_synced_at ?? null,
+        scope_synced_at: ((s?.scope_synced_at ?? s?.scope_fetched_at) as string | undefined) ?? prev?.scope_synced_at ?? null,
+        status: typeof s?.status === "string" ? s.status : prev?.status,
+        pending: !!s?.pending,
+        covered: (s?.covered as boolean | null | undefined) ?? null,
+        fresh: (s?.fresh as boolean | null | undefined) ?? null,
+        refresh_request_id: (s?.refresh_request_id as string | undefined) ?? null,
+        refresh_requested_at: (s?.refresh_requested_at as string | undefined) ?? null,
+      }));
+      const key = `${adAccount}|${range.from}|${range.to}|all`;
+      const nextTotal = Number(cp.total ?? 0) || 0;
+      const snapshot = { overview: ov.overview, days: dy.days, campaigns: cp.campaigns, campaignTotal: nextTotal };
+      completeRef.current.set(key, snapshot);
+      setOverview(snapshot.overview);
+      setDays(snapshot.days);
+      setCampaigns(snapshot.campaigns);
+      setCampaignTotal(snapshot.campaignTotal);
+      // Fresh per-campaign breakdown so both stacked charts update too;
+      // failure degrades to account totals, never an error panel.
+      try {
+        const raw = await fetchBreakdownRaw(range.from, range.to);
+        if (genAtStart !== liveGenRef.current) return false;
+        raw.key = key;
+        breakdownRef.current = raw;
+        buildStacks(raw, range.from, range.to, s?.covered === true, dy.days);
+      } catch {
+        const fallback: BreakdownRaw = { key, spendSegs: [], leadsSegs: [], totalCampaigns: 0, perCampaign: {} };
+        breakdownRef.current = fallback;
+        buildStacks(fallback, range.from, range.to, s?.covered === true, dy.days);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Watch sync-status until a fetch NEWER than the live request publishes
+  // for today's scope, then silently swap in the fresh figures. Bounded
+  // (~90s); failures/timeouts preserve currently displayed data.
+  async function pollLive(genAtStart: number, requestedMs: number, requestId: string | null) {
+    let misses = 0;
+    for (let i = 0; i < 18; i++) {
+      await new Promise((r) => setTimeout(r, 5000));
+      if (genAtStart !== liveGenRef.current) return;
+      try {
+        const sy = await withTimeout(loadAdsSyncStatus(adAccount, {
+          from: range.from, to: range.to,
+          level: "account",
+        }), 15000, "Sync status");
+        if (genAtStart !== liveGenRef.current) return;
+        misses = 0;
+        const s = (sy.sync ?? null) as {
+          last_success_at?: string | null; scope_synced_at?: string | null; scope_fetched_at?: string | null;
+          status?: string; pending?: boolean; covered?: boolean | null; fresh?: boolean | null;
+          refresh_request_id?: string | null; refresh_requested_at?: string | null;
+        } | null;
+        const displayedAt =
+          (s?.scope_fetched_at as string | undefined)
+          ?? (s?.scope_synced_at as string | undefined)
+          ?? (s?.last_success_at as string | undefined) ?? null;
+        setSyncInfo((prev) => ({
+          ...(prev ?? {}),
+          // "Last synced" advances only from the published scope fetch —
+          // never from queue time or an unrelated job.
+          last_synced_at: displayedAt ?? prev?.last_synced_at ?? null,
+          scope_synced_at: ((s?.scope_synced_at ?? s?.scope_fetched_at) as string | undefined) ?? prev?.scope_synced_at ?? null,
+          status: typeof s?.status === "string" ? s.status : prev?.status,
+          pending: !!s?.pending,
+          covered: (s?.covered as boolean | null | undefined) ?? null,
+          fresh: (s?.fresh as boolean | null | undefined) ?? null,
+          refresh_request_id: (s?.refresh_request_id as string | undefined) ?? null,
+          refresh_requested_at: (s?.refresh_requested_at as string | undefined) ?? null,
+        }));
+        const fetchedMs = displayedAt ? Date.parse(displayedAt) : NaN;
+        const published =
+          Number.isFinite(fetchedMs) && fetchedMs > requestedMs
+          && (requestId == null || s?.refresh_request_id == null || s.refresh_request_id === requestId);
+        if (published && !s?.pending && s?.status !== "running") {
+          await silentReloadToday(genAtStart);
+          return;
+        }
+        if (s?.status === "failed" && !s?.pending) {
+          // Preserve last valid figures; server backoff gates the retry.
+          return;
+        }
+      } catch {
+        misses += 1;
+        if (misses >= 3) return;
+      }
+    }
+  }
+
+  // One live Today tick: server dedupes (running/queued/backoff/fresh
+  // paths return without a new Meta call); queued/running ticks poll for
+  // the publish and silently reload. Never overlaps itself.
+  async function liveTick() {
+    if (preset !== "today" || !adAccount || liveInFlightRef.current) return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    const gen = liveGenRef.current;
+    liveInFlightRef.current = true;
+    const tickStartedAt = Date.now();
+    try {
+      const res = await postLiveToday(adAccount);
+      if (gen !== liveGenRef.current) return;
+      if (res.fresh) {
+        // Another tab/user/cron published seconds ago: quietly resync the
+        // header timestamp from that published fetch, nothing else.
+        await pollLive(gen, tickStartedAt - META_ADS_LIVE_INTERVAL_MS, null);
+        return;
+      }
+      if (res.backoff) return;
+      const requestedMs = res.requested_at ? Date.parse(res.requested_at) : NaN;
+      await pollLive(gen, Number.isFinite(requestedMs) ? requestedMs : tickStartedAt, res.request_id ?? null);
+    } catch {
+      // Preserve displayed data; the next 60s tick retries.
+    } finally {
+      if (gen === liveGenRef.current) liveInFlightRef.current = false;
+    }
+  }
+
+  // Live Today loop: immediate fetch on select, then every 60s while the
+  // tab is visible. Cleanup (leave page / switch range or account /
+  // day rollover) invalidates in-flight polls and stops the timer;
+  // returning to Today starts a fresh immediate tick.
+  useEffect(() => {
+    if (!isOwner || preset !== "today" || !adAccount) return;
+    liveGenRef.current += 1;
+    liveInFlightRef.current = false;
+    void liveTick();
+    const timer = setInterval(() => { void liveTick(); }, META_ADS_LIVE_INTERVAL_MS);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void liveTick();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      liveGenRef.current += 1;
+      liveInFlightRef.current = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOwner, preset, adAccount, range.from, range.to]);
 
   const cf = syncInfo?.last_covered_from ?? null;
   const ct = syncInfo?.last_covered_to ?? null;
@@ -724,8 +913,8 @@ export default function MetaAdsAnalyticsPage() {
           scope, never an unrelated job's timestamp. */}
       <p className="text-xs text-muted-foreground" aria-live="polite">
         <CalendarDays className="mr-1 inline size-3.5" aria-hidden="true" />
-        {range.from} → {range.to} ({activeAccount?.timezone ?? "account timezone"})
-        {syncInfo?.last_synced_at ? <> · Last synced {new Date(syncInfo.last_synced_at).toLocaleString()}</> : " · Sync pending"}
+        {formatDisplayDate(range.from)} → {formatDisplayDate(range.to)} ({activeAccount?.timezone ?? "account timezone"})
+        {syncInfo?.last_synced_at ? <> · Last synced: {formatLastSynced(syncInfo.last_synced_at)}</> : " · Sync pending"}
         {queueLabel ? ` · ${queueLabel}` : null}
         {!isSyncActive && refreshMsg ? <> · <span role="status">{refreshMsg}</span></> : null}
       </p>
@@ -784,9 +973,9 @@ export default function MetaAdsAnalyticsPage() {
               and no balance request is ever issued. Backend (route +
               parser) is untouched so it can be restored with approval. */}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            <PrimaryStat title="Amount Spent" value={fmtMoney(overview.spend, currency)} subtitle={`${range.label} · ${currency}`} />
-            <PrimaryStat title="On-Meta Leads" value={fmtInt((overview as AdsOverview).leads_onsite)} subtitle={range.label} />
-            <PrimaryStat title="Cost per Lead" value={overview.cost_per_lead == null ? "N/A" : fmtMoney(overview.cost_per_lead, currency)} subtitle={range.label} />
+            <PrimaryStat title="Total Ad Spend" value={fmtMoney(overview.spend, currency)} />
+            <PrimaryStat title="Total Leads" value={fmtInt((overview as AdsOverview).leads_onsite)} />
+            <PrimaryStat title="Cost per Lead" value={overview.cost_per_lead == null ? "N/A" : fmtMoney(overview.cost_per_lead, currency)} />
           </div>
           {/* Charts */}
           <div className="grid gap-3 xl:grid-cols-2">

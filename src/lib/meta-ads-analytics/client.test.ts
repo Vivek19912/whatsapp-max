@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildStackedDaily,
+  formatDisplayDate,
+  formatLastSynced,
   pickTopCampaigns,
   resolveAdsRange,
   resolveSelectedAccount,
@@ -38,6 +40,38 @@ describe("resolveAdsRange maximum", () => {
     const r = resolveAdsRange("maximum", "UTC", undefined, undefined, nowMs);
     expect(r.to).toBe("2026-12-15");
     expect(r.from < r.to).toBe(true);
+  });
+});
+
+describe("display date format (DD/MM/YYYY, UI-only)", () => {
+  it("rearranges YYYY-MM-DD keys to DD/MM/YYYY without touching the key", () => {
+    expect(formatDisplayDate("2026-12-16")).toBe("16/12/2026");
+    expect(formatDisplayDate("2026-01-05")).toBe("05/01/2026");
+    expect(formatDisplayDate("2023-11-15")).toBe("15/11/2023");
+  });
+
+  it("passes invalid keys through unchanged", () => {
+    expect(formatDisplayDate("")).toBe("");
+    expect(formatDisplayDate("16/12/2026")).toBe("16/12/2026");
+    expect(formatDisplayDate("not-a-date")).toBe("not-a-date");
+  });
+
+  it("formats Last Synced as DD/MM/YYYY, hh:mm:ss AM/PM in local time", () => {
+    // Local-time construction keeps the expectation timezone-independent:
+    // whatever zone the runner is in, parts must read back identically.
+    const local = new Date(2026, 11, 16, 22, 5, 8);
+    expect(formatLastSynced(local.toISOString())).toBe("16/12/2026, 10:05:08 PM");
+    const morning = new Date(2026, 0, 5, 9, 7, 3);
+    expect(formatLastSynced(morning.toISOString())).toBe("05/01/2026, 09:07:03 AM");
+    const midnight = new Date(2026, 11, 16, 0, 0, 0);
+    expect(formatLastSynced(midnight.toISOString())).toBe("16/12/2026, 12:00:00 AM");
+    const noon = new Date(2026, 11, 16, 12, 0, 0);
+    expect(formatLastSynced(noon.toISOString())).toBe("16/12/2026, 12:00:00 PM");
+  });
+
+  it("passes invalid timestamps through unchanged", () => {
+    expect(formatLastSynced("")).toBe("");
+    expect(formatLastSynced("garbage")).toBe("garbage");
   });
 });
 

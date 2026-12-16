@@ -17,8 +17,11 @@ import { NextResponse } from "next/server";
 
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
 import { supabaseAdmin } from "@/lib/flows/admin-client";
+import { metaAdsAnalyticsConfig } from "@/lib/meta-ads-analytics/config";
+import { freshnessTodayKey } from "@/lib/meta-ads-analytics/freshness";
 import { META_ADS_MAX_RANGE_DAYS } from "@/lib/meta-ads-analytics/limits";
 import { evaluateRefresh } from "@/lib/meta-ads-analytics/refresh-policy";
+import { runDueSyncs } from "@/lib/meta-ads-analytics/sync";
 
 export const dynamic = "force-dynamic";
 
@@ -37,6 +40,22 @@ function validRange(from: unknown, to: unknown): { from: string; to: string } | 
   return { from, to };
 }
 
+/**
+ * Today-only immediate fetch: after queueing a Today-scoped refresh, nudge
+ * the worker inline (fire-and-forget) so the fetch starts now instead of
+ * waiting for the cron tick. Every other range keeps the existing
+ * queue-only behavior. The atomic claim still prevents overlaps.
+ */
+function nudgeWorkerForToday(db: ReturnType<typeof supabaseAdmin>) {
+  try {
+    const config = metaAdsAnalyticsConfig();
+    if (!config) return;
+    void runDueSyncs({ db, config, claimedBy: "refresh-live", limit: 5 }).catch(() => {});
+  } catch {
+    // Queued job still runs on the regular worker tick.
+  }
+}
+
 export async function POST(request: Request) {
   try {
     const ctx = await requireRole("owner");
@@ -51,15 +70,19 @@ export async function POST(request: Request) {
     const admin = supabaseAdmin();
     const { data: conn } = await admin
       .from("meta_ads_account_connections")
-      .select("status")
+      .select("status,timezone")
       .eq("account_id", ctx.accountId)
       .eq("ad_account_id", adAccountId)
       .maybeSingle();
-    const row = conn as { status?: string } | null;
+    const row = conn as { status?: string; timezone?: string | null } | null;
     if (!row) return NextResponse.json({ error: "Advertising account not connected." }, { status: 404 });
     if (row.status === "revoked") {
       return NextResponse.json({ error: "This ad account was disconnected. Reconnect to resume syncing." }, { status: 409 });
     }
+    // Today-scoped refreshes (single account-local day) fetch immediately;
+    // all other ranges keep the queue-only behavior untouched.
+    const todayKey = freshnessTodayKey(row.timezone || "UTC");
+    const isTodayRange = !!range && range.from === todayKey && range.to === todayKey;
 
     const { data: state } = await admin
       .from("meta_ads_sync_state")
@@ -96,6 +119,7 @@ export async function POST(request: Request) {
         && (st.sync_to ?? null) === (range?.to ?? null);
       const recent = !!st.updated_at && Date.now() - Date.parse(st.updated_at) < 5 * 60_000;
       if (sameScope && recent) {
+        if (isTodayRange) nudgeWorkerForToday(admin);
         return NextResponse.json({
           ok: false, pending: true, queued: true,
           message: "A synchronization for this range is already queued.",
@@ -138,6 +162,7 @@ export async function POST(request: Request) {
       },
       { onConflict: "account_id,ad_account_id" },
     );
+    if (isTodayRange) nudgeWorkerForToday(admin);
     return NextResponse.json({
       ok: true, queued: true,
       request_id: requestId, requested_at: requestedAt,
