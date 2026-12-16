@@ -21,11 +21,8 @@
 // the server; only the numeric result and its currency do.
 import { NextResponse } from "next/server";
 
-import {
-  errorResponse,
-  requireOwnerContext,
-  validatedAdAccountId,
-} from "@/lib/meta-ads-analytics/api-auth";
+import { errorResponse, requireOwnerContext, validatedAdAccountId } from "@/lib/meta-ads-analytics/api-auth";
+import { supabaseAdmin } from "@/lib/flows/admin-client";
 import { parseStoredBalanceFunds } from "@/lib/meta-ads-analytics/balance";
 import { metaAdsAnalyticsConfig } from "@/lib/meta-ads-analytics/config";
 import { adsGraphRequest } from "@/lib/meta-ads-analytics/graph-client";
@@ -87,7 +84,11 @@ export async function GET(request: Request) {
     const ctx = await requireOwnerContext();
     const adAccountId = validatedAdAccountId(new URL(request.url).searchParams.get("ad_account"));
     if (!adAccountId) return NextResponse.json({ error: "Select an advertising account." }, { status: 400 });
-    const conn = await getAdsConnectionToken(ctx.supabase, ctx.accountId, adAccountId);
+    // Service-role client REQUIRED: meta_ads_account_connections revokes
+    // all authenticated access (credentials are service-role only), so the
+    // RLS-scoped ctx.supabase would fail the lookup. Tenant isolation is
+    // preserved: ctx.accountId from requireOwnerContext() scopes the query.
+    const conn = await getAdsConnectionToken(supabaseAdmin(), ctx.accountId, adAccountId);
     if (!conn) return NextResponse.json({ error: "Advertising account not connected." }, { status: 404 });
     const config = metaAdsAnalyticsConfig();
     if (!config) return NextResponse.json({ error: "Meta Ads is not configured on this server." }, { status: 503 });

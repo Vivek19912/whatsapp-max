@@ -11,6 +11,13 @@ const h = vi.hoisted(() => ({
   graphError: null as unknown,
   graphCalls: 0,
   graphDeferred: null as Promise<unknown> | null,
+  // Regression sentinels: the token lookup MUST use the service-role
+  // admin client, never the RLS-scoped user client (connections table
+  // revokes all authenticated access — the production N/A bug).
+  adminClient: { __client: "service-role-admin" } as Record<string, unknown>,
+  userClient: { __client: "user-rls" } as Record<string, unknown>,
+  tokenLookupArgs: [] as Array<{ db: unknown; accountId: string; adAccountId: string }>,
+  foreignAdAccountId: "act_999999999999999" as string,
 }));
 
 vi.mock("@/lib/auth/account", () => ({
@@ -28,15 +35,20 @@ vi.mock("@/lib/meta-ads-analytics/api-auth", async (importOriginal) => {
     ...mod,
     requireOwnerContext: async () => {
       if (!h.authed) throw Object.assign(new Error("Forbidden"), { status: 403 });
-      return { supabase: {}, accountId: h.accountId };
+      return { supabase: h.userClient, accountId: h.accountId };
     },
   };
 });
 
+vi.mock("@/lib/flows/admin-client", () => ({
+  supabaseAdmin: () => h.adminClient,
+}));
+
 vi.mock("@/lib/meta-ads-analytics/store", () => ({
-  getAdsConnectionToken: async (_db: unknown, accountId: string, adAccountId: string) => {
+  getAdsConnectionToken: async (db: unknown, accountId: string, adAccountId: string) => {
+    h.tokenLookupArgs.push({ db, accountId, adAccountId });
     if (accountId !== h.accountId || !h.token) return null;
-    void adAccountId;
+    if (adAccountId === h.foreignAdAccountId) return null;
     return { token: h.token, tokenAppId: null };
   },
 }));
@@ -69,9 +81,36 @@ beforeEach(() => {
   h.graphError = null;
   h.graphCalls = 0;
   h.graphDeferred = null;
+  h.tokenLookupArgs = [];
 });
 
 describe("GET /api/meta-ads-analytics/balance", () => {
+  it("REGRESSION: token lookup uses the service-role admin client, scoped to the caller's tenant", async () => {
+    // Production bug: passing the RLS-scoped ctx.supabase made every
+    // lookup fail (connections table revokes authenticated access),
+    // so Available Funds rendered N/A despite a verified Meta figure.
+    h.graph = { is_prepay_account: true, currency: "INR", funding_source_details: { id: "x", type: 20, display_string: "Available Balance (₹146.15 INR)" } };
+    const res = await GET(req("act_2149164298713227"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: "verified", amount: 146.15 });
+    expect(h.tokenLookupArgs).toHaveLength(1);
+    expect(h.tokenLookupArgs[0].db).toBe(h.adminClient);
+    expect(h.tokenLookupArgs[0].db).not.toBe(h.userClient);
+    expect(h.tokenLookupArgs[0]).toMatchObject({ accountId: "acct-1", adAccountId: "act_2149164298713227" });
+  });
+
+  it("cannot access another tenant's ad account funds (404, Meta never called)", async () => {
+    h.graph = { is_prepay_account: true, currency: "INR", funding_source_details: { id: "x", type: 20, display_string: "Available Balance (₹146.15 INR)" } };
+    const res = await GET(req(h.foreignAdAccountId));
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).not.toHaveProperty("amount");
+    expect(h.graphCalls).toBe(0);
+    // Lookup stayed scoped to the caller's own tenant.
+    expect(h.tokenLookupArgs[0]).toMatchObject({ accountId: "acct-1", adAccountId: h.foreignAdAccountId });
+    expect(h.tokenLookupArgs[0].db).toBe(h.adminClient);
+  });
+
   it("rejects unauthenticated callers", async () => {
     h.authed = false;
     const res = await GET(req("act_100000000000002"));
