@@ -2,8 +2,17 @@
 // Body: { ad_account_id, from?, to? }. Owner-only manual refresh with
 // cooldown + duplicate prevention. Enqueues a job; the worker performs
 // it. Never blocks on a live Meta call. Optional explicit date range
-// syncs exactly that range (validated, bounded); otherwise the default
-// trailing window applies.
+// syncs exactly that range (validated, bounded); otherwise the worker's
+// default recent window applies.
+//
+// The response carries a refresh_request_id + requested_at. The dashboard
+// polls sync-status and only declares success when a fetch NEWER than
+// requested_at lands — an old coverage record or an unrelated sync can
+// never satisfy a new request. Concurrent refreshes never overwrite an
+// active job: a fresh running claim or an identical queued pending job is
+// reused (202 + existing request id), never rewritten.
+import { randomUUID } from "node:crypto";
+
 import { NextResponse } from "next/server";
 
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
@@ -54,21 +63,61 @@ export async function POST(request: Request) {
 
     const { data: state } = await admin
       .from("meta_ads_sync_state")
-      .select("status,claimed_at,last_success_at")
+      .select("status,claimed_at,last_success_at,refresh_request_id,refresh_requested_at,refresh_from,refresh_to,sync_from,sync_to,updated_at")
       .eq("account_id", ctx.accountId)
       .eq("ad_account_id", adAccountId)
       .maybeSingle();
+    const st = (state ?? null) as {
+      status?: string | null; claimed_at?: string | null; last_success_at?: string | null;
+      refresh_request_id?: string | null; refresh_requested_at?: string | null;
+      refresh_from?: string | null; refresh_to?: string | null;
+      sync_from?: string | null; sync_to?: string | null; updated_at?: string | null;
+    } | null;
     const decision = evaluateRefresh(
-      (state ?? null) as { status?: string | null; claimed_at?: string | null; last_success_at?: string | null } | null,
+      st as { status?: string | null; claimed_at?: string | null; last_success_at?: string | null } | null,
       Date.now(),
     );
     if (decision.action === "running") {
-      return NextResponse.json({ ok: false, pending: true, message: decision.message }, { status: 202 });
+      // A worker owns the claim right now: never overwrite its scope.
+      // Return the in-flight request (or the running state) so the caller
+      // can watch THIS job instead of losing it.
+      return NextResponse.json({
+        ok: false, pending: true, running: true, message: decision.message,
+        request_id: st?.refresh_request_id ?? null,
+        requested_at: st?.refresh_requested_at ?? null,
+      }, { status: 202 });
+    }
+    // Identical scope already queued recently: dedupe, do not rewrite.
+    // A different pending scope is also left untouched — overwriting it
+    // would lose the first requester's job. The caller watches the active
+    // job; it can retry with its own scope once the worker is free.
+    if (st?.status === "pending" && st.claimed_at == null) {
+      const sameScope = (st.sync_from ?? null) === (range?.from ?? null)
+        && (st.sync_to ?? null) === (range?.to ?? null);
+      const recent = !!st.updated_at && Date.now() - Date.parse(st.updated_at) < 5 * 60_000;
+      if (sameScope && recent) {
+        return NextResponse.json({
+          ok: false, pending: true, queued: true,
+          message: "A synchronization for this range is already queued.",
+          request_id: st.refresh_request_id ?? null,
+          requested_at: st.refresh_requested_at ?? null,
+        }, { status: 202 });
+      }
+      if (recent) {
+        return NextResponse.json({
+          ok: false, pending: true, queued: true,
+          message: "A synchronization is already queued. Please wait for it to finish before requesting another range.",
+          request_id: st.refresh_request_id ?? null,
+          requested_at: st.refresh_requested_at ?? null,
+        }, { status: 202 });
+      }
     }
     if (decision.action === "cooldown") {
       return NextResponse.json({ ok: false, cooldown: true, retryInSec: decision.retryInSec, message: decision.message }, { status: 429 });
     }
 
+    const requestId = randomUUID();
+    const requestedAt = new Date().toISOString();
     await admin.from("meta_ads_sync_state").upsert(
       {
         account_id: ctx.accountId,
@@ -79,13 +128,21 @@ export async function POST(request: Request) {
         attempts: 0,
         sync_from: range?.from ?? null,
         sync_to: range?.to ?? null,
-        last_manual_at: new Date().toISOString(),
-        next_run_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        refresh_request_id: requestId,
+        refresh_requested_at: requestedAt,
+        refresh_from: range?.from ?? null,
+        refresh_to: range?.to ?? null,
+        last_manual_at: requestedAt,
+        next_run_at: requestedAt,
+        updated_at: requestedAt,
       },
       { onConflict: "account_id,ad_account_id" },
     );
-    return NextResponse.json({ ok: true, queued: true });
+    return NextResponse.json({
+      ok: true, queued: true,
+      request_id: requestId, requested_at: requestedAt,
+      from: range?.from ?? null, to: range?.to ?? null,
+    });
   } catch (err) {
     return toErrorResponse(err);
   }

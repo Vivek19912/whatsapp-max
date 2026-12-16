@@ -277,6 +277,134 @@ async function readLink(
   return data as LinkRow;
 }
 
+/**
+ * GET /api/integrations/travel-crm/leads?flow_id=&flow_run_id=
+ *
+ * Read-only existence status for the lead-details panel. Uses the SAME
+ * link table, tenant scoping, agent-ownership check, and live
+ * verification helper as POST, but NEVER creates, updates, or clears
+ * anything: a stored link without a live confirmation is reported as
+ * missing (so the panel offers Create), while transport/auth/ambiguous
+ * failures are surfaced as errors so the panel offers Retry instead of
+ * assuming the lead does not exist.
+ */
+export async function GET(request: Request) {
+  try {
+    const { supabase, accountId, userId, role } = await requireRole("agent");
+
+    const url = new URL(request.url);
+    const flowId = (url.searchParams.get("flow_id") ?? "").trim();
+    const runId = (url.searchParams.get("flow_run_id") ?? url.searchParams.get("run_id") ?? "").trim();
+    if (!flowId || !runId) {
+      return NextResponse.json(
+        { success: false, code: "INVALID_REQUEST", error: "flow_id and flow_run_id are required." },
+        { status: 400 },
+      );
+    }
+
+    const { baseUrl, secret } = getTravelCrmConfig();
+    if (!secret) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "TRAVEL_CRM_NOT_CONFIGURED",
+          error:
+            "Travel CRM integration is not configured. Set TRAVEL_CRM_BASE_URL and TRAVEL_CRM_INTEGRATION_SECRET on the server.",
+        },
+        { status: 503 },
+      );
+    }
+
+    const loaded = await loadWorkspaceLead(supabase, {
+      accountId,
+      flowId,
+      runId,
+    });
+    if (!loaded) {
+      return NextResponse.json(
+        { success: false, code: "LEAD_NOT_FOUND", error: "Workspace lead not found." },
+        { status: 404 },
+      );
+    }
+    // Same agent-ownership rule as POST (same not-found shape, no oracle).
+    if (role === "agent" && loaded.flowKind === "meta_lead_ads") {
+      const owned = await isRunOwnedByUser(supabase, {
+        accountId,
+        flowId,
+        runId,
+        userId,
+      });
+      if (!owned) {
+        return NextResponse.json(
+          { success: false, code: "LEAD_NOT_FOUND", error: "Workspace lead not found." },
+          { status: 404 },
+        );
+      }
+    }
+
+    // Same mapping the create path uses — read-only: no insert, no
+    // delete, no external create call here, ever.
+    let existing: LinkRow | null = null;
+    try {
+      existing = await readLink(supabase, accountId, runId);
+    } catch (err) {
+      console.error("[travel-crm] status link read failed:", err instanceof Error ? err.message : err);
+      return NextResponse.json(
+        { success: false, code: "STATUS_CHECK_FAILED", error: "Could not check Travel CRM status." },
+        { status: 502 },
+      );
+    }
+    if (!existing?.external_lead_id) {
+      return NextResponse.json({ success: true, exists: false, leadId: null, leadUrl: null });
+    }
+
+    // Live verification with the same tenant-scoped helper POST uses.
+    // A stored ID alone proves nothing (deleted in Travel CRM), so only
+    // an explicit exists:false reports missing. Inconclusive outcomes
+    // (transport/auth/unreadable) are errors → the panel retries instead
+    // of assuming not-created. Missing owner email skips verification and
+    // trusts the stored link, exactly like POST does.
+    const ownerEmail = await resolveAccountOwnerEmail(supabase, accountId);
+    if (!ownerEmail) {
+      return NextResponse.json({
+        success: true,
+        exists: true,
+        leadId: existing.external_lead_id,
+        leadUrl: travelCrmLeadUrl(baseUrl, existing.external_lead_id),
+      });
+    }
+    try {
+      const check = await verifyTravelCrmLead(
+        baseUrl,
+        secret,
+        existing.external_lead_id,
+        fetch,
+        { ownerEmail },
+      );
+      if (!check.exists) {
+        // Read-only: report missing; POST clears the stale association
+        // on the next create attempt. Nothing is deleted here.
+        return NextResponse.json({ success: true, exists: false, leadId: null, leadUrl: null });
+      }
+      return NextResponse.json({
+        success: true,
+        exists: true,
+        leadId: existing.external_lead_id,
+        leadUrl: travelCrmLeadUrl(baseUrl, existing.external_lead_id),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Travel CRM is unreachable.";
+      console.error("[travel-crm] status verification inconclusive (retry, keeping link):", message);
+      return NextResponse.json(
+        { success: false, code: "STATUS_CHECK_FAILED", error: message },
+        { status: 502 },
+      );
+    }
+  } catch (err) {
+    return toErrorResponse(err);
+  }
+}
+
 export async function POST(request: Request) {
   try {
     const { supabase, accountId, userId, role } = await requireRole("agent");

@@ -1937,6 +1937,63 @@ export function TravelCrmAction({
   const [error, setError] = useState<string | null>(null);
   const [travelDateError, setTravelDateError] = useState<string | null>(null);
   const [created, setCreated] = useState<{ leadId: string; leadUrl: string } | null>(null);
+  /**
+   * Link-status probe (read-only GET, never creates): resolves the initial
+   * button state on panel open. `checking` renders a disabled loading
+   * indicator so a stale "Create" can never flash or double-submit;
+   * `error` renders Retry instead of assuming not-created. The stored
+   * server link persists the truth across reopen/switch/refresh/relogin.
+   */
+  const [linkStatus, setLinkStatus] = useState<"checking" | "ready" | "error">("checking");
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusRetry, setStatusRetry] = useState(0);
+  const statusReqRef = useRef(0);
+
+  useEffect(() => {
+    const reqId = ++statusReqRef.current;
+    const ctrl = new AbortController();
+    setLinkStatus("checking");
+    setStatusError(null);
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/integrations/travel-crm/leads?flow_id=${encodeURIComponent(flowId)}&flow_run_id=${encodeURIComponent(runId)}`,
+          { cache: "no-store", signal: ctrl.signal },
+        );
+        const json = (await res.json().catch(() => null)) as {
+          success?: boolean;
+          exists?: boolean;
+          leadId?: string | null;
+          leadUrl?: string | null;
+          error?: string;
+        } | null;
+        if (ctrl.signal.aborted || statusReqRef.current !== reqId) return;
+        if (!res.ok || !json || json.success !== true) {
+          throw new Error(
+            typeof json?.error === "string" && json.error.trim()
+              ? json.error
+              : "Could not check Travel CRM status.",
+          );
+        }
+        if (json.exists && typeof json.leadId === "string" && typeof json.leadUrl === "string") {
+          setCreated({ leadId: json.leadId, leadUrl: json.leadUrl });
+        } else {
+          // Definitive not-created (no link, or link confirmed stale in
+          // Travel CRM) — only here may the Create button render.
+          setCreated(null);
+        }
+        setLinkStatus("ready");
+      } catch (err) {
+        if (ctrl.signal.aborted || statusReqRef.current !== reqId) return;
+        if (err instanceof Error && err.name === "AbortError") return;
+        setStatusError(err instanceof Error ? err.message : "Could not check Travel CRM status.");
+        setLinkStatus("error");
+      }
+    })();
+    return () => {
+      ctrl.abort();
+    };
+  }, [flowId, runId, statusRetry]);
   const [dialog, setDialog] = useState<{
     mapping: MappingPayload;
     prefill: Record<string, unknown>;
@@ -2730,6 +2787,40 @@ export function TravelCrmAction({
         <Button type="button" variant="outline" className="w-full" render={<a href={created.leadUrl} target="_blank" rel="noreferrer" />}>
           <ExternalLink className="mr-2 h-4 w-4" />
           Open in Travel CRM
+        </Button>
+      </div>
+    );
+  }
+
+  // Status probe in flight: disabled loading indicator in the same button
+  // design language — never a clickable Create (prevents incorrect
+  // rendering and accidental duplicate creation).
+  if (linkStatus === "checking") {
+    return (
+      <div className="space-y-2">
+        <Button type="button" variant="outline" className="w-full" disabled>
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          Checking…
+        </Button>
+      </div>
+    );
+  }
+
+  // Status probe failed: Retry instead of assuming not-created (which
+  // would invite a duplicate). The stored server link is untouched.
+  if (linkStatus === "error") {
+    return (
+      <div className="space-y-2">
+        <p role="alert" className="text-xs text-red-500">
+          {statusError ?? "Could not check Travel CRM status."}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          className="w-full"
+          onClick={() => setStatusRetry((n) => n + 1)}
+        >
+          Retry
         </Button>
       </div>
     );

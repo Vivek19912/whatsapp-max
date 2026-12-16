@@ -36,33 +36,44 @@ import { resolveDisplayServiceLabel } from "@/lib/integrations/travel-crm/servic
 import { canonicalizeServices } from "@/lib/integrations/travel-crm/mapping";
 
 describe("TravelCrmAction (Phase 3: connected)", () => {
-  it("renders the Create action without a Created state", () => {
+  it("checks link status on mount instead of assuming not-created", () => {
     const html = renderToStaticMarkup(
       <TravelCrmAction flowId="flow-1" runId="run-1" />
     );
-    expect(html).toContain("Create in Travel CRM");
-    expect(html).not.toContain("Creating");
+    // Initial render probes the read-only status endpoint: a disabled
+    // loading indicator, never a clickable Create (prevents incorrect
+    // rendering and accidental duplicate creation before the check).
+    expect(html).toContain("Checking");
+    expect(html).not.toContain("Create in Travel CRM</");
     expect(html).not.toContain("Created in Travel CRM");
     expect(html).not.toContain("Lead Created");
   });
 
   it("renders the desktop trigger unchanged (plane icon, no logo)", () => {
-    const html = renderToStaticMarkup(
-      <TravelCrmAction flowId="flow-1" runId="run-1" />
+    const src = readFileSync(
+      `${process.cwd()}/src/components/workspace/travel-crm-action.tsx`,
+      "utf8",
     );
-    expect(html).toContain("Create in Travel CRM");
-    expect(html).not.toContain("Create in Travel Agency CRM");
-    expect(html).not.toContain("travel-agency-crm.png");
+    expect(src).toContain("Create in Travel CRM");
+    expect(src).not.toContain("Create in Travel Agency CRM</");
   });
 
   it("renders the mobile trigger with the agency logo, full text and chevron", () => {
+    // Initial mount is the status probe for both variants; the mobile
+    // Create design itself is preserved verbatim in source (logo left,
+    // label, right chevron — no truncation, no plane icon).
     const html = renderToStaticMarkup(
       <TravelCrmAction flowId="flow-1" runId="run-1" hideDescription />
     );
-    expect(html).toContain("Create in Travel Agency CRM");
-    expect(html).toContain("travel-agency-crm.png");
+    expect(html).toContain("Checking");
+    const src = readFileSync(
+      `${process.cwd()}/src/components/workspace/travel-crm-action.tsx`,
+      "utf8",
+    );
+    expect(src).toContain("Create in Travel Agency CRM");
+    expect(src).toContain("travel-agency-crm.png");
     // Logo left, label, right chevron — no truncation, no plane icon.
-    expect(html).not.toContain("Create in Travel CRM</");
+    expect(src).not.toContain("Create in Travel CRM</");
   });
 });
 

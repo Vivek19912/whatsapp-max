@@ -361,7 +361,7 @@ export function loadAdsSyncStatus(
   adAccount: string,
   scope?: { from?: string; to?: string; level?: string; campaign?: string | null },
   signal?: AbortSignal,
-): Promise<{ account: Record<string, unknown> | null; sync: ({ last_success_at?: string | null; status?: string; pending?: boolean; covered?: boolean | null; last_covered_from?: string | null; last_covered_to?: string | null }) | null }> {
+): Promise<{ account: Record<string, unknown> | null; sync: ({ last_success_at?: string | null; status?: string; pending?: boolean; covered?: boolean | null; last_covered_from?: string | null; last_covered_to?: string | null; fresh?: boolean | null; stale_reason?: string | null; scope_synced_at?: string | null; scope_fetched_at?: string | null; refresh_request_id?: string | null; refresh_requested_at?: string | null; refresh_from?: string | null; refresh_to?: string | null; next_run_at?: string | null; last_error?: string | null }) | null }> {
   const qs = new URLSearchParams({ ad_account: adAccount });
   if (scope?.from) qs.set("from", scope.from);
   if (scope?.to) qs.set("to", scope.to);
@@ -371,15 +371,16 @@ export function loadAdsSyncStatus(
 }
 
 /**
- * On-demand coverage check: asks the server whether the exact scope is
- * fully cached, and if not, queues precisely the missing span for the
- * background worker. Never fetches Meta directly; deduplicated per scope.
+ * On-demand coverage + freshness check: asks the server whether the exact
+ * scope is fully cached AND fresh, and if not, queues precisely the
+ * missing/stale span for the background worker. Never fetches Meta
+ * directly; deduplicated per scope.
  */
 export function requestAdsCoverage(
   adAccount: string,
   from: string,
   to: string,
-): Promise<{ covered: boolean; queued?: boolean; running?: boolean; last_synced_at?: string | null }> {
+): Promise<{ covered: boolean; fresh?: boolean | null; queued?: boolean; running?: boolean; last_synced_at?: string | null; stale_reason?: string | null }> {
   // Bounded: a stalled ensure request must surface as an error, never hang.
   return withTimeout(postManualJson(`/api/meta-ads-analytics/ensure`, {
       ad_account_id: adAccount,
@@ -388,7 +389,7 @@ export function requestAdsCoverage(
   }), 30000, "Coverage request");
 }
 
-export async function postAdsRefresh(adAccount: string, from?: string, to?: string): Promise<Record<string, unknown>> {
+export async function postAdsRefresh(adAccount: string, from?: string, to?: string): Promise<{ queued?: boolean; pending?: boolean; cooldown?: boolean; running?: boolean; message?: string; retryInSec?: number; request_id?: string | null; requested_at?: string | null }> {
   const res = await fetch("/api/meta-ads-analytics/refresh", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

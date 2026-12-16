@@ -280,8 +280,29 @@ export async function syncAdAccount(args: {
     backfillDays = META_ADS_INITIAL_BACKFILL_DAYS,
   } = args;
   const timezone = args.timezone || "UTC";
+  // Explicit ranges (manual refresh, ensure missing span, chained backfill)
+  // are honored exactly. Periodic runs (no explicit range) use the recent
+  // mutable window once the connection has ever succeeded, else the full
+  // initial window for brand-new connections. The state lookup happens
+  // before any Meta call so a failed lookup simply falls back to the
+  // initial window (fail open to more data, never to no sync).
+  let periodicDays = backfillDays;
+  if (!args.from || !args.to) {
+    try {
+      const { data: preState } = await db
+        .from("meta_ads_sync_state")
+        .select("last_success_at")
+        .eq("account_id", accountId)
+        .eq("ad_account_id", adAccountId)
+        .maybeSingle();
+      const pre = (preState ?? {}) as { last_success_at?: string | null };
+      if (pre.last_success_at) periodicDays = META_ADS_RECENT_RESYNC_DAYS;
+    } catch {
+      periodicDays = backfillDays;
+    }
+  }
   const range: SyncRange =
-    args.from && args.to ? { from: args.from, to: args.to } : backfillRange(backfillDays, timezone);
+    args.from && args.to ? { from: args.from, to: args.to } : backfillRange(periodicDays, timezone);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(range.from) || !/^\d{4}-\d{2}-\d{2}$/.test(range.to) || range.from > range.to) {
     return { ok: false, syncedDays: 0, campaigns: 0, error: "Invalid sync range." };
   }
@@ -344,14 +365,15 @@ export async function syncAdAccount(args: {
     return { ok: false, syncedDays: 0, campaigns: 0, rateLimited, needsReauth, error: message.slice(0, 300) };
   }
 
-  // Current attempt count (for bounded backoff) + backfill target.
+  // Current attempt count (for bounded backoff) + backfill target + freshness
+  // anchor (null = brand-new connection that still needs the initial window).
   const { data: stateRow } = await db
     .from("meta_ads_sync_state")
-    .select("attempts,max_attempts,backfill_target")
+    .select("attempts,max_attempts,backfill_target,last_success_at")
     .eq("account_id", accountId)
     .eq("ad_account_id", adAccountId)
     .maybeSingle();
-  const st0 = (stateRow ?? {}) as { attempts?: number; max_attempts?: number; backfill_target?: string | null };
+  const st0 = (stateRow ?? {}) as { attempts?: number; max_attempts?: number; backfill_target?: string | null; last_success_at?: string | null };
   const attempts = typeof st0.attempts === "number" ? st0.attempts : 0;
   const maxAttempts = typeof st0.max_attempts === "number" && st0.max_attempts > 0 ? st0.max_attempts : 8;
   const backfillTarget = /^\d{4}-\d{2}-\d{2}$/.test(st0.backfill_target ?? "")
@@ -630,12 +652,16 @@ export async function syncAdAccount(args: {
     // Automatic historical backfill: after every successful sync, check the
     // coverage ledger for the [backfill_target, today] window and, when a
     // gap remains, queue exactly that span as the next one-shot job (picked
-    // up by the regular 5-minute worker — no special scheduler, no full
-    // re-sync, no manual range lost: one-shots are consumed on success).
-    // Newest data always syncs first because the default/periodic window is
-    // the trailing 30 days and only older gaps are chained afterwards.
+    // up by the regular worker — no special scheduler, no full re-sync).
+    // Current-day priority: when the remaining gap is large AND reaches
+    // today, the next run is the small recent window (NULL span → the
+    // periodic trailing days including today) instead of one giant
+    // historical fetch. The backfill_target persists, so older gaps resume
+    // on the run after — large backfills can never starve today's data,
+    // and Maximum ranges still complete via successive chaining.
     let nextFrom: string | null = null;
     let nextTo: string | null = null;
+    let todayPriority = false;
     try {
       const todayKey = accountLocalDay(0, timezone);
       if (backfillTarget <= todayKey) {
@@ -649,8 +675,21 @@ export async function syncAdAccount(args: {
           covered?: boolean | null; missing_from?: string | null; missing_to?: string | null;
         } | null;
         if (!covError && cov && cov.covered === false && cov.missing_from && cov.missing_to) {
-          nextFrom = cov.missing_from;
-          nextTo = cov.missing_to;
+          const gapDays = Math.round(
+            (Date.parse(`${cov.missing_to}T00:00:00Z`) - Date.parse(`${cov.missing_from}T00:00:00Z`)) / 86_400_000,
+          );
+          const reachesToday = cov.missing_to >= todayKey;
+          const justSyncedHistorical = range.to < todayKey;
+          // Large gap reaching today after a historical run: do today
+          // first (NULL span = recent window), backfill resumes next tick.
+          if (reachesToday && justSyncedHistorical && Number.isFinite(gapDays) && gapDays > META_ADS_RECENT_RESYNC_DAYS * 2) {
+            nextFrom = null;
+            nextTo = null;
+            todayPriority = true;
+          } else {
+            nextFrom = cov.missing_from;
+            nextTo = cov.missing_to;
+          }
         }
       }
     } catch {
@@ -659,12 +698,14 @@ export async function syncAdAccount(args: {
     }
 
     // Success releases the claim only if we still own it, records the exact
-    // coverage window, and schedules the next run: the chained backfill
-    // span when history is still missing, otherwise the regular hourly
-    // cadence. An empty but complete response is a genuine zero-activity
-    // report for this range. The one-shot manual range is consumed so later
-    // runs revert to the default trailing window (unless backfill chaining
-    // queued the next span above).
+    // coverage window, and schedules the next run: an immediate re-run for
+    // a chained backfill span or a prioritized today refresh (large-gap
+    // split above), otherwise the regular hourly cadence.
+    // An empty but complete response is a genuine zero-activity report for
+    // this range — and because freshness is timestamp-based (not coverage
+    // permanent), that zero never blocks a future re-sync of today. The
+    // one-shot manual range is consumed so later runs revert to the recent
+    // window unless chaining queued the next span above.
     const nowIso = new Date().toISOString();
     await db
       .from("meta_ads_sync_state")
@@ -680,7 +721,7 @@ export async function syncAdAccount(args: {
         backfill_target: backfillTarget,
         last_covered_from: range.from,
         last_covered_to: range.to,
-        next_run_at: nextFrom
+        next_run_at: (nextFrom || todayPriority)
           ? nowIso
           : new Date(Date.now() + syncIntervalMinutes() * 60_000).toISOString(),
         updated_at: nowIso,

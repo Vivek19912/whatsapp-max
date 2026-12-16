@@ -96,15 +96,31 @@ export default function MetaAdsAnalyticsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  // Single status line for manual refresh / auto revalidation. Rendered
+  // EXCLUSIVELY with the queued/syncing indicators below (never both at
+  // once): it is set to a success/failure message only after the worker is
+  // no longer pending/running for the tracked request.
   const [refreshMsg, setRefreshMsg] = useState<string | null>(null);
   const [syncInfo, setSyncInfo] = useState<{
     last_synced_at?: string | null;
+    scope_synced_at?: string | null;
     status?: string;
     pending?: boolean;
     covered?: boolean | null;
+    fresh?: boolean | null;
+    stale_reason?: string | null;
     last_covered_from?: string | null;
     last_covered_to?: string | null;
+    refresh_request_id?: string | null;
+    refresh_requested_at?: string | null;
   } | null>(null);
+  // Tracks the in-flight manual refresh so ONLY a fetch newer than the
+  // request can satisfy it (an old coverage record or an unrelated sync
+  // never counts as fresh).
+  const refreshRequestRef = useRef<{ id: string | null; atMs: number | null }>({
+    id: null,
+    atMs: null,
+  });
   // Stacked-chart breakdown (per-campaign daily series). Raw series stay
   // in a ref so a later coverage confirmation can rebuild the rows
   // without refetching; rendered stacks live in state.
@@ -253,20 +269,36 @@ export default function MetaAdsAnalyticsPage() {
       if (gen !== loadGenRef.current) return;
       const sync = (sy.sync ?? null) as {
         last_success_at?: string | null;
+        scope_synced_at?: string | null;
         status?: string;
         pending?: boolean;
         covered?: boolean | null;
+        fresh?: boolean | null;
+        stale_reason?: string | null;
         last_covered_from?: string | null;
         last_covered_to?: string | null;
+        refresh_request_id?: string | null;
+        refresh_requested_at?: string | null;
       } | null;
       const acct = (sy.account ?? null) as { last_synced_at?: string | null } | null;
+      // "Last synced" reflects the DISPLAYED scope (newest successful fetch
+      // for this exact range), never an unrelated job's timestamp.
+      const displayedSyncedAt =
+        (sync?.scope_synced_at as string | undefined)
+        ?? (sync?.last_success_at as string | undefined)
+        ?? acct?.last_synced_at ?? null;
       const syncState = {
-        last_synced_at: (sync?.last_success_at as string | undefined) ?? acct?.last_synced_at ?? null,
+        last_synced_at: displayedSyncedAt,
+        scope_synced_at: (sync?.scope_synced_at as string | undefined) ?? null,
         status: typeof sync?.status === "string" ? (sync.status as string) : undefined,
         pending: !!sync?.pending,
         covered: (sync?.covered as boolean | null | undefined) ?? null,
+        fresh: (sync?.fresh as boolean | null | undefined) ?? null,
+        stale_reason: (sync?.stale_reason as string | undefined) ?? null,
         last_covered_from: (sync?.last_covered_from as string | undefined) ?? null,
         last_covered_to: (sync?.last_covered_to as string | undefined) ?? null,
+        refresh_request_id: (sync?.refresh_request_id as string | undefined) ?? null,
+        refresh_requested_at: (sync?.refresh_requested_at as string | undefined) ?? null,
       };
       setSyncInfo(syncState);
 
@@ -288,7 +320,9 @@ export default function MetaAdsAnalyticsPage() {
       }
 
       if (syncState.covered) {
-        // Complete cache for this exact scope: render with its timestamp.
+        // Complete cache for this exact scope: render with its timestamp —
+        // even when stale. A stale today still renders (never skeletons for
+        // covered data) while a background revalidation refreshes it below.
         const nextTotal = Number(cp.total ?? 0) || 0;
         const nextPages = Math.max(1, Math.ceil(nextTotal / campaignPageSize));
         if (cp.campaigns.length === 0 && nextTotal > 0 && campaignPage > nextPages) {
@@ -302,6 +336,23 @@ export default function MetaAdsAnalyticsPage() {
         setCampaigns(snapshot.campaigns);
         setCampaignTotal(snapshot.campaignTotal);
         setLoading(false);
+        // Covered-but-stale (today / recent attribution window): revalidate
+        // in the background without clearing the rendered figures.
+        if (syncState.fresh === false && autoInFlightRef.current !== key) {
+          autoInFlightRef.current = key;
+          setAutoState("loading");
+          try {
+            const ok = await ensureAndPoll(gen, range.from, range.to);
+            if (gen !== loadGenRef.current) return;
+            if (ok) {
+              await reloadCovered(key);
+            } else {
+              setAutoState("error");
+            }
+          } finally {
+            if (autoInFlightRef.current === key) autoInFlightRef.current = null;
+          }
+        }
         return;
       }
 
@@ -347,8 +398,10 @@ export default function MetaAdsAnalyticsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOwner, adAccount, range.from, range.to, debouncedSearch, campaignSort, campaignDir, campaignPage, campaignPageSize, campaignVisibility]);
 
-  // Reload after the worker completes the missing span: re-read everything
-  // and render only when the scope reports complete.
+  // Reload after the worker completes the missing/stale span: re-read
+  // everything and render only when the scope reports complete AND fresh
+  // (fresh falls back to covered when the server predates the freshness
+  // field). Preserves the previously rendered figures on failure.
   async function reloadCovered(key: string) {
     try {
       const [ov, dy, cp, sy] = await withTimeout(Promise.all([
@@ -364,8 +417,12 @@ export default function MetaAdsAnalyticsPage() {
           level: "account",
         }).catch(() => ({ account: null, sync: null })),
       ]), 45000, "Dashboard data");
-      const covered = !!((sy.sync ?? null) as { covered?: boolean | null } | null)?.covered;
-      if (!covered) {
+      const s = (sy.sync ?? null) as { covered?: boolean | null; fresh?: boolean | null; status?: string; pending?: boolean; last_success_at?: string | null; scope_synced_at?: string | null } | null;
+      const covered = !!s?.covered;
+      // Freshness-gated: covered-but-stale is not done yet (worker still
+      // owes a newer fetch). Null fresh (older server) falls back to covered.
+      const isFresh = s?.fresh ?? covered;
+      if (!covered || !isFresh) {
         setAutoState("error");
         setLoading(false);
         return;
@@ -383,16 +440,24 @@ export default function MetaAdsAnalyticsPage() {
       if (raw && raw.key === key) {
         buildStacks(raw, range.from, range.to, true, dy.days);
       }
-      const sync = (sy.sync ?? null) as { last_success_at?: string | null; status?: string; pending?: boolean; covered?: boolean | null } | null;
+      const sync = (sy.sync ?? null) as { last_success_at?: string | null; scope_synced_at?: string | null; status?: string; pending?: boolean; covered?: boolean | null; fresh?: boolean | null } | null;
+      const displayedSyncedAt =
+        (sync?.scope_synced_at as string | undefined)
+        ?? (sync?.last_success_at as string | undefined)
+        ?? null;
       setSyncInfo((prev) => ({
         ...(prev ?? {}),
-        last_synced_at: (sync?.last_success_at as string | undefined) ?? prev?.last_synced_at ?? null,
+        last_synced_at: displayedSyncedAt ?? prev?.last_synced_at ?? null,
+        scope_synced_at: (sync?.scope_synced_at as string | undefined) ?? prev?.scope_synced_at ?? null,
         status: typeof sync?.status === "string" ? sync.status : prev?.status,
         pending: !!sync?.pending,
         covered: (sync?.covered as boolean | null | undefined) ?? null,
+        fresh: (sync?.fresh as boolean | null | undefined) ?? null,
       }));
       setAutoState("idle");
-      setRefreshMsg("Fresh data loaded.");
+      // Exclusive with the queued/syncing indicators (rendered only when
+      // neither pending nor running — see the header below).
+      setRefreshMsg("Updated successfully.");
       setLoading(false);
     } catch {
       setAutoState("error");
@@ -400,9 +465,9 @@ export default function MetaAdsAnalyticsPage() {
     }
   }
 
-  // Ask the server to queue exactly the missing span, then poll until the
-  // ledger reports the scope complete. Bounded (~5 minutes). Returns true
-  // only when coverage is confirmed — never on partial data.
+  // Ask the server to queue exactly the missing/stale span, then poll until
+  // the scope reports complete AND fresh. Bounded (~5 minutes). Returns
+  // true only when freshness is confirmed — never on stale coverage.
   async function ensureAndPoll(genAtStart: number, from: string, to: string): Promise<boolean> {
     // Consecutive stalled status polls before giving up (bounded, not infinite).
     let misses = 0;
@@ -421,8 +486,9 @@ export default function MetaAdsAnalyticsPage() {
           from, to,
           level: "account",
         }), 15000, "Sync status");
-        const s = (sy.sync ?? null) as { status?: string; pending?: boolean; covered?: boolean | null; last_success_at?: string | null } | null;
-        if (s?.covered) return true;
+        const s = (sy.sync ?? null) as { status?: string; pending?: boolean; covered?: boolean | null; fresh?: boolean | null; last_success_at?: string | null } | null;
+        const isFresh = s?.fresh ?? s?.covered ?? false;
+        if (s?.covered && isFresh) return true;
         if (s?.status === "failed" && !s.pending) {
           // Worker gave up on this scope: surface failure, not silence.
           setSyncInfo((prev) => ({ ...(prev ?? {}), status: s.status, pending: false }));
@@ -449,29 +515,50 @@ export default function MetaAdsAnalyticsPage() {
     setRefreshMsg(null);
     try {
       const res = await postAdsRefresh(adAccount, range.from, range.to);
-      const r = res as { pending?: boolean; cooldown?: boolean; queued?: boolean; message?: string; retryInSec?: number };
-      if (r.pending) {
-        setRefreshMsg("A synchronization is already running. Watching for fresh data…");
+      if (res.pending) {
+        // A job is already active: watch it — never overwrite its scope.
+        // Preserve the tracked request when the server returns one.
+        if (res.request_id && res.requested_at) {
+          refreshRequestRef.current = {
+            id: res.request_id,
+            atMs: Date.parse(res.requested_at),
+          };
+        }
+        setRefreshMsg("Sync in progress — watching for fresh data…");
         void pollForFresh();
-      } else if (r.cooldown) {
-        setRefreshMsg(typeof r.message === "string" ? r.message : "Recently synchronized. Please wait a few minutes.");
+      } else if (res.cooldown) {
+        setRefreshMsg(typeof res.message === "string" ? res.message : "Recently synchronized. Please wait a few minutes.");
       } else {
-        setRefreshMsg("Sync queued. Watching for fresh data…");
+        // Track THIS request: only a fetch newer than requested_at counts.
+        if (res.request_id && res.requested_at) {
+          const atMs = Date.parse(res.requested_at);
+          refreshRequestRef.current = {
+            id: res.request_id,
+            atMs: Number.isFinite(atMs) ? atMs : Date.now(),
+          };
+        } else {
+          refreshRequestRef.current = { id: null, atMs: Date.now() };
+        }
+        setRefreshMsg("Refresh queued — waiting for the worker…");
         void pollForFresh();
       }
     } catch (err) {
+      // Preserve the last valid figures: a failed queue never clears data.
       setRefreshMsg(err instanceof Error ? err.message : "Refresh failed.");
     } finally {
       setRefreshing(false);
     }
   }
 
-  // After a manual refresh, poll until the ledger reports the requested
-  // scope complete, then reload (cached data stays visible meanwhile).
-  // Bounded: ~5 minutes. Unified with the automatic flow: coverage — not
-  // timestamps — decides when the data is complete.
+  // After a manual refresh, poll until a fetch NEWER than the tracked
+  // request lands for this exact scope, then reload all metrics (KPIs,
+  // charts, campaign table). Cached data stays visible meanwhile; a failed
+  // or timed-out refresh preserves it and reports failure — never clears
+  // figures and never declares success on stale coverage. Bounded: ~5 min.
   async function pollForFresh() {
     const startedAt = Date.now();
+    const trackedId = refreshRequestRef.current.id;
+    const trackedAt = refreshRequestRef.current.atMs ?? startedAt;
     let misses = 0;
     for (let i = 0; i < 30; i++) {
       await new Promise((r) => setTimeout(r, 10000));
@@ -482,38 +569,61 @@ export default function MetaAdsAnalyticsPage() {
           level: "account",
         }), 15000, "Sync status");
         misses = 0;
-        const s = (sy.sync ?? null) as { last_success_at?: string | null; status?: string; pending?: boolean; covered?: boolean | null } | null;
+        const s = (sy.sync ?? null) as {
+          last_success_at?: string | null; scope_synced_at?: string | null; scope_fetched_at?: string | null;
+          status?: string; pending?: boolean; covered?: boolean | null; fresh?: boolean | null;
+          refresh_request_id?: string | null; refresh_requested_at?: string | null;
+        } | null;
+        // Displayed-scope timestamp: the newest fetch for THIS range.
+        const displayedAt =
+          (s?.scope_fetched_at as string | undefined)
+          ?? (s?.scope_synced_at as string | undefined)
+          ?? (s?.last_success_at as string | undefined) ?? null;
         const sync = {
-          last_synced_at: (s?.last_success_at as string | undefined) ?? null,
+          last_synced_at: displayedAt,
+          scope_synced_at: ((s?.scope_synced_at ?? s?.scope_fetched_at) as string | undefined) ?? null,
           status: typeof s?.status === "string" ? (s.status as string) : undefined,
           pending: !!s?.pending,
           covered: (s?.covered as boolean | null | undefined) ?? null,
+          fresh: (s?.fresh as boolean | null | undefined) ?? null,
+          refresh_request_id: (s?.refresh_request_id as string | undefined) ?? null,
+          refresh_requested_at: (s?.refresh_requested_at as string | undefined) ?? null,
         };
         setSyncInfo((prev) => ({ ...(prev ?? {}), ...sync }));
-        if (sync.covered) {
-          setRefreshMsg("Fresh data loaded.");
+        const isRunning = s?.status === "running";
+        // Success ONLY when a fetch newer than the tracked request lands
+        // for this scope (fresh + scope timestamp past the request). Old
+        // coverage or an unrelated sync can never satisfy a new refresh.
+        const fetchedMs = displayedAt ? Date.parse(displayedAt) : NaN;
+        const requestSatisfied =
+          Number.isFinite(fetchedMs) && fetchedMs > trackedAt
+          && (trackedId == null || sync.refresh_request_id == null || sync.refresh_request_id === trackedId);
+        const freshSatisfied = (sync.fresh ?? sync.covered) === true && requestSatisfied;
+        if (freshSatisfied && !sync.pending && !isRunning) {
+          setRefreshMsg("Updated successfully.");
           await load();
           return;
         }
-        if (Date.now() - startedAt > 120000 && sync.pending) {
-          setRefreshMsg("Sync queued — waiting for the worker. Cached data stays visible meanwhile.");
+        if (Date.now() - startedAt > 120000 && (sync.pending || isRunning)) {
+          setRefreshMsg(sync.pending ? "Refresh queued — waiting for the worker…" : "Syncing…");
         }
         if (s?.status === "failed" && !sync.pending) {
-          setRefreshMsg("Synchronization failed for this range. Please try again.");
-          await load();
+          // Preserve the last valid figures: report failure, keep data.
+          setRefreshMsg("Sync failed — showing last valid data. Please try again.");
           return;
         }
       } catch {
         misses += 1;
         if (misses >= 5) {
-          setRefreshMsg("Status checks are timing out. Please check your connection and try again.");
+          setRefreshMsg("Status checks are timing out — showing last valid data. Please try again.");
           return;
         }
         continue;
       }
     }
-    setRefreshMsg("Sync is still queued behind the worker — the dashboard will refresh on your next visit.");
-    await load();
+    // Timeout: the worker has not published fresh data yet. Preserve the
+    // cached figures and say so — never claim freshness, never clear data.
+    setRefreshMsg("Sync is still queued behind the worker — showing last valid data.");
   }
 
   const cf = syncInfo?.last_covered_from ?? null;
@@ -521,6 +631,18 @@ export default function MetaAdsAnalyticsPage() {
   const scopeCovered =
     (syncInfo?.covered as boolean | null | undefined) ??
     (cf && ct ? cf <= range.from && range.to <= ct : null);
+  // The queued/running indicators and the terminal refresh message are
+  // mutually exclusive by construction: while a sync is active the line
+  // shows queued/syncing; the success/failure message appears only after
+  // the worker settles (see pollForFresh / reloadCovered guards).
+  const isSyncActive = !!syncInfo?.pending || syncInfo?.status === "running";
+  const queueLabel = syncInfo?.status === "running"
+    ? "Syncing…"
+    : syncInfo?.pending
+      ? "Refresh queued"
+      : autoState === "loading"
+        ? "Updating…"
+        : null;
 
   // Stacked-chart view models: campaign colors come from one shared
   // map so a campaign keeps its color across both charts and reloads.
@@ -551,10 +673,12 @@ export default function MetaAdsAnalyticsPage() {
 
   const totalPages = Math.max(1, Math.ceil(campaignTotal / campaignPageSize));
 
-  // Verified empty: the exact scope is covered by a completed sync yet the
-  // cache holds no known metric (NULL, never zero-filled). This is confirmed
+  // Verified empty: the exact scope is covered AND fresh yet the cache
+  // holds no known metric (NULL, never zero-filled). This is confirmed
   // zero activity — distinct from missing metrics (some NULLs among known
-  // values), incomplete reporting (uncovered range) and unsynced ranges.
+  // values), incomplete reporting (uncovered range), stale scopes (covered
+  // but not fresh — still revalidating), and unsynced ranges. Missing data
+  // is never presented as verified zero.
   const overviewMetricsNull =
     overview != null &&
     overview.spend == null &&
@@ -562,9 +686,10 @@ export default function MetaAdsAnalyticsPage() {
     overview.impressions == null &&
     overview.clicks_all == null &&
     overview.link_clicks == null;
+  const scopeFresh = syncInfo?.fresh ?? scopeCovered;
   const isVerifiedEmpty =
     !loading && !error && overview != null && overviewMetricsNull &&
-    days.length === 0 && scopeCovered === true && !syncInfo?.pending;
+    days.length === 0 && scopeCovered === true && scopeFresh === true && !isSyncActive;
 
   return (
     <div className="space-y-3">
@@ -592,14 +717,17 @@ export default function MetaAdsAnalyticsPage() {
       </div>
       <DashboardTabs />
 
-      {/* Scope + freshness line (replaces the old filter card footer). */}
+      {/* Scope + freshness line. Queued/syncing and the terminal refresh
+          message are mutually exclusive: while a sync is active the line
+          shows queued/syncing; success/failure appears only after it
+          settles. "Last synced" is the newest fetch for the DISPLAYED
+          scope, never an unrelated job's timestamp. */}
       <p className="text-xs text-muted-foreground" aria-live="polite">
         <CalendarDays className="mr-1 inline size-3.5" aria-hidden="true" />
         {range.from} → {range.to} ({activeAccount?.timezone ?? "account timezone"})
         {syncInfo?.last_synced_at ? <> · Last synced {new Date(syncInfo.last_synced_at).toLocaleString()}</> : " · Sync pending"}
-        {syncInfo?.pending ? " · Sync in progress…" : null}
-        {autoState === "loading" ? " · Updating…" : null}
-        {refreshMsg ? <> · <span role="status">{refreshMsg}</span></> : null}
+        {queueLabel ? ` · ${queueLabel}` : null}
+        {!isSyncActive && refreshMsg ? <> · <span role="status">{refreshMsg}</span></> : null}
       </p>
 
       {accountsLoading ? (
