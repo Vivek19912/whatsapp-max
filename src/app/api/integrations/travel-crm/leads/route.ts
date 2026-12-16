@@ -355,7 +355,10 @@ export async function GET(request: Request) {
       );
     }
     if (!existing?.external_lead_id) {
-      return NextResponse.json({ success: true, exists: false, leadId: null, leadUrl: null });
+      return NextResponse.json({
+        success: true, exists: false, leadId: null, leadUrl: null,
+        assignedToName: null, assignedToState: "unavailable",
+      });
     }
 
     // Live verification with the same tenant-scoped helper POST uses.
@@ -366,11 +369,15 @@ export async function GET(request: Request) {
     // trusts the stored link, exactly like POST does.
     const ownerEmail = await resolveAccountOwnerEmail(supabase, accountId);
     if (!ownerEmail) {
+      // No live probe ran, so the CURRENT Travel CRM assignee cannot be
+      // known — report unavailable, never a guessed unassigned.
       return NextResponse.json({
         success: true,
         exists: true,
         leadId: existing.external_lead_id,
         leadUrl: travelCrmLeadUrl(baseUrl, existing.external_lead_id),
+        assignedToName: null,
+        assignedToState: "unavailable",
       });
     }
     try {
@@ -384,13 +391,27 @@ export async function GET(request: Request) {
       if (!check.exists) {
         // Read-only: report missing; POST clears the stale association
         // on the next create attempt. Nothing is deleted here.
-        return NextResponse.json({ success: true, exists: false, leadId: null, leadUrl: null });
+        return NextResponse.json({
+          success: true, exists: false, leadId: null, leadUrl: null,
+          assignedToName: null, assignedToState: "unavailable",
+        });
       }
+      // Assignee tri-state — from the LIVE probe only (reassignment in
+      // Travel CRM shows on the next panel open; nothing is cached
+      // here): a reported name → assigned; an explicitly reported null
+      // → genuinely unassigned; anything else (older Travel CRM without
+      // the field) → unavailable, never a confident "Unassigned".
+      const assignedToState: "assigned" | "unassigned" | "unavailable" =
+        !check.assigneeKnown ? "unavailable"
+          : check.assignedToName !== null ? "assigned"
+            : "unassigned";
       return NextResponse.json({
         success: true,
         exists: true,
         leadId: existing.external_lead_id,
         leadUrl: travelCrmLeadUrl(baseUrl, existing.external_lead_id),
+        assignedToName: check.assignedToName,
+        assignedToState,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Travel CRM is unreachable.";

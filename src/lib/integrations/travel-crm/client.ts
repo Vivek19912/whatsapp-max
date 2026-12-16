@@ -269,12 +269,20 @@ export async function fetchTravelCrmLookups(
 }
 
 /**
- * Tenant-scoped lead-existence probe for stale-link recovery.
- * Returns the linked lead's existence in the locator-scoped
- * company; only an explicit `exists: false` proves absence.
- * Transport errors, 401s, and unreadable bodies throw
- * TravelCrmError — callers must treat those as inconclusive and
- * keep the stored association (never clear on ambiguity).
+ * Tenant-scoped lead-existence probe for stale-link recovery, plus the
+ * lead's CURRENT Travel CRM assignee name (`Query.assignedTo`, read live
+ * by Travel CRM from the same tenant-scoped row — never the creator,
+ * never the WACRM-side assignee). Only an explicit `exists: false`
+ * proves absence. Transport errors, 401s, and unreadable bodies throw
+ * TravelCrmError — callers must treat those as inconclusive and keep the
+ * stored association (never clear on ambiguity).
+ *
+ * Assignee tri-state: `assigneeKnown` is true ONLY when Travel CRM
+ * explicitly reported the field (`assignedToName` present and either
+ * null or a string) — `assignedToName: null` then means genuinely
+ * unassigned. Older Travel CRM backends omit the field entirely, and
+ * malformed values are likewise unknown: callers must render those as
+ * "Unavailable", never as "Unassigned".
  */
 export async function verifyTravelCrmLead(
   baseUrl: string,
@@ -282,7 +290,7 @@ export async function verifyTravelCrmLead(
   leadId: string,
   fetchImpl: typeof fetch = fetch,
   opts: { ownerEmail?: string | null } = {},
-): Promise<{ exists: boolean; leadId: string }> {
+): Promise<{ exists: boolean; leadId: string; assignedToName: string | null; assigneeKnown: boolean }> {
   const ownerEmail =
     typeof opts.ownerEmail === "string" && opts.ownerEmail.trim() ? opts.ownerEmail.trim() : null;
   const url =
@@ -318,5 +326,13 @@ export async function verifyTravelCrmLead(
       status: res.status,
     });
   }
-  return { exists: data.exists, leadId };
+  // Assignee is additive metadata: a missing/malformed field degrades to
+  // "unknown" (rendered Unavailable) — never to a failed existence check,
+  // and never to a confident "unassigned".
+  const hasAssigneeField = Object.prototype.hasOwnProperty.call(data, "assignedToName");
+  const rawAssignee = hasAssigneeField ? data.assignedToName : undefined;
+  const assigneeKnown = hasAssigneeField && (rawAssignee === null || typeof rawAssignee === "string");
+  const assignedToName =
+    typeof rawAssignee === "string" && rawAssignee.trim() ? rawAssignee.trim() : null;
+  return { exists: data.exists, leadId, assignedToName, assigneeKnown };
 }

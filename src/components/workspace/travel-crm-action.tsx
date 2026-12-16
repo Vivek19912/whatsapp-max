@@ -1,8 +1,42 @@
 "use client";
 import Image from "next/image";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import { Check, ChevronDown, ChevronRight, ExternalLink, Loader2, Plane, Plus, Trash2, X } from
+import { Check, ChevronDown, ChevronRight, ExternalLink, Loader2, Plane, Plus, Trash2, User, X } from
 "lucide-react";
+
+/** Travel CRM assignee known-state from the read-only status probe. */
+export type TravelCrmAssigneeState = "assigned" | "unassigned" | "unavailable";
+
+export interface CreatedLeadInfo {
+  leadId: string;
+  leadUrl: string;
+  /** Current Travel CRM assignee (`Query.assignedTo.fullName`), live-probed. */
+  assignedToName?: string | null;
+  assignedToState?: TravelCrmAssigneeState | null;
+}
+
+/**
+ * Resolve the "Assigned to" line from probe/create payloads (pure).
+ * Only an explicitly known state or a non-empty name counts as assigned;
+ * an explicit unassigned counts as genuinely unassigned; everything else
+ * (older Travel CRM without the field, post-create before the re-probe,
+ * malformed values) is unavailable — never a guessed "Unassigned".
+ * This is the TRAVEL CRM assignee only: never the WACRM assignee and
+ * never the lead creator.
+ */
+export function resolveTravelCrmAssignee(info: {
+  assignedToName?: string | null;
+  assignedToState?: TravelCrmAssigneeState | string | null;
+} | null | undefined): { state: TravelCrmAssigneeState; label: string; name: string | null } {
+  const rawName = typeof info?.assignedToName === "string" ? info.assignedToName.trim() : "";
+  if (rawName !== "") {
+    return { state: "assigned", label: rawName, name: rawName };
+  }
+  if (info?.assignedToState === "unassigned") {
+    return { state: "unassigned", label: "Unassigned", name: null };
+  }
+  return { state: "unavailable", label: "Unavailable", name: null };
+}
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -1936,7 +1970,7 @@ export function TravelCrmAction({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [travelDateError, setTravelDateError] = useState<string | null>(null);
-  const [created, setCreated] = useState<{ leadId: string; leadUrl: string } | null>(null);
+  const [created, setCreated] = useState<CreatedLeadInfo | null>(null);
   /**
    * Link-status probe (read-only GET, never creates): resolves the initial
    * button state on panel open. `checking` renders a disabled loading
@@ -1965,6 +1999,8 @@ export function TravelCrmAction({
           exists?: boolean;
           leadId?: string | null;
           leadUrl?: string | null;
+          assignedToName?: string | null;
+          assignedToState?: string | null;
           error?: string;
         } | null;
         if (ctrl.signal.aborted || statusReqRef.current !== reqId) return;
@@ -1976,7 +2012,18 @@ export function TravelCrmAction({
           );
         }
         if (json.exists && typeof json.leadId === "string" && typeof json.leadUrl === "string") {
-          setCreated({ leadId: json.leadId, leadUrl: json.leadUrl });
+          // Live probe: carries Travel CRM's CURRENT assignee, so a
+          // reassignment there shows on the next panel open.
+          const assignee = resolveTravelCrmAssignee({
+            assignedToName: typeof json.assignedToName === "string" ? json.assignedToName : null,
+            assignedToState: typeof json.assignedToState === "string" ? json.assignedToState : null,
+          });
+          setCreated({
+            leadId: json.leadId,
+            leadUrl: json.leadUrl,
+            assignedToName: assignee.name,
+            assignedToState: assignee.state,
+          });
         } else {
           // Definitive not-created (no link, or link confirmed stale in
           // Travel CRM) — only here may the Create button render.
@@ -2132,7 +2179,16 @@ export function TravelCrmAction({
       const json = await callApi();
       if (!json) throw new Error("Request failed.");
       if (json.success && json.leadId && json.leadUrl) {
-        setCreated({ leadId: json.leadId, leadUrl: json.leadUrl });
+        setCreated({
+          leadId: json.leadId,
+          leadUrl: json.leadUrl,
+          // The create response carries no assignee name; show Unavailable
+          // (never a guessed creator/owner) and re-probe once below for
+          // Travel CRM's actual current assignee.
+          assignedToName: null,
+          assignedToState: "unavailable",
+        });
+        setStatusRetry((n) => n + 1);
         return;
       }
       if (!json.success && json.code === "MISSING_FIELDS" && json.mapping && json.prefill) {
@@ -2287,7 +2343,16 @@ export function TravelCrmAction({
         }
         if (hasPatch) onWorkspaceSynced?.(patch, runId);
         setDialog(null);
-        setCreated({ leadId: json.leadId, leadUrl: json.leadUrl });
+        setCreated({
+          leadId: json.leadId,
+          leadUrl: json.leadUrl,
+          // The create response carries no assignee name; show Unavailable
+          // (never a guessed creator/owner) and re-probe once below for
+          // Travel CRM's actual current assignee.
+          assignedToName: null,
+          assignedToState: "unavailable",
+        });
+        setStatusRetry((n) => n + 1);
         return;
       }
       if (!json.success && json.code === "MISSING_FIELDS" && json.mapping && json.prefill) {
@@ -2781,6 +2846,7 @@ export function TravelCrmAction({
   }
 
   if (created !== null) {
+    const assignee = resolveTravelCrmAssignee(created);
     return (
       <div className="space-y-2">
         <p className="text-sm font-medium text-foreground">Created in Travel CRM</p>
@@ -2788,6 +2854,16 @@ export function TravelCrmAction({
           <ExternalLink className="mr-2 h-4 w-4" />
           Open in Travel CRM
         </Button>
+        {/* Current Travel CRM assignee (live-probed, never the WACRM
+            assignee/creator): name when assigned, Unassigned only on an
+            explicit null from Travel CRM, Unavailable when unknown. */}
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <User className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>Assigned to:</span>
+          <span className={assignee.state === "assigned" ? "font-medium text-foreground" : undefined}>
+            {assignee.label}
+          </span>
+        </p>
       </div>
     );
   }

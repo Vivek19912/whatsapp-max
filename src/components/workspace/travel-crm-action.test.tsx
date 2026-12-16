@@ -10,6 +10,7 @@ import {
   resizeAgeRows,
   resolveDepartureCityOnCountryChange,
   resolveEffectiveDepartureCountry,
+  resolveTravelCrmAssignee,
   seedTravelerForm,
   seedValues,
   travelerAgeCount,
@@ -74,6 +75,44 @@ describe("TravelCrmAction (Phase 3: connected)", () => {
     expect(src).toContain("travel-agency-crm.png");
     // Logo left, label, right chevron — no truncation, no plane icon.
     expect(src).not.toContain("Create in Travel CRM</");
+  });
+
+  it("renders the assignee line below Open in Travel CRM (muted label, medium name, unchanged button)", () => {
+    const src = readFileSync(
+      `${process.cwd()}/src/components/workspace/travel-crm-action.tsx`,
+      "utf8",
+    );
+    const openIdx = src.indexOf("Open in Travel CRM");
+    const assignedIdx = src.indexOf("Assigned to:");
+    expect(openIdx).toBeGreaterThan(-1);
+    expect(assignedIdx).toBeGreaterThan(openIdx);
+    expect(src).toContain("font-medium text-foreground");
+    expect(src).toContain("text-muted-foreground");
+  });
+});
+
+describe("resolveTravelCrmAssignee (Travel CRM assignee tri-state)", () => {
+  it("shows the live Travel CRM assignee name when assigned", () => {
+    expect(
+      resolveTravelCrmAssignee({ assignedToName: " Puru Kashyap ", assignedToState: "assigned" }),
+    ).toEqual({ state: "assigned", label: "Puru Kashyap", name: "Puru Kashyap" });
+    // Name alone (legacy payloads) still counts as assigned.
+    expect(resolveTravelCrmAssignee({ assignedToName: "Puru Kashyap" }).state).toBe("assigned");
+  });
+
+  it("shows Unassigned only on an explicit unassigned state", () => {
+    expect(
+      resolveTravelCrmAssignee({ assignedToName: null, assignedToState: "unassigned" }),
+    ).toEqual({ state: "unassigned", label: "Unassigned", name: null });
+  });
+
+  it("shows Unavailable — never Unassigned — when the assignee is unknown", () => {
+    expect(resolveTravelCrmAssignee({ assignedToName: null, assignedToState: "unavailable" }).label).toBe("Unavailable");
+    expect(resolveTravelCrmAssignee({ assignedToName: null }).label).toBe("Unavailable");
+    expect(resolveTravelCrmAssignee({}).label).toBe("Unavailable");
+    expect(resolveTravelCrmAssignee(null).label).toBe("Unavailable");
+    expect(resolveTravelCrmAssignee(undefined).label).toBe("Unavailable");
+    expect(resolveTravelCrmAssignee({ assignedToName: "  " }).label).toBe("Unavailable");
   });
 });
 

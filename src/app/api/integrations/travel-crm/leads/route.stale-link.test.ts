@@ -276,7 +276,7 @@ describe("verifyTravelCrmLead client (stale-link probe)", () => {
   const stubFetch = (status: number, body: unknown) =>
     (async () => new Response(JSON.stringify(body), { status })) as typeof fetch;
 
-  it("returns exists for a live lead, including the ownerEmail locator", async () => {
+  it("returns exists and the current assignee for a live lead, including the ownerEmail locator", async () => {
     let seenUrl = "";
     const out = await verifyTravelCrmLead(
       BASE,
@@ -285,13 +285,13 @@ describe("verifyTravelCrmLead client (stale-link probe)", () => {
       (async (url: string) => {
         seenUrl = url;
         return new Response(
-          JSON.stringify({ success: true, data: { exists: true, leadId: "tcrm-xyz" } }),
+          JSON.stringify({ success: true, data: { exists: true, leadId: "tcrm-xyz", assignedToName: "Puru Kashyap" } }),
           { status: 200 },
         );
       }) as typeof fetch,
       { ownerEmail: "owner@acme.com" },
     );
-    expect(out).toEqual({ exists: true, leadId: "tcrm-xyz" });
+    expect(out).toEqual({ exists: true, leadId: "tcrm-xyz", assignedToName: "Puru Kashyap", assigneeKnown: true });
     expect(seenUrl).toContain("/api/integrations/wacrm/leads/tcrm-xyz?ownerEmail=owner%40acme.com");
   });
 
@@ -300,9 +300,37 @@ describe("verifyTravelCrmLead client (stale-link probe)", () => {
       BASE,
       SECRET,
       "tcrm-xyz",
-      stubFetch(200, { success: true, data: { exists: false, leadId: "tcrm-xyz" } }),
+      stubFetch(200, { success: true, data: { exists: false, leadId: "tcrm-xyz", assignedToName: null } }),
     );
-    expect(out).toEqual({ exists: false, leadId: "tcrm-xyz" });
+    expect(out).toEqual({ exists: false, leadId: "tcrm-xyz", assignedToName: null, assigneeKnown: true });
+  });
+
+  it("distinguishes explicit unassigned (null) from an older backend omitting the field (unknown)", async () => {
+    const unassigned = await verifyTravelCrmLead(
+      BASE,
+      SECRET,
+      "tcrm-xyz",
+      stubFetch(200, { success: true, data: { exists: true, leadId: "tcrm-xyz", assignedToName: null } }),
+    );
+    expect(unassigned).toEqual({ exists: true, leadId: "tcrm-xyz", assignedToName: null, assigneeKnown: true });
+    // Pre-assignee Travel CRM: field absent → unknown (UI: Unavailable),
+    // never a confident unassigned. Existence still verifies fine.
+    const legacy = await verifyTravelCrmLead(
+      BASE,
+      SECRET,
+      "tcrm-xyz",
+      stubFetch(200, { success: true, data: { exists: true, leadId: "tcrm-xyz" } }),
+    );
+    expect(legacy).toEqual({ exists: true, leadId: "tcrm-xyz", assignedToName: null, assigneeKnown: false });
+    // Malformed assignee value is likewise unknown, not an error.
+    const malformed = await verifyTravelCrmLead(
+      BASE,
+      SECRET,
+      "tcrm-xyz",
+      stubFetch(200, { success: true, data: { exists: true, leadId: "tcrm-xyz", assignedToName: 42 } }),
+    );
+    expect(malformed.assigneeKnown).toBe(false);
+    expect(malformed.exists).toBe(true);
   });
 
   it("throws (inconclusive) on 401, timeouts, and unreadable bodies", async () => {

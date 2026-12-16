@@ -26,6 +26,9 @@ const h = vi.hoisted(() => ({
   links: [] as Row[],
   travelLeadPosts: [] as Array<{ url: string; body: unknown }>,
   verifyBehavior: "exists" as "exists" | "missing" | "throw" | "unauthorized",
+  /** Travel CRM `assignedToName` to report; `includeAssigneeField:false` simulates a pre-assignee backend. */
+  assigneeName: "Puru Kashyap" as string | null,
+  includeAssigneeField: true as boolean,
 }));
 
 function statusError(status: number, message: string) {
@@ -113,8 +116,10 @@ function mockTravel() {
         );
       }
       const exists = h.verifyBehavior !== "missing";
+      const data: Record<string, unknown> = { exists, leadId: decodeURIComponent(verifyMatch[1]) };
+      if (h.includeAssigneeField) data.assignedToName = h.assigneeName;
       return new Response(
-        JSON.stringify({ success: true, data: { exists, leadId: decodeURIComponent(verifyMatch[1]) } }),
+        JSON.stringify({ success: true, data }),
         { status: 200 },
       );
     }
@@ -164,6 +169,8 @@ beforeEach(() => {
   h.userId = "user-1";
   h.travelLeadPosts = [];
   h.verifyBehavior = "exists";
+  h.assigneeName = "Puru Kashyap";
+  h.includeAssigneeField = true;
   seed();
   mockTravel();
   vi.stubEnv("TRAVEL_CRM_BASE_URL", BASE);
@@ -204,7 +211,7 @@ describe("GET /api/integrations/travel-crm/leads (read-only status probe)", () =
     expect(h.travelLeadPosts).toHaveLength(0);
   });
 
-  it("reports exists:true for a live link — without creating or duplicating", async () => {
+  it("reports exists:true for a live link with the CURRENT Travel CRM assignee — without creating or duplicating", async () => {
     h.links = [
       {
         id: "link-1",
@@ -222,6 +229,35 @@ describe("GET /api/integrations/travel-crm/leads (read-only status probe)", () =
       exists: true,
       leadId: "tcrm-OLD",
       leadUrl: `${BASE}/queries/tcrm-OLD`,
+      assignedToName: "Puru Kashyap",
+      assignedToState: "assigned",
+    });
+    expect(h.travelLeadPosts).toHaveLength(0);
+  });
+
+  it("reports unassigned only on an explicit Travel CRM null — and unavailable when the field is absent (older backend)", async () => {
+    h.links = [
+      {
+        id: "link-1",
+        account_id: "acct-1",
+        flow_run_id: "run-1",
+        integration_type: "travel-crm",
+        status: "created",
+        external_lead_id: "tcrm-OLD",
+      },
+    ];
+    h.assigneeName = null;
+    const res = await GET(get("?flow_id=flow-1&flow_run_id=run-1"));
+    expect(await res.json()).toMatchObject({
+      success: true, exists: true, assignedToName: null, assignedToState: "unassigned",
+    });
+
+    // Older Travel CRM backend without the field: exists still verifies,
+    // but the assignee is unknown → unavailable, never unassigned.
+    h.includeAssigneeField = false;
+    const res2 = await GET(get("?flow_id=flow-1&flow_run_id=run-1"));
+    expect(await res2.json()).toMatchObject({
+      success: true, exists: true, assignedToName: null, assignedToState: "unavailable",
     });
     expect(h.travelLeadPosts).toHaveLength(0);
   });
