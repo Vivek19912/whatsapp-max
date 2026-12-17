@@ -363,30 +363,43 @@ export function MetaLeadAdsSettings({
       return;
     }
     void act("load-forms", async () => {
-      await readJson(
+      const json = (await readJson(
         await fetch("/api/integrations/meta-lead-ads/forms", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ page_id: targetPage }),
         }),
-      );
-      toast.success("Forms loaded from Meta.");
+      )) as { ok?: boolean; partial?: boolean; failedCount?: number };
+      if (json.partial) {
+        const failed = typeof json.failedCount === "number" ? json.failedCount : 0;
+        toast.warning(
+          `Some forms couldn't sync (${failed} failed). Saved forms and settings were kept — click Load My Forms to retry.`,
+        );
+      } else {
+        toast.success("Forms loaded from Meta.");
+      }
       await load();
     });
   }
 
-  function loadFormsForPages(pageIds: string[]) {
-    return Promise.all(
+  async function loadFormsForPages(pageIds: string[]) {
+    const results = await Promise.all(
       pageIds.map(async (targetPage) => {
-        await readJson(
+        const json = (await readJson(
           await fetch("/api/integrations/meta-lead-ads/forms", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ page_id: targetPage }),
           }),
-        );
+        )) as { partial?: boolean; failedCount?: number };
+        return json;
       }),
     );
+    const failedCount = results.reduce(
+      (sum, r) => sum + (r.partial && typeof r.failedCount === "number" ? r.failedCount : 0),
+      0,
+    );
+    return { partial: failedCount > 0, failedCount };
   }
 
   function toggleOAuthPage(pageId: string, checked: boolean) {
@@ -422,10 +435,16 @@ export function MetaLeadAdsSettings({
       const failed = pages.filter((page) => !page.ok);
       if (succeeded.length > 0) {
         try {
-          await loadFormsForPages(succeeded.map((page) => page.pageId));
-          toast.success(
-            `Connected ${succeeded.length} Page${succeeded.length === 1 ? "" : "s"}. Forms were loaded; enable the forms to import.`,
-          );
+          const loaded = await loadFormsForPages(succeeded.map((page) => page.pageId));
+          if (loaded.partial) {
+            toast.warning(
+              `Connected ${succeeded.length} Page${succeeded.length === 1 ? "" : "s"}. ${loaded.failedCount} form${loaded.failedCount === 1 ? "" : "s"} couldn't sync — open Instant Forms and click Load My Forms to retry.`,
+            );
+          } else {
+            toast.success(
+              `Connected ${succeeded.length} Page${succeeded.length === 1 ? "" : "s"}. Forms were loaded; enable the forms to import.`,
+            );
+          }
         } catch {
           toast.success(
             `Connected ${succeeded.length} Page${succeeded.length === 1 ? "" : "s"}. Open Instant Forms and click Load My Forms.`,

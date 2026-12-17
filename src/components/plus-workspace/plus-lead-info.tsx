@@ -80,7 +80,7 @@ export function PlusLeadInfo({ lead, onCall }: { lead: Lead; onCall: () => void 
   const entries = Object.entries(lead.answers).filter(([, v]) => v !== null && v !== '');
 
   return (
-    <div className="space-y-4 p-4 sm:p-5">
+    <div className="flex min-h-full flex-col gap-4 p-4 sm:p-5">
       {/* Contact priority block: name + number first, campaign as context. */}
       <div className="min-w-0 rounded-xl border border-border bg-muted/40 p-3.5">
         <p className="truncate text-lg leading-snug font-semibold break-words">{lead.name ?? 'Unknown contact'}</p>
@@ -140,7 +140,7 @@ export function PlusLeadInfo({ lead, onCall }: { lead: Lead; onCall: () => void 
       </section>
 
       {/* Sticky Call Now */}
-      <div className="sticky bottom-0 -mx-4 border-t border-border bg-background/95 px-4 py-3 backdrop-blur [padding-bottom:calc(0.75rem+env(safe-area-inset-bottom))] sm:-mx-5 sm:px-5">
+      <div className="sticky bottom-0 mt-auto -mx-4 border-t border-border bg-background/95 px-4 py-3 backdrop-blur [padding-bottom:calc(0.75rem+env(safe-area-inset-bottom))] sm:-mx-5 sm:px-5">
         <Button className="min-h-[44px] w-full" onClick={callNow} disabled={calling || !lead.phone}>
           <Phone className="size-4" /> {calling ? 'Queueing…' : 'Call Now'}
         </Button>

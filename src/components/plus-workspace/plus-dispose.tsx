@@ -167,7 +167,7 @@ export function PlusDispose({
   void contactId;
 
   return (
-    <div className="w-full space-y-5 p-4 sm:p-5">
+    <div className="flex min-h-full w-full flex-col gap-5 p-4 sm:p-5">
       {/* Outcome — selectable cards with subtle accents (values unchanged). */}
       <div className="space-y-3">
         <p className="text-sm font-medium">Was call connected?</p>
@@ -394,7 +394,7 @@ export function PlusDispose({
 
       {error ? <p className="text-sm text-destructive" role="alert">{error}</p> : null}
 
-      <div className="sticky bottom-0 -mx-4 border-t border-border bg-background/95 px-4 py-3 backdrop-blur [padding-bottom:calc(0.75rem+env(safe-area-inset-bottom))] sm:-mx-5 sm:px-5">
+      <div className="sticky bottom-0 mt-auto -mx-4 border-t border-border bg-background/95 px-4 py-3 backdrop-blur [padding-bottom:calc(0.75rem+env(safe-area-inset-bottom))] sm:-mx-5 sm:px-5">
         <Button className="min-h-[44px] w-full" disabled={!outcome || submitting} onClick={submit}>
           {submitting ? (
             <>

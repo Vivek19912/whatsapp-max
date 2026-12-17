@@ -44,6 +44,17 @@ export interface GraphRequestOptions {
   maxAttempts?: number;
   /** Base backoff in ms (default 500); tests pass 0. */
   backoffBaseMs?: number;
+  /**
+   * Per-attempt fetch timeout in ms (opt-in; unset = no timeout, the
+   * legacy behavior ingestion relies on). Load My Forms passes 15s so a
+   * single hung Meta call can never hold a dashboard request hostage.
+   */
+  timeoutMs?: number;
+  /**
+   * Overall deadline across all attempts in ms (opt-in). Retries stop
+   * once the deadline passes; sleeps are capped to the remaining budget.
+   */
+  deadlineMs?: number;
   /** Injectable fetch for tests. */
   fetchImpl?: typeof fetch;
 }
@@ -81,6 +92,8 @@ export async function graphRequest<T = Record<string, unknown>>(
     config,
     maxAttempts = 3,
     backoffBaseMs = 500,
+    timeoutMs,
+    deadlineMs,
     fetchImpl = fetch,
   } = options;
 
@@ -97,19 +110,39 @@ export async function graphRequest<T = Record<string, unknown>>(
   }
 
   let lastError: MetaGraphError | null = null;
+  const deadlineAt = deadlineMs != null && deadlineMs > 0 ? Date.now() + deadlineMs : null;
   for (let attempt = 1; attempt <= Math.max(1, maxAttempts); attempt++) {
+    if (deadlineAt !== null && Date.now() >= deadlineAt) break;
     let res: Response;
     try {
-      res = await fetchImpl(url.toString(), { method });
+      const remainingMs = deadlineAt !== null ? deadlineAt - Date.now() : null;
+      const attemptTimeoutMs =
+        timeoutMs != null && timeoutMs > 0
+          ? remainingMs !== null
+            ? Math.min(timeoutMs, remainingMs)
+            : timeoutMs
+          : null;
+      res = await fetchImpl(url.toString(), {
+        method,
+        ...(attemptTimeoutMs !== null && attemptTimeoutMs > 0
+          ? { signal: AbortSignal.timeout(attemptTimeoutMs) }
+          : {}),
+      });
     } catch (err) {
-      // Network failure — retry within bounds.
+      // Network failure or per-attempt timeout — retry within bounds.
       lastError = new MetaGraphError({
         code: "graph_error",
-        message: "Could not reach the Meta Graph API.",
+        message:
+          err instanceof Error && err.name === "TimeoutError"
+            ? "Meta Graph request timed out."
+            : "Could not reach the Meta Graph API.",
         graphStatus: undefined,
       });
       if (attempt < maxAttempts) {
-        await sleep(Math.min(backoffBaseMs * 2 ** (attempt - 1), MAX_BACKOFF_MS));
+        const backoff = Math.min(backoffBaseMs * 2 ** (attempt - 1), MAX_BACKOFF_MS);
+        const budgetLeft = deadlineAt !== null ? deadlineAt - Date.now() : backoff;
+        if (budgetLeft <= 0) break;
+        await sleep(Math.min(backoff, budgetLeft));
         continue;
       }
       void err;
@@ -162,7 +195,10 @@ export async function graphRequest<T = Record<string, unknown>>(
     });
 
     if (retryable && attempt < maxAttempts) {
-      await sleep(Math.min(backoffBaseMs * 2 ** (attempt - 1), MAX_BACKOFF_MS));
+      const backoff = Math.min(backoffBaseMs * 2 ** (attempt - 1), MAX_BACKOFF_MS);
+      const budgetLeft = deadlineAt !== null ? deadlineAt - Date.now() : backoff;
+      if (budgetLeft <= 0) break;
+      await sleep(Math.min(backoff, budgetLeft));
       continue;
     }
     break;
@@ -249,11 +285,22 @@ export async function listForms(
   pageId: string,
   opts: Partial<GraphRequestOptions> & { maxPages?: number } = {},
 ): Promise<MetaForm[]> {
-  const { maxPages = 10, ...rest } = opts;
+  const { maxPages = 10, deadlineMs: overallDeadlineMs, ...rest } = opts;
+  const listStartedAt = Date.now();
   const forms: MetaForm[] = [];
   let after: string | null = null;
 
   for (let page = 0; page < Math.max(1, maxPages); page += 1) {
+    // Overall listing deadline (opt-in): remaining budget per page call;
+    // exceeding it fails the listing honestly instead of truncating silently.
+    let pageDeadlineMs = overallDeadlineMs;
+    if (overallDeadlineMs != null && overallDeadlineMs > 0) {
+      const remaining = overallDeadlineMs - (Date.now() - listStartedAt);
+      if (remaining <= 0) {
+        throw new MetaGraphError({ code: "graph_error", message: "Meta Graph request timed out." });
+      }
+      pageDeadlineMs = remaining;
+    }
     const data: {
       data?: MetaForm[];
       paging?: { cursors?: { after?: string }; next?: string };
@@ -265,6 +312,7 @@ export async function listForms(
       token: pageToken,
       params: { fields: "id,name,status,locale", limit: 100, after: after ?? undefined },
       ...rest,
+      ...(pageDeadlineMs != null ? { deadlineMs: pageDeadlineMs } : {}),
     });
 
     const batch: MetaForm[] = data.data ?? [];

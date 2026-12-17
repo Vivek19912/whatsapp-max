@@ -236,3 +236,56 @@ describe("graphRequest — error status classification", () => {
     ).rejects.toMatchObject({ code: "rate_limited", status: 429 });
   });
 });
+
+describe("graphRequest — opt-in per-attempt timeout + overall deadline", () => {
+  function hangingFetch() {
+    return vi.fn(async (_url: string, init?: RequestInit) => {
+      const signal = init?.signal;
+      await new Promise<never>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          reject(Object.assign(new Error("timed out"), { name: "TimeoutError" }));
+        });
+      });
+      return jsonResponse({});
+    }) as unknown as typeof fetch;
+  }
+
+  it("aborts a hung request at timeoutMs and retries within bounds", async () => {
+    const fetchImpl = hangingFetch();
+    const t0 = Date.now();
+    await expect(
+      getPage(CONFIG, "tok", "P1", {
+        fetchImpl,
+        timeoutMs: 30,
+        maxAttempts: 2,
+        backoffBaseMs: 0,
+      }),
+    ).rejects.toMatchObject({ message: "Meta Graph request timed out." });
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
+
+  it("stops retrying once the overall deadline passes", async () => {
+    const fetchImpl = hangingFetch();
+    await expect(
+      getPage(CONFIG, "tok", "P1", {
+        fetchImpl,
+        timeoutMs: 20,
+        deadlineMs: 45,
+        maxAttempts: 10,
+        backoffBaseMs: 5,
+      }),
+    ).rejects.toMatchObject({ message: "Meta Graph request timed out." });
+    // Deadline caps total attempts well below maxAttempts=10.
+    expect(vi.mocked(fetchImpl).mock.calls.length).toBeLessThan(4);
+  });
+
+  it("sends NO signal by default (legacy ingestion behavior unchanged)", async () => {
+    let seenSignal: unknown = "unset";
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      seenSignal = init?.signal ?? null;
+      return jsonResponse({ id: "P1" });
+    }) as unknown as typeof fetch;
+    await getPage(CONFIG, "tok", "P1", { fetchImpl });
+    expect(seenSignal).toBeNull();
+  });
+});

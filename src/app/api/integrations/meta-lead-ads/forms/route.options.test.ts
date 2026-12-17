@@ -19,7 +19,9 @@ const h = vi.hoisted(() => ({
 }));
 
 function matches(rows: Row[], filters: Array<[string, unknown]>) {
-  return rows.filter((r) => filters.every(([c, v]) => r[c] === v));
+  return rows.filter((r) =>
+    filters.every(([c, v]) => (Array.isArray(v) ? v.includes(r[c]) : r[c] === v)),
+  );
 }
 
 function table(name: string): Row[] {
@@ -43,7 +45,26 @@ function builder(tableName: string) {
       filters.push([col, val]);
       return b;
     },
+    in: (col: string, vals: unknown[]) => {
+      filters.push([col, vals]);
+      return b;
+    },
     order: () => b,
+    upsert: async (rows: Row[], opts?: { onConflict?: string }) => {
+      const keys = String(opts?.onConflict ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const row of rows) {
+        const existing =
+          keys.length > 0
+            ? table(tableName).find((r) => keys.every((k) => r[k] === row[k]))
+            : undefined;
+        if (existing) Object.assign(existing, row);
+        else table(tableName).push({ questions: [], enabled: false, id: `row-${table(tableName).length + 1}`, ...row });
+      }
+      return { data: null, error: null };
+    },
     maybeSingle: async () => {
       applyPending();
       return { data: matched()[0] ?? null, error: null };
@@ -201,12 +222,15 @@ describe("POST /forms — option metadata refresh", () => {
     });
   });
 
-  it("a per-form Meta failure does not break the rest of the list", async () => {
+  it("a per-form Meta failure does not break the rest of the list (reported partial, not complete success)", async () => {
     h.detailErrorFor.add("F1");
 
     const res = await POST(post({ page_id: "1029384756" }));
-    expect(res.status).toBe(200);
-    const json = (await res.json()) as { forms: Array<{ formId: string }> };
+    expect(res.status).toBe(207);
+    const json = (await res.json()) as { ok: boolean; partial: boolean; failedFormIds: string[]; forms: Array<{ formId: string }> };
+    expect(json.ok).toBe(false);
+    expect(json.partial).toBe(true);
+    expect(json.failedFormIds).toEqual(["F1"]);
     expect(json.forms.map((f) => f.formId).sort()).toEqual(["F1", "F2"]);
     // F2 still got its options.
     const f2 = h.forms.find((f) => f.form_id === "F2");
