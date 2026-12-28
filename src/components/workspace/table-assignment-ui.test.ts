@@ -1207,6 +1207,42 @@ describe("Include Complete Lead Details (Meta tables, table-level, default OFF)"
     expect(detail.buttons).toEqual([
       { type: "URL", text: "View Lead Details", url: "https://leadfix.in/lead-details/{{1}}" },
     ]);
+    // OFF + dynamic URL button template can never send -> rejected
+    // at save time (regression: prod row stranded exactly here).
+    const offProblem = validateNotifyStep({
+      notifyEnabled: true,
+      templateName: "linktpl",
+      templateLanguage: "en_US",
+      templateStale: false,
+      drafts,
+      rosterEmailFor: () => "",
+      checkSequences: false,
+      includeCompleteDetails: false,
+      isMetaTable: true,
+      templateBodyTextFor: (name) =>
+        name === "linktpl" ? "Lead Name: {{1}} Phone Number: {{2}}" : null,
+      templateButtonsFor: linkButtonsFor,
+      appOrigin: "https://leadfix.in",
+    });
+    expect(offProblem).toContain("dynamic URL button");
+    expect(offProblem).toContain("Include Complete Lead Details");
+    // OFF + plain templates (no buttons) stays valid.
+    expect(
+      validateNotifyStep({
+        notifyEnabled: true,
+        templateName: "legacy",
+        templateLanguage: "en_US",
+        templateStale: false,
+        drafts,
+        rosterEmailFor: () => "",
+        checkSequences: false,
+        includeCompleteDetails: false,
+        isMetaTable: true,
+        templateBodyTextFor: (name) => bodies[name] ?? null,
+        templateButtonsFor: () => [],
+        appOrigin: "https://leadfix.in",
+      }),
+    ).toBeNull();
     // Details on with every WhatsApp switch off -> actionable error.
     expect(
       validateNotifyStep({

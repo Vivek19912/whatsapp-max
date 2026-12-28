@@ -20,15 +20,17 @@ import { WEBSITE_DOMAIN } from "@/lib/site";
 export const LEAD_DETAILS_PATH_PREFIX = "/lead-details/";
 
 /**
- * Configured Leadfix app origin for server-side validation:
- * NEXT_PUBLIC_APP_URL when set, else the canonical site domain.
- * (Prod must set NEXT_PUBLIC_APP_URL to the serving origin,
- * e.g. https://leadfix.in, or link templates on that origin
- * will fail validation and fall back to inline mode.)
+ * Configured Leadfix app origin for server-side validation.
+ * The codebase's canonical public-URL env var is
+ * NEXT_PUBLIC_SITE_URL (see lib/meta-lead-ads/oauth.ts et al.);
+ * NEXT_PUBLIC_APP_URL is accepted as an override when set.
+ * Falls back to the canonical site domain last.
  */
 export function configuredAppOrigin(): string {
-  const envOrigin = (process.env.NEXT_PUBLIC_APP_URL ?? "").trim();
-  const base = envOrigin !== "" ? envOrigin : WEBSITE_DOMAIN;
+  const explicit =
+    (process.env.NEXT_PUBLIC_APP_URL ?? "").trim() ||
+    (process.env.NEXT_PUBLIC_SITE_URL ?? "").trim();
+  const base = explicit !== "" ? explicit : WEBSITE_DOMAIN;
   return base.replace(/\/+$/, "");
 }
 

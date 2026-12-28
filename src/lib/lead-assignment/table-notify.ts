@@ -1146,6 +1146,14 @@ function buildAssignmentBodyValues(
       // caller's buttonParams; every other dynamic URL button
       // still has no assignment-time value.
       if (linkMode && idx === linkButtonIndex) return;
+      if (!detailsOn && btn.url.includes("/lead-details/")) {
+        // The lead-details button specifically: its token is only
+        // minted when the table opted into complete lead details,
+        // so an OFF row carrying this template can never send.
+        throw new Error(
+          `Template ${label} cannot be sent: its View Lead Details URL button needs a token that is only generated when Include Complete Lead Details is enabled for this table. Turn on Include Complete Lead Details, or choose a template without a dynamic URL button.`,
+        );
+      }
       throw new Error(
         `Template ${label} cannot be sent: a URL button needs a variable value that assignment notifications do not provide. Choose a template without URL-button variables.`,
       );

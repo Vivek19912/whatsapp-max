@@ -1837,6 +1837,47 @@ describe("buildAssignmentBodyParams", () => {
     }
   });
 
+  it("setting OFF with a lead-details button: error names the fix (regression)", () => {
+    // Prod incident: a queued row enqueued while the toggle was
+    // OFF against the link template failed exactly here, with no
+    // token ever generated. The message must say what to change.
+    expect(() =>
+      buildAssignmentSendParams(
+        tpl("Lead Name: {{1}} Phone Number: {{2}}", {
+          buttons: [
+            { type: "URL", text: "View Lead Details", url: "https://leadfix.in/lead-details/{{1}}" },
+          ],
+        }),
+        "t",
+        "en_US",
+        "Asha",
+        "+15550001111",
+        null,
+        "https://leadfix.in",
+      ),
+    ).toThrow(/Include Complete Lead Details/);
+  });
+
+  it("resolves the leadfix.in origin from NEXT_PUBLIC_SITE_URL when APP_URL is unset", () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "");
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://leadfix.in");
+    const out = buildAssignmentSendParams(
+      tpl("{{1}} {{2}}", {
+        buttons: [
+          { type: "URL", text: "View Lead Details", url: "https://leadfix.in/lead-details/{{1}}" },
+        ],
+      }),
+      "t",
+      "en_US",
+      "Asha",
+      "+15550001111",
+      "City: Goa",
+    );
+    expect(out.linkButtonIndex).toBe(0);
+    expect(out.body).toEqual(["Asha", "+15550001111"]);
+    vi.unstubAllEnvs();
+  });
+
   it("setting OFF: dynamic URL buttons still rejected (no token is ever minted)", () => {
     // A link template cannot be sent with the feature off: Meta
     // requires a value for its dynamic URL suffix and OFF means

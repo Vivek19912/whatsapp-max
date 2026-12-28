@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   detailLinkExpiresAt,
@@ -12,9 +12,12 @@ import {
   type DetailLinkRow,
 } from "./detail-link";
 import {
+  configuredAppOrigin,
   findLeadDetailsButtonIndex,
   isValidLeadDetailsButtonUrl,
 } from "./detail-link-url";
+
+afterEach(() => vi.unstubAllEnvs());
 
 const ORIGIN = "https://leadfix.in";
 
@@ -79,6 +82,21 @@ describe("lead-details URL button validation", () => {
     for (const u of bad) {
       expect(findLeadDetailsButtonIndex(url(u), ORIGIN), u).toBeNull();
     }
+  });
+
+  it("configuredAppOrigin prefers APP_URL, then the canonical SITE_URL var", () => {
+    // Regression: production sets NEXT_PUBLIC_SITE_URL (the
+    // codebase-wide canonical var), not NEXT_PUBLIC_APP_URL.
+    // Reading only APP_URL fell back to the marketing domain and
+    // every leadfix.in link template failed origin validation.
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "");
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://leadfix.in");
+    expect(configuredAppOrigin()).toBe("https://leadfix.in");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.example.test/");
+    expect(configuredAppOrigin()).toBe("https://app.example.test");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "");
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "");
+    expect(configuredAppOrigin()).toBe("https://interscalechat.co.in");
   });
 
   it("path-only mode (empty origin) still requires https lead-details path", () => {

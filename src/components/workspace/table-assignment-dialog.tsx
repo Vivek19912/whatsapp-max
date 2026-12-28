@@ -718,6 +718,52 @@ export function validateNotifyStep(args: {
       appOrigin: args.appOrigin,
     });
     if (problem) return problem;
+  } else if (
+    args.includeCompleteDetails !== true &&
+    args.isMetaTable === true &&
+    args.templateButtonsFor
+  ) {
+    // OFF + a dynamic URL button can never send (Meta requires a
+    // value for the suffix and no token is minted while OFF), so
+    // saving that combination would strand every alert. Reject
+    // it per effective recipient template, same inheritance as
+    // the ON validation. Unknown buttons skip (send-time guards).
+    const tableName = args.templateName.trim();
+    const tableLanguage = args.templateLanguage?.trim() || "en_US";
+    const hasDynamicUrl = (
+      name: string,
+      language: string,
+    ): boolean => {
+      const buttons = args.templateButtonsFor?.(name, language);
+      if (!buttons) return false;
+      return buttons.some(
+        (b) =>
+          b.type.toUpperCase() === "URL" &&
+          templateBodyVariableIndices(b.url ?? "").length > 0,
+      );
+    };
+    for (const d of args.drafts) {
+      const draft = d as NotifyStepDraft & { notify_whatsapp?: unknown };
+      if (draft.notify_whatsapp !== true) continue;
+      const person = d.display_name.trim() || "Unnamed assignee";
+      const effective: Array<{ label: string; name: string; language: string }> = [];
+      if (d.phone.trim() !== "" && tableName !== "") {
+        effective.push({ label: `${person} (primary number)`, name: tableName, language: tableLanguage });
+      }
+      for (const n of d.whatsapp_numbers ?? []) {
+        const overrideName = (n.template_name ?? "").trim();
+        effective.push({
+          label: `${person} (${n.phone.trim() || "extra number"})`,
+          name: overrideName === "" ? tableName : overrideName,
+          language: (overrideName === "" ? tableLanguage : (n.template_language ?? "").trim()) || "en_US",
+        });
+      }
+      for (const e of effective) {
+        if (e.name !== "" && hasDynamicUrl(e.name, e.language)) {
+          return `${e.label}: template "${e.name}" (${e.language}) has a dynamic URL button, which needs Include Complete Lead Details turned ON to send. Turn it on for this table, or choose a template without a dynamic URL button for this number.`;
+        }
+      }
+    }
   }
   for (const d of args.drafts) {
     const name = d.display_name.trim() || "Unnamed assignee";
@@ -2797,6 +2843,25 @@ export function TableAssignmentDialog({
                             — it needs either a {"{{3}}"} details variable or a
                             dynamic View Lead Details button pointing at this app.
                             Choose a compatible template, or turn this off.
+                          </p>
+                        ) : null}
+                        {!includeCompleteDetails &&
+                        templateKey !== "" &&
+                        (() => {
+                          const detail = templateDetails.get(templateKey);
+                          return (
+                            detail?.buttons?.some(
+                              (b) =>
+                                b.type.toUpperCase() === "URL" &&
+                                templateBodyVariableIndices(b.url ?? "").length > 0,
+                            ) ?? false
+                          );
+                        })() ? (
+                          <p role="alert" className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                            The selected template has a dynamic URL button, which
+                            can only send when Include Complete Lead Details is on.
+                            Turn it on, or choose a template without a dynamic URL
+                            button.
                           </p>
                         ) : null}
                       </div>
