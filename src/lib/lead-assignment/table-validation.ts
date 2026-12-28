@@ -78,6 +78,8 @@ export interface TableConfigInput {
   timezone?: unknown;
   whatsapp_template_name?: unknown;
   whatsapp_template_language?: unknown;
+  /** Opt-in: append answered form questions via template {{3}}. Absent = OFF. */
+  include_complete_lead_details?: unknown;
   assignees?: unknown;
 }
 
@@ -87,6 +89,7 @@ export interface ValidTableConfig {
   timezone: string;
   whatsapp_template_name: string | null;
   whatsapp_template_language: string;
+  include_complete_lead_details: boolean;
   assignees: ValidTableAssignee[];
 }
 
@@ -436,6 +439,9 @@ export function validateTableConfig(input: TableConfigInput): ValidTableConfig {
   const templateName = cleanOptionalString(input.whatsapp_template_name, 120);
   const templateLanguage =
     cleanOptionalString(input.whatsapp_template_language, 32) ?? "en_US";
+  // Strict opt-in, same discipline as the per-assignee toggles: only
+  // an explicitly saved `true` turns complete lead details on.
+  const includeCompleteLeadDetails = input.include_complete_lead_details === true;
 
   if (!Array.isArray(input.assignees) || input.assignees.length === 0) {
     // An empty roster is a valid saved configuration in both modes
@@ -451,6 +457,7 @@ export function validateTableConfig(input: TableConfigInput): ValidTableConfig {
       timezone: timezoneRaw,
       whatsapp_template_name: templateName,
       whatsapp_template_language: templateLanguage,
+      include_complete_lead_details: includeCompleteLeadDetails,
       assignees: [],
     };
   }
@@ -493,6 +500,7 @@ export function validateTableConfig(input: TableConfigInput): ValidTableConfig {
     timezone: timezoneRaw,
     whatsapp_template_name: templateName,
     whatsapp_template_language: templateLanguage,
+    include_complete_lead_details: includeCompleteLeadDetails,
     assignees,
   };
 }

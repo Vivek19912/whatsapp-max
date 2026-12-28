@@ -125,6 +125,7 @@ export async function GET(_request: Request, { params }: Ctx) {
         timezone: detail.timezone,
         whatsapp_template_name: privileged ? detail.whatsapp_template_name : null,
         whatsapp_template_language: detail.whatsapp_template_language,
+        include_complete_lead_details: detail.include_complete_lead_details === true,
       },
       assignees: availability,
     });
@@ -155,6 +156,7 @@ export async function PUT(request: Request, { params }: Ctx) {
         timezone: body.timezone,
         whatsapp_template_name: body.whatsapp_template_name,
         whatsapp_template_language: body.whatsapp_template_language,
+        include_complete_lead_details: body.include_complete_lead_details,
         assignees: body.assignees,
       },
     });
@@ -179,6 +181,7 @@ function serializeDetail(detail: TableConfigDetail) {
     timezone: detail.timezone,
     whatsapp_template_name: detail.whatsapp_template_name,
     whatsapp_template_language: detail.whatsapp_template_language,
+    include_complete_lead_details: detail.include_complete_lead_details === true,
     assignees: detail.assignees,
   };
 }

@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   runs: [] as Array<Record<string, unknown>>,
   contacts: [] as Array<Record<string, unknown>>,
   forms: [] as Array<Record<string, unknown>>,
+  submissions: [] as Array<Record<string, unknown>>,
   sentEmails: [] as Array<Record<string, unknown>>,
   sentWhatsapp: [] as Array<Record<string, unknown>>,
   emailThrows: false,
@@ -50,6 +51,7 @@ function tableRows(table: string): Array<Record<string, unknown>> {
     case "flow_runs": return h.runs;
     case "contacts": return h.contacts;
     case "meta_lead_forms": return h.forms;
+    case "meta_lead_submissions": return h.submissions;
     default: return [];
   }
 }
@@ -174,6 +176,7 @@ const DETAIL: TableConfigDetail = {
   timezone: "UTC",
   whatsapp_template_name: "new_lead_assigned",
   whatsapp_template_language: "en_US",
+  include_complete_lead_details: false,
   assignees: [],
 };
 
@@ -209,6 +212,7 @@ beforeEach(() => {
   h.runs = [];
   h.contacts = [];
   h.forms = [];
+  h.submissions = [];
   h.sentEmails = [];
   h.sentWhatsapp = [];
   h.emailThrows = false;
@@ -342,6 +346,64 @@ describe("lead snapshot resolution at enqueue time", () => {
     expect(whatsapp.lead_phone).toBe("+919876543210");
   });
 
+  it("captures the complete-details snapshot at enqueue when enabled", async () => {
+    const db = fakeSupabase();
+    seedRun({
+      contact_id: null,
+      vars: { full_name: "Mukesh", phone_number: "+919876543210" },
+    });
+    h.forms = [
+      {
+        id: "formdb-1",
+        account_id: "acct-1",
+        form_name: "Travel Form",
+        questions: [
+          { key: "full_name", label: "Full Name", type: "FULL_NAME", options: [] },
+          { key: "phone_number", label: "Phone Number", type: "PHONE_NUMBER", options: [] },
+          { key: "travel_destination", label: "Travel destination", type: null, options: [] },
+          { key: "travel_month", label: "Travel month", type: null, options: [] },
+        ],
+      },
+    ];
+    h.submissions = [
+      {
+        account_id: "acct-1",
+        flow_run_id: "run-9",
+        answers: { travel_destination: "Goa" },
+        field_data: [
+          { name: "full_name", values: ["Mukesh"] },
+          { name: "phone_number", values: ["+919876543210"] },
+          { name: "travel_destination", values: ["Bali"] },
+          { name: "travel_month", values: [""] },
+        ],
+      },
+    ];
+    await enqueueTableAssignmentNotifications(db as never, {
+      accountId: "acct-1",
+      detail: { ...META_DETAIL, include_complete_lead_details: true },
+      assignee: internalAssignee(),
+      runId: "run-9",
+      formId: "formdb-1",
+    });
+    const whatsapp = h.notifications.find((n) => n.channel === "whatsapp")!;
+    // Raw field_data wins over the normalized answers fallback.
+    expect(whatsapp.lead_details).toBe("Travel destination: Bali");
+  });
+
+  it("stores no snapshot when complete details are off", async () => {
+    const db = fakeSupabase();
+    seedRun({ vars: { full_name: "Mukesh", phone_number: "+919876543210", city: "Goa" } });
+    await enqueueTableAssignmentNotifications(db as never, {
+      accountId: "acct-1",
+      detail: META_DETAIL,
+      assignee: internalAssignee(),
+      runId: "run-9",
+      formId: "formdb-1",
+    });
+    const whatsapp = h.notifications.find((n) => n.channel === "whatsapp")!;
+    expect(whatsapp.lead_details ?? null).toBeNull();
+  });
+
   it("prefers the contact row and fills gaps from answers", async () => {
     const db = fakeSupabase();
     h.contacts = [{ id: "c-1", account_id: "acct-1", name: "", phone: "+15550001111", email: null }];
@@ -454,6 +516,66 @@ describe("lead snapshot resolution at enqueue time", () => {
       to: "15550001111",
       templateName: "new_lead_notification",
       messageParams: { body: ["Mukesh", "+919876543210"] },
+    });
+  });
+
+  it("sends {{1}} {{2}} {{3}} end to end from the enqueue snapshot", async () => {
+    const db = fakeSupabase();
+    h.whatsappConfigs = [
+      { account_id: "acct-1", access_token: encrypt("token-1"), phone_number_id: "pn-1" },
+    ];
+    h.templates = [
+      {
+        account_id: "acct-1",
+        name: "new_lead_with_details",
+        language: "en_US",
+        status: "APPROVED",
+        body_text: "Name: {{1}} Phone: {{2}} Details: {{3}}",
+      },
+    ];
+    seedRun({
+      vars: {
+        full_name: "Mukesh",
+        phone_number: "+919876543210",
+        travel_destination: "Bali",
+      },
+    });
+    h.forms = [
+      {
+        id: "formdb-1",
+        account_id: "acct-1",
+        form_name: "Travel Form",
+        questions: [
+          { key: "full_name", label: "Full Name", type: "FULL_NAME", options: [] },
+          { key: "phone_number", label: "Phone Number", type: "PHONE_NUMBER", options: [] },
+          { key: "travel_destination", label: "Travel destination", type: null, options: [] },
+        ],
+      },
+    ];
+    await enqueueTableAssignmentNotifications(db as never, {
+      accountId: "acct-1",
+      detail: {
+        ...META_DETAIL,
+        include_complete_lead_details: true,
+        whatsapp_template_name: "new_lead_with_details",
+        whatsapp_template_language: "en_US",
+      },
+      assignee: internalAssignee({ email: null, notify_email: false }),
+      runId: "run-9",
+      formId: "formdb-1",
+    });
+    for (const n of h.notifications) {
+      if (n.status == null) n.status = "queued";
+      if (typeof n.attempt !== "number") n.attempt = 0;
+    }
+    const result = await drainTableAssignmentNotifications(db as never);
+    expect(result).toMatchObject({ sent: 1, failed: 0 });
+    expect(h.sentWhatsapp).toHaveLength(1);
+    expect(h.sentWhatsapp[0]).toMatchObject({
+      templateName: "new_lead_with_details",
+      messageParams: {
+        body: ["Mukesh", "+919876543210", "Travel destination: Bali"],
+      },
     });
   });
 });
@@ -655,6 +777,40 @@ describe("drainTableAssignmentNotifications", () => {
     const result = await drainTableAssignmentNotifications(db as never);
     expect(result).toMatchObject({ sent: 1, failed: 0 });
     expect(h.sentWhatsapp[0]).toMatchObject({ messageParams: { body: [] } });
+  });
+
+  it("fails terminally (never sends) when details are on but the template has no {{3}}", async () => {
+    const db = fakeSupabase();
+    h.whatsappConfigs = [
+      { account_id: "acct-1", access_token: encrypt("token-1"), phone_number_id: "pn-1" },
+    ];
+    h.templates = [
+      {
+        account_id: "acct-1",
+        name: "new_lead_notification",
+        language: "en_US",
+        status: "APPROVED",
+        body_text: "Lead Name: {{1}} Phone Number: {{2}}",
+      },
+    ];
+    queued({
+      channel: "whatsapp",
+      assignee_id: "assignee-ext",
+      to_phone: "+15551234567",
+      flow_run_id: "run-1",
+      template_name: "new_lead_notification",
+      template_language: "en_US",
+      lead_name: "Asha",
+      lead_phone: "+919876543210",
+      lead_details: "Travel destination: Bali",
+    });
+    const result = await drainTableAssignmentNotifications(db as never);
+    expect(result).toMatchObject({ sent: 0, failed: 1 });
+    expect(h.sentWhatsapp).toHaveLength(0);
+    expect(h.notifications[0].status).toBe("failed");
+    expect(String(h.notifications[0].last_error)).toContain("complete lead details");
+    // Terminal: no retry scheduled.
+    expect(h.notifications[0].next_attempt_at).toBeNull();
   });
 
   it("fails terminally before Meta when the lead phone is missing for {{2}}", async () => {
@@ -1205,5 +1361,77 @@ describe("buildAssignmentBodyParams", () => {
         "+15550001111",
       ),
     ).toThrow(/button/);
+  });
+
+  it("maps {{3}} to the details snapshot when complete details are on", () => {
+    expect(
+      buildAssignmentBodyParams(
+        tpl("Name: {{1}} Phone: {{2}} Details: {{3}}"),
+        "t",
+        "en_US",
+        "Rahul Sharma",
+        "+919876543210",
+        "Travel destination: Bali\nDeparture city: Lucknow",
+      ),
+    ).toEqual([
+      "Rahul Sharma",
+      "+919876543210",
+      "Travel destination: Bali\nDeparture city: Lucknow",
+    ]);
+  });
+
+  it("keeps legacy behaviour when details are off (null/undefined)", () => {
+    expect(
+      buildAssignmentBodyParams(tpl("{{1}} {{2}}"), "t", "en_US", "Asha", "+15550001111", null),
+    ).toEqual(["Asha", "+15550001111"]);
+    // A three-variable template is still rejected when off.
+    expect(() =>
+      buildAssignmentBodyParams(
+        tpl("{{1}} {{2}} {{3}}"),
+        "t",
+        "en_US",
+        "Asha",
+        "+15550001111",
+        null,
+      ),
+    ).toThrow(/cannot be sent/);
+  });
+
+  it("rejects incompatible templates when details are on instead of dropping them", () => {
+    // Two-variable template + details on → loud terminal error.
+    expect(() =>
+      buildAssignmentBodyParams(
+        tpl("{{1}} {{2}}"),
+        "t",
+        "en_US",
+        "Asha",
+        "+15550001111",
+        "City: Goa",
+      ),
+    ).toThrow(/cannot be sent with complete lead details/);
+    // {{4}} has no value even when on.
+    expect(() =>
+      buildAssignmentBodyParams(
+        tpl("{{1}} {{2}} {{3}} {{4}}"),
+        "t",
+        "en_US",
+        "Asha",
+        "+15550001111",
+        "City: Goa",
+      ),
+    ).toThrow(/cannot be sent/);
+  });
+
+  it("uses the no-responses fallback for an empty snapshot", () => {
+    expect(
+      buildAssignmentBodyParams(
+        tpl("{{1}} {{2}} {{3}}"),
+        "t",
+        "en_US",
+        "Asha",
+        "+15550001111",
+        "   ",
+      ),
+    ).toEqual(["Asha", "+15550001111", "No additional form responses provided."]);
   });
 });

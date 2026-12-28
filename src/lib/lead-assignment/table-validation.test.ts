@@ -520,3 +520,60 @@ describe("validateWhatsappNumbers (multiple numbers per assignee)", () => {
     ]);
   });
 });
+
+describe("include_complete_lead_details validation", () => {
+  const baseAssignees = [
+    { display_name: "X", phone: "+15551234567", notify_whatsapp: true },
+  ];
+
+  it("defaults OFF when absent (older configurations / payloads)", () => {
+    const valid = validateTableConfig({
+      enabled: true,
+      mode: "round_robin",
+      assignees: baseAssignees,
+    });
+    expect(valid.include_complete_lead_details).toBe(false);
+  });
+
+  it("saves ON and OFF exactly", () => {
+    expect(
+      validateTableConfig({
+        enabled: true,
+        mode: "round_robin",
+        include_complete_lead_details: true,
+        assignees: baseAssignees,
+      }).include_complete_lead_details,
+    ).toBe(true);
+    expect(
+      validateTableConfig({
+        enabled: true,
+        mode: "round_robin",
+        include_complete_lead_details: false,
+        assignees: baseAssignees,
+      }).include_complete_lead_details,
+    ).toBe(false);
+  });
+
+  it("treats non-boolean values strictly as OFF", () => {
+    for (const bogus of ["true", "yes", 1, {}, []]) {
+      const valid = validateTableConfig({
+        enabled: true,
+        mode: "round_robin",
+        include_complete_lead_details: bogus,
+        assignees: baseAssignees,
+      });
+      expect(valid.include_complete_lead_details).toBe(false);
+    }
+  });
+
+  it("preserves the flag with an empty roster too", () => {
+    const valid = validateTableConfig({
+      enabled: true,
+      mode: "round_robin",
+      include_complete_lead_details: true,
+      assignees: [],
+    });
+    expect(valid.include_complete_lead_details).toBe(true);
+    expect(valid.assignees).toEqual([]);
+  });
+});

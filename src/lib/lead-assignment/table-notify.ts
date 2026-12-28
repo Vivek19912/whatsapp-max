@@ -31,6 +31,10 @@ import { getOrCreateConversation } from "@/lib/conversations/get-or-create";
 import { isUniqueViolation } from "@/lib/contacts/dedupe";
 import { decrypt } from "@/lib/whatsapp/encryption";
 import { standardContactFromAnswers } from "@/lib/meta-lead-ads/normalize";
+import {
+  formatLeadDetailsForNotification,
+  LEAD_DETAILS_NO_RESPONSES,
+} from "@/lib/meta-lead-ads/lead-details";
 import { getMetaSmtpStatus } from "@/lib/meta-lead-ads/notify";
 import { sendEmailViaSmtp } from "@/lib/email/send";
 import {
@@ -93,7 +97,9 @@ export async function enqueueTableAssignmentNotifications(
     if (assignee.notify_whatsapp) channels.push("whatsapp");
     if (channels.length === 0) return out;
 
-    const ctx = await loadLeadContext(db, accountId, runId, formId);
+    const ctx = await loadLeadContext(db, accountId, runId, formId, {
+      includeLeadDetails: detail.include_complete_lead_details === true,
+    });
     for (const channel of channels) {
       try {
         // WhatsApp fans out to EVERY configured number (one outbox
@@ -177,6 +183,12 @@ interface LeadContext {
   formName: string | null;
   tableName: string | null;
   receivedAt: string | null;
+  /**
+   * Frozen {{3}} details block, captured at enqueue when the
+   * table's include-complete-details setting is on. Null means the
+   * feature was off for this assignment (legacy two-variable send).
+   */
+  leadDetails: string | null;
 }
 
 /**
@@ -197,6 +209,7 @@ async function loadLeadContext(
   accountId: string,
   runId: string,
   formId: string | null,
+  opts?: { includeLeadDetails?: boolean },
 ): Promise<LeadContext> {
   const ctx: LeadContext = {
     leadName: null,
@@ -205,7 +218,9 @@ async function loadLeadContext(
     formName: null,
     tableName: null,
     receivedAt: null,
+    leadDetails: null,
   };
+  const includeLeadDetails = opts?.includeLeadDetails === true;
   try {
     const { data: run } = await db
       .from("flow_runs")
@@ -270,11 +285,45 @@ async function loadLeadContext(
     if (formId) {
       const { data: form } = await db
         .from("meta_lead_forms")
-        .select("form_name")
+        .select("form_name, questions")
         .eq("id", formId)
         .eq("account_id", accountId)
         .maybeSingle();
-      ctx.formName = (form as { form_name?: string | null } | null)?.form_name ?? null;
+      const formRow = form as {
+        form_name?: string | null;
+        questions?: unknown;
+      } | null;
+      ctx.formName = formRow?.form_name ?? null;
+      if (includeLeadDetails) {
+        // Freeze the {{3}} block NOW, from this lead's own stored
+        // submission (raw field_data first, normalized answers as
+        // fallback) and the form's current questions. The cron
+        // drain later sends this snapshot verbatim — it never
+        // re-derives from metadata that may have been re-synced.
+        let fieldData: unknown = null;
+        let submissionAnswers: Record<string, unknown> | null = null;
+        try {
+          const { data: submission } = await db
+            .from("meta_lead_submissions")
+            .select("field_data, answers")
+            .eq("flow_run_id", runId)
+            .eq("account_id", accountId)
+            .maybeSingle();
+          const subRow = submission as {
+            field_data?: unknown;
+            answers?: Record<string, unknown> | null;
+          } | null;
+          fieldData = subRow?.field_data ?? null;
+          submissionAnswers = subRow?.answers ?? null;
+        } catch {
+          // Fall through to the run-vars answers already extracted.
+        }
+        ctx.leadDetails = formatLeadDetailsForNotification({
+          fieldData,
+          answers: submissionAnswers ?? answers,
+          questions: formRow?.questions ?? null,
+        });
+      }
     }
     const { data: flow } = await db
       .from("flows")
@@ -284,6 +333,12 @@ async function loadLeadContext(
     void flow;
   } catch {
     // Snapshot is best-effort; the alert still sends with ids.
+  }
+  // Feature on but snapshot capture failed: send the agreed
+  // fallback text rather than silently reverting to a two-variable
+  // alert the salesperson was promised details on.
+  if (includeLeadDetails && formId && ctx.leadDetails === null) {
+    ctx.leadDetails = LEAD_DETAILS_NO_RESPONSES;
   }
   return ctx;
 }
@@ -306,6 +361,7 @@ function buildNotificationRow(
     channel,
     lead_name: ctx.leadName,
     lead_phone: ctx.leadPhone,
+    lead_details: ctx.leadDetails,
     max_attempts: TABLE_NOTIFY_MAX_ATTEMPTS,
     queued_at: nowIso,
     next_attempt_at: nowIso,
@@ -378,6 +434,7 @@ function buildWhatsappNotificationRows(
     channel: "whatsapp",
     lead_name: ctx.leadName,
     lead_phone: ctx.leadPhone,
+    lead_details: ctx.leadDetails,
     max_attempts: TABLE_NOTIFY_MAX_ATTEMPTS,
     queued_at: nowIso,
     next_attempt_at: nowIso,
@@ -655,12 +712,16 @@ async function sendAssignmentWhatsapp(
   // Validates before any Meta call: unsatisfiable templates fail
   // here with an actionable message (terminal — retrying the same
   // snapshot can never heal it) instead of a #132000 from Meta.
+  // Enqueue-time {{3}} snapshot; null = feature was off for this
+  // assignment (legacy two-variable behaviour, unchanged).
+  const leadDetails = typeof row.lead_details === "string" ? row.lead_details : null;
   const body = buildAssignmentBodyParams(
     template,
     templateName,
     templateLanguage,
     leadName,
     leadPhone,
+    leadDetails,
   );
   const sendResult = await sendTemplateMessage({
     phoneNumberId: cfg.phone_number_id,
@@ -907,8 +968,9 @@ export async function persistAssignmentWhatsappToInbox(
 /**
  * BODY values for one assignment notification, derived from the
  * template's ACTUAL variable slots. Assignment notifications carry
- * exactly two facts about the lead: body {{1}} is the lead's name,
- * body {{2}} is the lead's phone number. Anything beyond that —
+ * the lead's name ({{1}}) and phone number ({{2}}), plus — only
+ * when the table opted into complete lead details — the frozen
+ * form-responses block ({{3}}). Anything beyond that —
  * further body variables, text-header variables, URL-button
  * variables — has no assignment-time value, so such templates are
  * rejected here (before Meta is called) with an actionable,
@@ -923,6 +985,14 @@ export function buildAssignmentBodyParams(
   templateLanguage: string,
   leadName: string,
   leadPhone: string,
+  /**
+   * Enqueue-time {{3}} details snapshot. `undefined`/`null` = the
+   * complete-details feature was OFF for this assignment (legacy
+   * behaviour: {{1}}/{{2}} only, {{3}} rejected as before). Any
+   * string — including "" — means ON: {{3}} is required and an
+   * empty snapshot falls back to LEAD_DETAILS_NO_RESPONSES.
+   */
+  leadDetails?: string | null,
 ): string[] {
   const label = `"${templateName}" (${templateLanguage})`;
   const name = typeof leadName === "string" ? leadName : "";
@@ -938,6 +1008,17 @@ export function buildAssignmentBodyParams(
       `Template ${label} cannot be sent: body variables must run {{1}}..{{${bodyIndices.length}}} without gaps. Re-sync the template from Meta, then retry.`,
     );
   }
+  const detailsOn = typeof leadDetails === "string";
+  if (detailsOn && !bodyIndices.includes(3)) {
+    // Never silently drop the promised details: an enabled table
+    // whose effective template has no {{3}} slot fails loudly
+    // (terminal) instead of sending a details-free alert.
+    throw new Error(
+      `Template ${label} cannot be sent with complete lead details: it has no {{3}} details variable. Choose a template with a third {{3}} variable for the form responses, or turn off Include Complete Lead Details.`,
+    );
+  }
+  const detailsValue =
+    detailsOn && leadDetails.trim() !== "" ? leadDetails : LEAD_DETAILS_NO_RESPONSES;
   const body: string[] = [];
   for (const n of bodyIndices) {
     if (n === 1) {
@@ -949,9 +1030,13 @@ export function buildAssignmentBodyParams(
         );
       }
       body.push(phone);
+    } else if (n === 3 && detailsOn) {
+      body.push(detailsValue);
     } else {
       throw new Error(
-        `Template ${label} cannot be sent: variable {{${n}}} has no assignment-notification value (only lead name {{1}} and lead phone {{2}} are available). Choose a template that needs at most those two.`,
+        detailsOn
+          ? `Template ${label} cannot be sent: variable {{${n}}} has no assignment-notification value (only lead name {{1}}, lead phone {{2}} and lead details {{3}} are available). Choose a template that needs at most those three.`
+          : `Template ${label} cannot be sent: variable {{${n}}} has no assignment-notification value (only lead name {{1}} and lead phone {{2}} are available). Choose a template that needs at most those two.`,
       );
     }
   }

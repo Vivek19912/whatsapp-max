@@ -74,6 +74,8 @@ export interface TableConfigDetail {
   timezone: string;
   whatsapp_template_name: string | null;
   whatsapp_template_language: string;
+  /** Opt-in: append answered form questions via template {{3}}. */
+  include_complete_lead_details: boolean;
   assignees: TableAssigneeRow[];
 }
 
@@ -237,7 +239,7 @@ export async function getTableConfig(
   const { data: config, error } = await db
     .from("lead_assignment_table_configs")
     .select(
-      "id, account_id, flow_id, enabled, mode, timezone, whatsapp_template_name, whatsapp_template_language",
+      "id, account_id, flow_id, enabled, mode, timezone, whatsapp_template_name, whatsapp_template_language, include_complete_lead_details",
     )
     .eq("account_id", accountId)
     .eq("flow_id", flowId)
@@ -269,6 +271,8 @@ export async function getTableConfig(
     whatsapp_template_name: (row.whatsapp_template_name as string | null) ?? null,
     whatsapp_template_language:
       (row.whatsapp_template_language as string) || "en_US",
+    // Strict opt-in: pre-migration rows (column absent/null) read OFF.
+    include_complete_lead_details: row.include_complete_lead_details === true,
     assignees: ((assignees ?? []) as Record<string, unknown>[]).map(toAssigneeRow),
   };
 }
@@ -338,6 +342,7 @@ export async function saveTableConfig(
         timezone: valid.timezone,
         whatsapp_template_name: valid.whatsapp_template_name,
         whatsapp_template_language: valid.whatsapp_template_language,
+        include_complete_lead_details: valid.include_complete_lead_details,
         updated_at: new Date().toISOString(),
       },
       { onConflict: "account_id,flow_id" },

@@ -15,7 +15,10 @@ import {
   formatTemplateCategory,
   isTemplateSelectionValid,
   payloadAssignees,
+  templateBodyVariableIndices,
   toTemplateOptions,
+  validateCompleteDetailsTemplates,
+  validateNotifyStep,
 } from "./table-assignment-dialog";
 import { filterSearchableOptions } from "./searchable-select";
 
@@ -1074,6 +1077,100 @@ describe("assignment inline editing contract (one dialog, no panels)", () => {
     // Saved ON preferences are preserved on load (strict opt-in
     // read, not a forced reset).
     expect(dialog).toContain("checked={d.notify_email}");
+  });
+});
+
+describe("Include Complete Lead Details (Meta tables, table-level, default OFF)", () => {
+  const dialog = src("src/components/workspace/table-assignment-dialog.tsx");
+
+  it("renders the toggle only for Meta Lead Ads tables and persists it", () => {
+    expect(dialog).toContain("Include Complete Lead Details");
+    expect(dialog).toContain(
+      "Include lead contact details and all answered Meta form",
+    );
+    expect(dialog).toContain("questions in the WhatsApp notification.");
+    expect(dialog).toContain("{isMetaTable ? (");
+    expect(dialog).toContain('aria-label="Include Complete Lead Details"');
+    // Default OFF, restored from saved config, included in the save
+    // payload, and shown in the review summary.
+    expect(dialog).toContain("useState(false)");
+    expect(dialog).toContain(
+      "setIncludeCompleteDetails(data.config?.include_complete_lead_details === true);",
+    );
+    expect(dialog).toContain(
+      "include_complete_lead_details: isMetaTable && includeCompleteDetails,",
+    );
+    expect(dialog).toContain("Complete lead details:");
+    expect(dialog).toContain("Included in WhatsApp alerts");
+  });
+
+  it("previews {{3}} with sample form responses when enabled", () => {
+    expect(dialog).toContain("Travel destination: Bali\\nDeparture city: Lucknow");
+    expect(dialog).toContain("if (!includeCompleteDetails) return base;");
+  });
+
+  it("validates each recipient's effective template against {{1}}/{{2}}/{{3}}", () => {
+    const bodies: Record<string, string> = {
+      good: "Name {{1}} Phone {{2}} Details {{3}}",
+      legacy: "Name {{1}} Phone {{2}}",
+    };
+    const bodyFor = (name: string) => bodies[name] ?? null;
+    const drafts = [
+      {
+        display_name: "Asha",
+        user_id: "u-1",
+        email: "",
+        phone: "+911111111111",
+        notify_whatsapp: true,
+        whatsapp_numbers: [
+          { phone: "+912222222222", template_name: "", template_language: "en_US" },
+        ],
+      },
+    ] as never[];
+    // Table template good, extra number inherits it (blank override).
+    expect(
+      validateCompleteDetailsTemplates({
+        notifyEnabled: true,
+        templateName: "good",
+        templateLanguage: "en_US",
+        drafts,
+        templateBodyTextFor: bodyFor,
+      }),
+    ).toBeNull();
+    // Table template without {{3}} -> actionable error naming it.
+    const problem = validateCompleteDetailsTemplates({
+      notifyEnabled: true,
+      templateName: "legacy",
+      templateLanguage: "en_US",
+      drafts,
+      templateBodyTextFor: bodyFor,
+    });
+    expect(problem).toContain("legacy");
+    expect(problem).toContain("{{3}}");
+    // Unknown body (templates not loaded) skips; send-time guards.
+    expect(
+      validateCompleteDetailsTemplates({
+        notifyEnabled: true,
+        templateName: "legacy",
+        templateLanguage: "en_US",
+        drafts,
+        templateBodyTextFor: () => null,
+      }),
+    ).toBeNull();
+    // Details on with every WhatsApp switch off -> actionable error.
+    expect(
+      validateNotifyStep({
+        notifyEnabled: false,
+        templateName: "",
+        templateStale: false,
+        drafts: [],
+        rosterEmailFor: () => "",
+        checkSequences: false,
+        includeCompleteDetails: true,
+        isMetaTable: true,
+      }),
+    ).toContain("needs WhatsApp notifications on");
+    expect(templateBodyVariableIndices("{{1}} x {{3}} {{3}}")).toEqual([1, 3]);
   });
 });
 

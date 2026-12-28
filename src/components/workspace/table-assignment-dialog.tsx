@@ -276,6 +276,8 @@ interface AssignmentPayload {
     timezone: string;
     whatsapp_template_name: string | null;
     whatsapp_template_language: string;
+    /** Absent on pre-feature API responses = OFF. */
+    include_complete_lead_details?: boolean;
   } | null;
   assignees: AssigneeView[];
 }
@@ -583,6 +585,67 @@ export function validateMemberStep1(
   return null;
 }
 
+/** Sorted unique {{n}} indices in a template body text. Pure. */
+export function templateBodyVariableIndices(bodyText: string): number[] {
+  const found = new Set<number>();
+  for (const match of bodyText.match(/\{\{(\d+)\}\}/g) ?? []) {
+    found.add(Number(match.replace(/\D/g, "")));
+  }
+  return [...found].sort((a, b) => a - b);
+}
+
+/**
+ * Per-recipient template check for Include Complete Lead Details:
+ * every enabled WhatsApp recipient's EFFECTIVE template (primary
+ * number = table template; extra number = its own template or the
+ * table default when blank) must declare {{1}}, {{2}} and {{3}}
+ * without gaps, so the details block can never be silently
+ * dropped. Unknown bodies (templates not loaded) skip the check —
+ * send-time validation remains the safeguard. Pure.
+ */
+export function validateCompleteDetailsTemplates(args: {
+  notifyEnabled: boolean;
+  templateName: string;
+  templateLanguage: string;
+  drafts: ReadonlyArray<NotifyStepDraft>;
+  templateBodyTextFor?: (name: string, language: string) => string | null;
+}): string | null {
+  if (!args.notifyEnabled) {
+    return "Include Complete Lead Details needs WhatsApp notifications on for at least one salesperson.";
+  }
+  const tableName = args.templateName.trim();
+  const tableLanguage = args.templateLanguage.trim() || "en_US";
+  const check = (label: string, name: string, language: string): string | null => {
+    const bodyText = args.templateBodyTextFor?.(name, language);
+    if (bodyText === null || bodyText === undefined) return null;
+    const indices = templateBodyVariableIndices(bodyText);
+    const ok =
+      indices.includes(1) && indices.includes(2) && indices.includes(3) &&
+      indices.every((n, i) => n === i + 1) && indices.length === 3;
+    if (ok) return null;
+    return `${label}: template "${name}" (${language}) cannot send complete lead details — it needs body variables {{1}} (lead name), {{2}} (lead phone) and {{3}} (form responses) with no gaps. Choose a template with a {{3}} details variable for this number, or turn off Include Complete Lead Details.`;
+  };
+  for (const d of args.drafts) {
+    const draft = d as NotifyStepDraft & { notify_whatsapp?: unknown };
+    if (draft.notify_whatsapp !== true) continue;
+    const person = d.display_name.trim() || "Unnamed assignee";
+    if (d.phone.trim() !== "" && tableName !== "") {
+      const problem = check(`${person} (primary number)`, tableName, tableLanguage);
+      if (problem) return problem;
+    }
+    for (const n of d.whatsapp_numbers ?? []) {
+      const overrideName = (n.template_name ?? "").trim();
+      const effectiveName = overrideName === "" ? tableName : overrideName;
+      const effectiveLanguage =
+        (overrideName === "" ? tableLanguage : (n.template_language ?? "").trim()) || "en_US";
+      if (effectiveName === "") continue;
+      const problem = check(`${person} (${n.phone.trim() || "extra number"})`, effectiveName, effectiveLanguage);
+      if (problem) return problem;
+    }
+  }
+  return null;
+}
+
 /**
  * Validate the notification step: team template selected when
  * enabled (and still approved), every email alert has a reachable
@@ -600,12 +663,33 @@ export function validateNotifyStep(args: {
   drafts: ReadonlyArray<NotifyStepDraft>;
   rosterEmailFor: (userId: string | null) => string;
   checkSequences: boolean;
+  /** Complete-details opt-in (Meta tables only); absent = OFF. */
+  includeCompleteDetails?: boolean;
+  isMetaTable?: boolean;
+  /** Table template language (for per-recipient template checks). */
+  templateLanguage?: string;
+  /**
+   * Body text lookup for a (name, language) template; null when the
+   * body is unknown (templates not loaded yet) — the check is then
+   * skipped here and remains enforced at send time.
+   */
+  templateBodyTextFor?: (name: string, language: string) => string | null;
 }): string | null {
   if (args.notifyEnabled && args.templateName.trim() === "") {
     return "Choose a notification template or turn notifications off.";
   }
   if (args.notifyEnabled && args.templateStale) {
     return `Template "${args.templateName.trim()}" is no longer approved or available — choose a replacement before saving.`;
+  }
+  if (args.includeCompleteDetails === true && args.isMetaTable === true) {
+    const problem = validateCompleteDetailsTemplates({
+      notifyEnabled: args.notifyEnabled,
+      templateName: args.templateName,
+      templateLanguage: args.templateLanguage ?? "en_US",
+      drafts: args.drafts,
+      templateBodyTextFor: args.templateBodyTextFor,
+    });
+    if (problem) return problem;
   }
   for (const d of args.drafts) {
     const name = d.display_name.trim() || "Unnamed assignee";
@@ -835,6 +919,7 @@ export function AssignmentReviewSummary({
   notifyEnabled,
   templateName,
   templateLanguage,
+  includeCompleteDetails,
   enabled,
   isNew,
 }: {
@@ -847,6 +932,8 @@ export function AssignmentReviewSummary({
   notifyEnabled: boolean;
   templateName: string;
   templateLanguage: string;
+  /** Meta tables only; undefined hides the line (Flow tables). */
+  includeCompleteDetails?: boolean;
   enabled: boolean;
   isNew: boolean;
 }) {
@@ -888,6 +975,12 @@ export function AssignmentReviewSummary({
             ? ` · Template: ${templateName.trim()}${templateLanguage.trim() ? ` (${templateLanguage.trim()})` : ""}`
             : ""}
         </p>
+        {includeCompleteDetails !== undefined ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            Complete lead details:{" "}
+            {includeCompleteDetails ? "Included in WhatsApp alerts" : "Not included"}
+          </p>
+        ) : null}
         <p className="mt-1 text-xs text-muted-foreground">
           Email notifications: {emailOn === 0 ? "Disabled" : `${emailOn} of ${drafts.length} members`}
           {` · WhatsApp notifications: ${whatsappOn === 0 ? "Disabled" : `${whatsappOn} of ${drafts.length} members`}`}
@@ -974,6 +1067,10 @@ export function TableAssignmentDialog({
   const [mode, setMode] = useState<"round_robin" | "percentage">("round_robin");
   const [templateName, setTemplateName] = useState("");
   const [templateLanguage, setTemplateLanguage] = useState("");
+  // Table-level opt-in (Meta tables only): append every answered
+  // form question to WhatsApp alerts via the template's {{3}}.
+  // Defaults OFF; restored from the saved config on load.
+  const [includeCompleteDetails, setIncludeCompleteDetails] = useState(false);
   // Send-eligible templates for the picker: null until the first
   // load resolves (unknown), [] when the account has none.
   const [templates, setTemplates] = useState<readonly AssignmentTemplateOption[] | null>(null);
@@ -1231,6 +1328,7 @@ export function TableAssignmentDialog({
       setEnabled(data.config?.enabled ?? false);
       setMode(data.config?.mode ?? "round_robin");
       setTemplateName(data.config?.whatsapp_template_name ?? "");
+      setIncludeCompleteDetails(data.config?.include_complete_lead_details === true);
       // Show a language only when a template is saved; the save
       // path falls back to "en_US" for the empty state.
       setTemplateLanguage(
@@ -1603,11 +1701,17 @@ export function TableAssignmentDialog({
   const notifyArgsFor = (activeDrafts: Draft[]) => ({
     notifyEnabled,
     templateName,
+    templateLanguage,
     templateStale,
     drafts: activeDrafts,
     rosterEmailFor: (userId: string | null) =>
       (userId ? rosterById.get(userId)?.email : null)?.trim() || "",
     checkSequences: isMetaTable,
+    includeCompleteDetails: isMetaTable && includeCompleteDetails,
+    isMetaTable,
+    templateBodyTextFor: (name: string, language: string) =>
+      templateDetails.get(encodeTemplateKey({ name: name.trim(), language: language.trim() || "en_US" }))
+        ?.bodyText ?? null,
   });
 
   const goNext = () => {
@@ -1810,6 +1914,7 @@ export function TableAssignmentDialog({
             whatsapp_template_name:
               notifyEnabled && templateName.trim() !== "" ? templateName.trim() : null,
             whatsapp_template_language: templateLanguage.trim() || "en_US",
+            include_complete_lead_details: isMetaTable && includeCompleteDetails,
             assignees: activeDrafts.map((d) => ({
               user_id: d.user_id,
               display_name: d.display_name.trim(),
@@ -2528,21 +2633,36 @@ export function TableAssignmentDialog({
                       const detail = templateDetails.get(templateKey);
                       return (
                         <TemplatePreviewCard
-                          detail={
-                            detail ?? {
-                              name: selected?.label ?? templateName.trim(),
-                              language: templateLanguage.trim(),
-                              status: "",
-                              category: null,
-                              headerType: null,
-                              headerContent: null,
-                              headerMediaUrl: null,
-                              bodyText: "",
-                              footerText: null,
-                              buttons: [],
-                              sampleValues: {},
-                            }
-                          }
+                          detail={(() => {
+                            const base =
+                              detail ?? {
+                                name: selected?.label ?? templateName.trim(),
+                                language: templateLanguage.trim(),
+                                status: "",
+                                category: null,
+                                headerType: null,
+                                headerContent: null,
+                                headerMediaUrl: null,
+                                bodyText: "",
+                                footerText: null,
+                                buttons: [],
+                                sampleValues: {},
+                              };
+                            if (!includeCompleteDetails) return base;
+                            // Show exactly how the dynamically formatted
+                            // form responses will land in {{3}}.
+                            return {
+                              ...base,
+                              sampleValues: {
+                                ...base.sampleValues,
+                                body: [
+                                  "Rahul Sharma",
+                                  "9876543210",
+                                  "Travel destination: Bali\nDeparture city: Lucknow\nTravel month: April 2027\nNumber of travellers: 2 Adults",
+                                ],
+                              },
+                            };
+                          })()}
                         />
                       );
                     })() : null}
@@ -2582,6 +2702,43 @@ export function TableAssignmentDialog({
                         {templateLanguage.trim() || "unknown language"}) is no longer
                         approved or available — choose a replacement below.
                       </p>
+                    ) : null}
+                    {isMetaTable ? (
+                      <div className="flex flex-col gap-2">
+                        <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2.5">
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-foreground">
+                              Include Complete Lead Details
+                            </p>
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              Include lead contact details and all answered Meta form
+                              questions in the WhatsApp notification. Requires a
+                              template with the additional details variable.
+                            </p>
+                          </div>
+                          <Switch
+                            checked={includeCompleteDetails}
+                            onCheckedChange={(v) => setIncludeCompleteDetails(v === true)}
+                            aria-label="Include Complete Lead Details"
+                            disabled={readOnly}
+                          />
+                        </div>
+                        {includeCompleteDetails &&
+                        templateKey !== "" &&
+                        (() => {
+                          const detail = templateDetails.get(templateKey);
+                          return (
+                            detail?.bodyText &&
+                            !templateBodyVariableIndices(detail.bodyText).includes(3)
+                          );
+                        })() ? (
+                          <p role="alert" className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                            The selected template has no {"{{3}}"} details variable —
+                            complete lead details cannot be sent with it. Choose a
+                            template with a third variable, or turn this off.
+                          </p>
+                        ) : null}
+                      </div>
                     ) : null}
                   </div>
                 ) : null}
@@ -2784,6 +2941,7 @@ export function TableAssignmentDialog({
                 notifyEnabled={notifyEnabled}
                 templateName={templateName}
                 templateLanguage={templateLanguage}
+                includeCompleteDetails={isMetaTable ? includeCompleteDetails : undefined}
                 enabled={enabled && drafts.length > 0}
                 isNew={!!(!payload?.config && drafts.length > 0)}
               />

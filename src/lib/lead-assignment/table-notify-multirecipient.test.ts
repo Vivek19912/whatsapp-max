@@ -142,6 +142,7 @@ const DETAIL: TableConfigDetail = {
   timezone: "UTC",
   whatsapp_template_name: "new_lead_assigned",
   whatsapp_template_language: "en_US",
+  include_complete_lead_details: false,
   assignees: [],
 };
 
@@ -445,5 +446,58 @@ describe("multi-recipient assignment notifications", () => {
       expect(n.config_id).toBe("config-1");
     }
     expect(h.notifications.some((n) => n.account_id === "acct-other")).toBe(false);
+  });
+
+  it("13. complete details: snapshot rides every row; per-number templates keep their own mapping", async () => {
+    const db = fakeSupabase();
+    seedSender();
+    h.templates.push({
+      account_id: "acct-1",
+      name: "lead_with_details",
+      language: "en_US",
+      status: "APPROVED",
+      body_text: "Name: {{1}} Phone: {{2}} Details: {{3}}",
+    });
+    // Primary inherits the details-capable table template; the extra
+    // number overrides with the same 3-variable template.
+    h.runs = [
+      {
+        id: "run-1",
+        account_id: "acct-1",
+        flow_id: "flow-1",
+        vars: { full_name: "Asha", phone_number: "+919876543210" },
+      },
+    ];
+    await enqueueTableAssignmentNotifications(db as never, {
+      accountId: "acct-1",
+      detail: {
+        ...DETAIL,
+        include_complete_lead_details: true,
+        whatsapp_template_name: "lead_with_details",
+      },
+      assignee: assignee({
+        phone: "+917006894931",
+        whatsapp_numbers: [
+          { phone: "+918825069554", template_name: "lead_with_details", template_language: "en_US" },
+        ],
+      }),
+      runId: "run-1",
+      formId: "formdb-1",
+    });
+    const rows = h.notifications.filter((n) => n.channel === "whatsapp");
+    expect(rows).toHaveLength(2);
+    for (const r of rows) {
+      // Only identity answers on this run -> agreed fallback snapshot.
+      expect(r.lead_details).toBe("No additional form responses provided.");
+      expect(r.template_name).toBe("lead_with_details");
+    }
+    markQueuedDefaults();
+    const result = await drainTableAssignmentNotifications(db as never);
+    expect(result).toMatchObject({ sent: 2, failed: 0 });
+    for (const s of h.sentWhatsapp as Array<Record<string, unknown>>) {
+      expect(s.messageParams).toMatchObject({
+        body: ["Asha", "+919876543210", "No additional form responses provided."],
+      });
+    }
   });
 });
