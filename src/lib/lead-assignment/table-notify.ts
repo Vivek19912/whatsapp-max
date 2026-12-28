@@ -32,10 +32,20 @@ import { isUniqueViolation } from "@/lib/contacts/dedupe";
 import { decrypt } from "@/lib/whatsapp/encryption";
 import { standardContactFromAnswers } from "@/lib/meta-lead-ads/normalize";
 import {
-  formatLeadDetailsForNotification,
+  buildLeadDetailEntries,
+  formatLeadDetailEntries,
   sanitizeLeadDetailsParameter,
   LEAD_DETAILS_NO_RESPONSES,
+  type LeadDetailEntry,
 } from "@/lib/meta-lead-ads/lead-details";
+import {
+  configuredAppOrigin,
+  findLeadDetailsButtonIndex,
+} from "./detail-link-url";
+import {
+  detailLinkExpiresAt,
+  generateDetailLinkToken,
+} from "./detail-link";
 import { getMetaSmtpStatus } from "@/lib/meta-lead-ads/notify";
 import { sendEmailViaSmtp } from "@/lib/email/send";
 import {
@@ -190,6 +200,12 @@ interface LeadContext {
    * feature was off for this assignment (legacy two-variable send).
    */
   leadDetails: string | null;
+  /**
+   * Structured [{question, answer}] snapshot for the lead-details
+   * webpage, captured at the same enqueue moment. Null = feature
+   * off; [] = on but the lead answered nothing usable.
+   */
+  leadDetailEntries: LeadDetailEntry[] | null;
 }
 
 /**
@@ -220,6 +236,7 @@ async function loadLeadContext(
     tableName: null,
     receivedAt: null,
     leadDetails: null,
+    leadDetailEntries: null,
   };
   const includeLeadDetails = opts?.includeLeadDetails === true;
   try {
@@ -319,11 +336,13 @@ async function loadLeadContext(
         } catch {
           // Fall through to the run-vars answers already extracted.
         }
-        ctx.leadDetails = formatLeadDetailsForNotification({
+        const entries = buildLeadDetailEntries({
           fieldData,
           answers: submissionAnswers ?? answers,
           questions: formRow?.questions ?? null,
         });
+        ctx.leadDetailEntries = entries;
+        ctx.leadDetails = formatLeadDetailEntries(entries);
       }
     }
     const { data: flow } = await db
@@ -340,6 +359,7 @@ async function loadLeadContext(
   // alert the salesperson was promised details on.
   if (includeLeadDetails && formId && ctx.leadDetails === null) {
     ctx.leadDetails = LEAD_DETAILS_NO_RESPONSES;
+    ctx.leadDetailEntries = [];
   }
   return ctx;
 }
@@ -363,6 +383,7 @@ function buildNotificationRow(
     lead_name: ctx.leadName,
     lead_phone: ctx.leadPhone,
     lead_details: ctx.leadDetails,
+    lead_details_structured: ctx.leadDetailEntries,
     max_attempts: TABLE_NOTIFY_MAX_ATTEMPTS,
     queued_at: nowIso,
     next_attempt_at: nowIso,
@@ -436,6 +457,7 @@ function buildWhatsappNotificationRows(
     lead_name: ctx.leadName,
     lead_phone: ctx.leadPhone,
     lead_details: ctx.leadDetails,
+    lead_details_structured: ctx.leadDetailEntries,
     max_attempts: TABLE_NOTIFY_MAX_ATTEMPTS,
     queued_at: nowIso,
     next_attempt_at: nowIso,
@@ -575,6 +597,20 @@ export async function drainTableAssignmentNotifications(
           updated_at: nowIso,
         })
         .eq("id", row.id as string);
+      if (terminal && typeof row.detail_token_hash === "string" && row.detail_token_hash !== "") {
+        // The row will never be sent again: kill its detail link
+        // so a hash left behind by the final attempt can never
+        // be redeemed. Best-effort — the failure state above is
+        // already recorded and must not be masked.
+        try {
+          await db
+            .from("lead_assignment_notifications")
+            .update({ detail_link_revoked_at: nowIso })
+            .eq("id", row.id as string);
+        } catch {
+          // Intentionally swallowed (see above).
+        }
+      }
       result.failed += 1;
       console.error(
         `[table-assign-notify] job ${row.id} failed (attempt ${attempt}): ${message.slice(0, 200)}`,
@@ -714,9 +750,12 @@ async function sendAssignmentWhatsapp(
   // here with an actionable message (terminal — retrying the same
   // snapshot can never heal it) instead of a #132000 from Meta.
   // Enqueue-time {{3}} snapshot; null = feature was off for this
-  // assignment (legacy two-variable behaviour, unchanged).
+  // assignment (legacy two-variable behaviour, unchanged). When
+  // the effective template is link-mode, the snapshot still gates
+  // "feature on" but its text is NOT sent — answers live behind
+  // the tokenized page instead.
   const leadDetails = typeof row.lead_details === "string" ? row.lead_details : null;
-  const body = buildAssignmentBodyParams(
+  const sendParams = buildAssignmentSendParams(
     template,
     templateName,
     templateLanguage,
@@ -724,6 +763,29 @@ async function sendAssignmentWhatsapp(
     leadPhone,
     leadDetails,
   );
+  const body = sendParams.body;
+  let buttonParams: Record<number, string> | undefined;
+  if (sendParams.linkButtonIndex !== null) {
+    // Generate the bearer token NOW (first applicable attempt),
+    // persist only its hash + expiry BEFORE calling Meta, and
+    // send the plaintext solely as the URL button suffix. The
+    // drain claimed this row (status "sending"), so this worker
+    // owns the rotation; a retry replaces the hash wholesale —
+    // a token that never reached a recipient simply dies.
+    const generated = generateDetailLinkToken();
+    const { error: tokenErr } = await db
+      .from("lead_assignment_notifications")
+      .update({
+        detail_token_hash: generated.hash,
+        detail_link_expires_at: detailLinkExpiresAt().toISOString(),
+        detail_link_revoked_at: null,
+      })
+      .eq("id", row.id as string);
+    if (tokenErr) {
+      throw new Error("Lead details link could not be prepared; will retry.");
+    }
+    buttonParams = { [sendParams.linkButtonIndex]: generated.token };
+  }
   const sendResult = await sendTemplateMessage({
     phoneNumberId: cfg.phone_number_id,
     accessToken,
@@ -731,7 +793,7 @@ async function sendAssignmentWhatsapp(
     templateName,
     language: templateLanguage,
     template,
-    messageParams: { body },
+    messageParams: buttonParams ? { body, buttonParams } : { body },
   });
   // Best-effort Inbox mirror: the salesperson's thread must show the
   // alert like any other outbound template (same columns, same
@@ -745,6 +807,9 @@ async function sendAssignmentWhatsapp(
     bodyValues: body,
     providerMessageId: sendResult.messageId,
     salespersonPhone: row.to_phone as string,
+    // Rendered as a human-readable note only — the plaintext
+    // token is never written to the Inbox message.
+    hasDetailLink: sendParams.linkButtonIndex !== null,
   });
 }
 
@@ -870,6 +935,13 @@ export async function persistAssignmentWhatsappToInbox(
     bodyValues: string[];
     providerMessageId: string;
     salespersonPhone: string;
+    /**
+     * Link mode was used: the WhatsApp message carried a
+     * "View Lead Details" button instead of inline answers.
+     * The mirror notes that fact in plain text — it never
+     * stores the bearer token itself.
+     */
+    hasDetailLink?: boolean;
   },
 ): Promise<{ messageId: string } | null> {
   try {
@@ -927,9 +999,12 @@ export async function persistAssignmentWhatsappToInbox(
       .eq("message_id", providerMessageId)
       .maybeSingle();
     if (existing) return { messageId: (existing as { id: string }).id };
-    const rendered =
+    const renderedBase =
       renderAssignmentTemplateText(template.body_text, bodyValues) ||
       `[${template.name}]`;
+    const rendered = args.hasDetailLink
+      ? `${renderedBase}\n(View Lead Details link was sent with the WhatsApp button.)`
+      : renderedBase;
     const media = assignmentTemplateMedia(template);
     const { data: inserted, error: insertErr } = await db
       .from("messages")
@@ -967,33 +1042,28 @@ export async function persistAssignmentWhatsappToInbox(
 }
 
 /**
- * BODY values for one assignment notification, derived from the
- * template's ACTUAL variable slots. Assignment notifications carry
- * the lead's name ({{1}}) and phone number ({{2}}), plus — only
- * when the table opted into complete lead details — the frozen
- * form-responses block ({{3}}). Anything beyond that —
- * further body variables, text-header variables, URL-button
- * variables — has no assignment-time value, so such templates are
- * rejected here (before Meta is called) with an actionable,
- * terminal error instead of Meta #132000. Pure (unit-testable).
+ * Body text sent in {{3}} when a template carries BOTH a valid
+ * lead-details URL button and a {{3}} body variable: link mode
+ * wins (details are never duplicated), but Meta still requires
+ * a value for every declared body variable, so the slot points
+ * at the button instead of carrying the answers.
  */
-export function buildAssignmentBodyParams(
-  template: Pick<
-    MessageTemplate,
-    "body_text" | "header_type" | "header_content" | "buttons"
-  >,
+export const ASSIGNMENT_LINK_POINTER_TEXT =
+  "Please open the View Lead Details button below for the form responses.";
+
+type AssignmentTemplateShape = Pick<
+  MessageTemplate,
+  "body_text" | "header_type" | "header_content" | "buttons"
+>;
+
+function buildAssignmentBodyValues(
+  template: AssignmentTemplateShape,
   templateName: string,
   templateLanguage: string,
   leadName: string,
   leadPhone: string,
-  /**
-   * Enqueue-time {{3}} details snapshot. `undefined`/`null` = the
-   * complete-details feature was OFF for this assignment (legacy
-   * behaviour: {{1}}/{{2}} only, {{3}} rejected as before). Any
-   * string — including "" — means ON: {{3}} is required and an
-   * empty snapshot falls back to LEAD_DETAILS_NO_RESPONSES.
-   */
-  leadDetails?: string | null,
+  leadDetails: string | null | undefined,
+  linkButtonIndex: number | null,
 ): string[] {
   const label = `"${templateName}" (${templateLanguage})`;
   const name = typeof leadName === "string" ? leadName : "";
@@ -1010,10 +1080,12 @@ export function buildAssignmentBodyParams(
     );
   }
   const detailsOn = typeof leadDetails === "string";
-  if (detailsOn && !bodyIndices.includes(3)) {
+  const linkMode = detailsOn && linkButtonIndex !== null;
+  if (detailsOn && !linkMode && !bodyIndices.includes(3)) {
     // Never silently drop the promised details: an enabled table
-    // whose effective template has no {{3}} slot fails loudly
-    // (terminal) instead of sending a details-free alert.
+    // whose effective template has neither a {{3}} slot nor a
+    // valid lead-details URL button fails loudly (terminal)
+    // instead of sending a details-free alert.
     throw new Error(
       `Template ${label} cannot be sent with complete lead details: it has no {{3}} details variable. Choose a template with a third {{3}} variable for the form responses, or turn off Include Complete Lead Details.`,
     );
@@ -1039,7 +1111,7 @@ export function buildAssignmentBodyParams(
       }
       body.push(phone);
     } else if (n === 3 && detailsOn) {
-      body.push(detailsValue);
+      body.push(linkMode ? ASSIGNMENT_LINK_POINTER_TEXT : detailsValue);
     } else {
       throw new Error(
         detailsOn
@@ -1063,19 +1135,113 @@ export function buildAssignmentBodyParams(
   const buttons: TemplateButton[] = Array.isArray(template.buttons)
     ? template.buttons
     : [];
-  for (const btn of buttons) {
+  buttons.forEach((btn, idx) => {
     if (
       btn &&
       btn.type === "URL" &&
       typeof btn.url === "string" &&
       extractVariableIndices(btn.url).length > 0
     ) {
+      // The one validated lead-details button is satisfied by the
+      // caller's buttonParams; every other dynamic URL button
+      // still has no assignment-time value.
+      if (linkMode && idx === linkButtonIndex) return;
       throw new Error(
         `Template ${label} cannot be sent: a URL button needs a variable value that assignment notifications do not provide. Choose a template without URL-button variables.`,
       );
     }
-  }
+  });
   return body;
+}
+
+/**
+ * BODY values for one assignment notification, derived from the
+ * template's ACTUAL variable slots. Assignment notifications carry
+ * the lead's name ({{1}}) and phone number ({{2}}), plus — only
+ * when the table opted into complete lead details — the frozen
+ * form-responses block ({{3}}). Anything beyond that —
+ * further body variables, text-header variables, URL-button
+ * variables — has no assignment-time value, so such templates are
+ * rejected here (before Meta is called) with an actionable,
+ * terminal error instead of Meta #132000. Pure (unit-testable).
+ *
+ * This legacy entry point never resolves link mode (dynamic URL
+ * buttons are rejected, as before); the send path uses
+ * buildAssignmentSendParams below.
+ */
+export function buildAssignmentBodyParams(
+  template: AssignmentTemplateShape,
+  templateName: string,
+  templateLanguage: string,
+  leadName: string,
+  leadPhone: string,
+  /**
+   * Enqueue-time {{3}} details snapshot. `undefined`/`null` = the
+   * complete-details feature was OFF for this assignment (legacy
+   * behaviour: {{1}}/{{2}} only, {{3}} rejected as before). Any
+   * string — including "" — means ON: {{3}} is required and an
+   * empty snapshot falls back to LEAD_DETAILS_NO_RESPONSES.
+   */
+  leadDetails?: string | null,
+): string[] {
+  return buildAssignmentBodyValues(
+    template,
+    templateName,
+    templateLanguage,
+    leadName,
+    leadPhone,
+    leadDetails,
+    null,
+  );
+}
+
+export interface AssignmentSendParams {
+  body: string[];
+  /**
+   * Index of the validated lead-details URL button in the
+   * template's stored buttons array, or null for inline/legacy
+   * mode. The caller supplies the token via buttonParams.
+   */
+  linkButtonIndex: number | null;
+}
+
+/**
+ * Full send parameters for one assignment notification. When the
+ * complete-details feature is ON and the effective template has
+ * a valid dynamic Leadfix URL button, LINK MODE wins over inline
+ * {{3}} (details are never duplicated): body carries only
+ * {{1}}/{{2}} (plus the pointer text if the template also
+ * declares {{3}}), and linkButtonIndex identifies the button
+ * whose URL suffix receives the token. Otherwise this is exactly
+ * buildAssignmentBodyParams. Pure (unit-testable); the caller
+ * generates/persists any token.
+ */
+export function buildAssignmentSendParams(
+  template: AssignmentTemplateShape,
+  templateName: string,
+  templateLanguage: string,
+  leadName: string,
+  leadPhone: string,
+  leadDetails?: string | null,
+  appOrigin?: string,
+): AssignmentSendParams {
+  const linkButtonIndex =
+    typeof leadDetails === "string"
+      ? findLeadDetailsButtonIndex(
+          (template.buttons ?? []) as Array<{ type?: unknown; url?: unknown }>,
+          appOrigin ?? configuredAppOrigin(),
+        )
+      : null;
+  const body = buildAssignmentBodyValues(
+    template,
+    templateName,
+    templateLanguage,
+    leadName,
+    leadPhone,
+    leadDetails,
+    linkButtonIndex,
+  );
+  return { body, linkButtonIndex };
 }
 
 function escapeHtml(text: string): string {

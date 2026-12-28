@@ -27,7 +27,7 @@ export interface TemplateDetail {
   headerMediaUrl: string | null;
   bodyText: string;
   footerText: string | null;
-  buttons: Array<{ type: string; text: string }>;
+  buttons: Array<{ type: string; text: string; url?: string }>;
   sampleValues: Record<string, string[]>;
 }
 
@@ -61,6 +61,12 @@ export function toTemplateDetails(
       .map((b) => ({
         type: typeof b.type === "string" ? b.type : "",
         text: typeof b.text === "string" ? b.text : "",
+        // URL kept (was discarded): the Assignment dialog must
+        // recognize dynamic lead-details CTA buttons.
+        url:
+          typeof (b as { url?: unknown }).url === "string"
+            ? ((b as { url?: unknown }).url as string)
+            : undefined,
       }))
       .filter((b) => b.text !== "");
     const sampleRaw =

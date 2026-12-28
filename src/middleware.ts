@@ -28,6 +28,20 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next({ request })
   }
 
+  // Lead-details bearer links (/lead-details/<token>): public by
+  // design (the token IS the credential, validated server-side
+  // against its hash), and must never pay the auth lookup below
+  // or appear in auth-failure logs (the path would leak the
+  // token). Only this exact prefix bypasses; everything else
+  // keeps the full auth flow. Responses are private + no-store
+  // so shared caches never retain lead data.
+  if (request.nextUrl.pathname.startsWith('/lead-details/')) {
+    const res = NextResponse.next({ request })
+    res.headers.set('Cache-Control', 'private, no-store')
+    res.headers.set('Referrer-Policy', 'no-referrer')
+    return res
+  }
+
   let supabaseResponse = NextResponse.next({ request })
 
   // AbortController-based auth timeout. The old implementation raced

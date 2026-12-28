@@ -14,6 +14,8 @@ const h = vi.hoisted(() => ({
   contacts: [] as Array<Record<string, unknown>>,
   forms: [] as Array<Record<string, unknown>>,
   submissions: [] as Array<Record<string, unknown>>,
+  inboxMessages: [] as Array<Record<string, unknown>>,
+  inboxConversations: [] as Array<Record<string, unknown>>,
   sentEmails: [] as Array<Record<string, unknown>>,
   sentWhatsapp: [] as Array<Record<string, unknown>>,
   emailThrows: false,
@@ -39,7 +41,7 @@ vi.mock("@/lib/whatsapp/meta-api", () => ({
   },
 }));
 
-type Filter = { col: string; op: "eq" | "in"; lte?: boolean; val: unknown };
+type Filter = { col: string; op: "eq" | "in" | "like" | "ilike"; lte?: boolean; val: unknown };
 
 function tableRows(table: string): Array<Record<string, unknown>> {
   switch (table) {
@@ -52,6 +54,8 @@ function tableRows(table: string): Array<Record<string, unknown>> {
     case "contacts": return h.contacts;
     case "meta_lead_forms": return h.forms;
     case "meta_lead_submissions": return h.submissions;
+    case "messages": return h.inboxMessages;
+    case "conversations": return h.inboxConversations;
     default: return [];
   }
 }
@@ -71,9 +75,41 @@ function fakeSupabase() {
         // Mirror Postgres: NULL never satisfies <= (terminal rows
         // with no next attempt are excluded from the due scan).
         if (f.lte) return r[f.col] != null && String(r[f.col]) <= String(f.val);
+        if (f.op === "like" || f.op === "ilike") {
+          const needle = String(f.val).replace(/%/g, "");
+          const hay = String(r[f.col] ?? "");
+          return f.op === "ilike"
+            ? hay.toLowerCase().includes(needle.toLowerCase())
+            : hay.includes(needle);
+        }
         return f.op === "eq" ? r[f.col] === f.val : (f.val as unknown[]).includes(r[f.col]);
       }),
     );
+  // Push staged insert rows into the fake table (used by both
+  // .then() execution and insert().select().single()).
+  const flushInsert = ():
+    | { rows: Array<Record<string, unknown>> }
+    | { error: { code: string; message: string } } => {
+    const rows = state.insertRows ?? [];
+    const inserted: Array<Record<string, unknown>> = [];
+    for (const row of rows) {
+      const withId: Record<string, unknown> = { id: `row-${++h.seq}`, ...row };
+      if (state.table === "lead_assignment_notifications") {
+        const dup = h.notifications.find(
+          (r) =>
+            r.account_id === withId.account_id &&
+            r.flow_run_id === withId.flow_run_id &&
+            r.assignee_id === withId.assignee_id &&
+            r.channel === withId.channel &&
+            (r.recipient_key ?? "") === (withId.recipient_key ?? ""),
+        );
+        if (dup) return { error: { code: "23505", message: "dup" } };
+      }
+      tableRows(state.table).push({ ...withId });
+      inserted.push(withId);
+    }
+    return { rows: inserted };
+  };
   const api: Record<string, unknown> = {
     select: () => api,
     eq: (col: string, val: unknown) => {
@@ -82,6 +118,14 @@ function fakeSupabase() {
     },
     in: (col: string, vals: unknown[]) => {
       state.filters.push({ col, op: "in", val: vals });
+      return api;
+    },
+    like: (col: string, val: unknown) => {
+      state.filters.push({ col, op: "like", val });
+      return api;
+    },
+    ilike: (col: string, val: unknown) => {
+      state.filters.push({ col, op: "ilike", val });
       return api;
     },
     lte: (col: string, val: unknown) => {
@@ -112,25 +156,22 @@ function fakeSupabase() {
       }
       return { data: matched()[0] ?? null, error: null };
     },
-    single: async () => ({ data: matched()[0] ?? null, error: null }),
+    single: async () => {
+      // insert(...).select(...).single() must flush the staged
+      // insert first (real PostgREST executes on .single()).
+      if (state.insertRows) {
+        const flushed = flushInsert();
+        state.insertRows = null;
+        if ("error" in flushed) return { data: null, error: flushed.error };
+        return { data: flushed.rows[0] ?? null, error: null };
+      }
+      return { data: matched()[0] ?? null, error: null };
+    },
     then: (resolve: (v: unknown) => void) => {
       if (state.insertRows) {
         const rows: Array<Record<string, unknown>> = state.insertRows;
-        for (const row of rows) {
-          const withId: Record<string, unknown> = { id: `row-${++h.seq}`, ...row };
-          if (state.table === "lead_assignment_notifications") {
-            const dup = h.notifications.find(
-              (r) =>
-                r.account_id === withId.account_id &&
-                r.flow_run_id === withId.flow_run_id &&
-                r.assignee_id === withId.assignee_id &&
-                r.channel === withId.channel &&
-                (r.recipient_key ?? "") === (withId.recipient_key ?? ""),
-            );
-            if (dup) return resolve({ data: null, error: { code: "23505", message: "dup" } });
-          }
-          tableRows(state.table).push({ ...withId });
-        }
+        const flushed = flushInsert();
+        if ("error" in flushed) return resolve({ data: null, error: flushed.error });
         return resolve({ data: rows, error: null });
       }
       if (state.updateObj) {
@@ -156,10 +197,13 @@ function fakeSupabase() {
 
 import { encrypt } from "@/lib/whatsapp/encryption";
 import {
+  ASSIGNMENT_LINK_POINTER_TEXT,
   buildAssignmentBodyParams,
+  buildAssignmentSendParams,
   drainTableAssignmentNotifications,
   enqueueTableAssignmentNotifications,
 } from "./table-notify";
+import { hashDetailLinkToken } from "./detail-link";
 import type {
   TableAssigneeRow,
   TableConfigDetail,
@@ -213,6 +257,8 @@ beforeEach(() => {
   h.contacts = [];
   h.forms = [];
   h.submissions = [];
+  h.inboxMessages = [];
+  h.inboxConversations = [];
   h.sentEmails = [];
   h.sentWhatsapp = [];
   h.emailThrows = false;
@@ -388,6 +434,9 @@ describe("lead snapshot resolution at enqueue time", () => {
     const whatsapp = h.notifications.find((n) => n.channel === "whatsapp")!;
     // Raw field_data wins over the normalized answers fallback.
     expect(whatsapp.lead_details).toBe("Travel destination: Bali");
+    expect(whatsapp.lead_details_structured).toEqual([
+      { question: "Travel destination", answer: "Bali" },
+    ]);
   });
 
   it("stores no snapshot when complete details are off", async () => {
@@ -402,6 +451,26 @@ describe("lead snapshot resolution at enqueue time", () => {
     });
     const whatsapp = h.notifications.find((n) => n.channel === "whatsapp")!;
     expect(whatsapp.lead_details ?? null).toBeNull();
+    expect(whatsapp.lead_details_structured ?? null).toBeNull();
+    expect(whatsapp.detail_token_hash ?? null).toBeNull();
+  });
+
+  it("stores an empty structured snapshot (not null) when on but unanswered", async () => {
+    const db = fakeSupabase();
+    seedRun({
+      contact_id: null,
+      vars: { full_name: "Mukesh", phone_number: "+919876543210" },
+    });
+    await enqueueTableAssignmentNotifications(db as never, {
+      accountId: "acct-1",
+      detail: { ...META_DETAIL, include_complete_lead_details: true },
+      assignee: internalAssignee(),
+      runId: "run-9",
+      formId: "formdb-1",
+    });
+    const whatsapp = h.notifications.find((n) => n.channel === "whatsapp")!;
+    expect(whatsapp.lead_details).toBe("No additional form responses provided.");
+    expect(whatsapp.lead_details_structured).toEqual([]);
   });
 
   it("prefers the contact row and fills gaps from answers", async () => {
@@ -849,6 +918,204 @@ describe("drainTableAssignmentNotifications", () => {
     });
     // Stored snapshot untouched by the send-time sanitization.
     expect(h.notifications[0].lead_details).toBe(snapshot);
+  });
+
+  it("link mode end to end: token only in buttonParams, hash persisted, answers never in body", async () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://leadfix.in");
+    const db = fakeSupabase();
+    h.whatsappConfigs = [
+      { account_id: "acct-1", access_token: encrypt("token-1"), phone_number_id: "pn-1" },
+    ];
+    h.templates = [
+      {
+        account_id: "acct-1",
+        name: "new_lead_link",
+        language: "en_US",
+        status: "APPROVED",
+        body_text: "Lead Name: {{1}} Phone Number: {{2}}",
+        buttons: [
+          { type: "QUICK_REPLY", text: "Call now" },
+          { type: "URL", text: "View Lead Details", url: "https://leadfix.in/lead-details/{{1}}" },
+        ],
+      },
+    ];
+    queued({
+      channel: "whatsapp",
+      assignee_id: "assignee-ext",
+      to_phone: "+15551234567",
+      flow_run_id: "run-1",
+      template_name: "new_lead_link",
+      template_language: "en_US",
+      lead_name: "Asha",
+      lead_phone: "+919876543210",
+      lead_details: "Travel destination: Bali",
+      lead_details_structured: [{ question: "Travel destination", answer: "Bali" }],
+    });
+    // Existing salesperson contact so the best-effort Inbox
+    // mirror can resolve its thread (creation path is out of
+    // scope for this fake).
+    h.contacts = [
+      { id: "c-sales", account_id: "acct-1", name: "External Seller", phone: "+15551234567" },
+    ];
+    h.inboxConversations = [
+      { id: "conv-sales", account_id: "acct-1", contact_id: "c-sales" },
+    ];
+    const result = await drainTableAssignmentNotifications(db as never);
+    expect(result).toMatchObject({ sent: 1, failed: 0 });
+    expect(h.sentWhatsapp).toHaveLength(1);
+    const sent = h.sentWhatsapp[0] as {
+      messageParams: { body: string[]; buttonParams?: Record<number, string> };
+    };
+    expect(sent.messageParams.body).toEqual(["Asha", "+919876543210"]);
+    expect(JSON.stringify(sent.messageParams.body)).not.toContain("Bali");
+    const token = sent.messageParams.buttonParams?.[1];
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const row = h.notifications[0];
+    expect(row.detail_token_hash).toBe(hashDetailLinkToken(token!));
+    expect(new Date(String(row.detail_link_expires_at)).getTime()).toBeGreaterThan(Date.now());
+    expect(row.detail_link_revoked_at ?? null).toBeNull();
+    // Plaintext token nowhere in the stored row or the Inbox mirror.
+    expect(JSON.stringify(row)).not.toContain(token);
+    const mirrored = h.inboxMessages.find((m) => m.content_type === "template");
+    expect(mirrored?.content_text).toContain("View Lead Details link was sent");
+    expect(String(mirrored?.content_text ?? "")).not.toContain(token);
+    expect(String(mirrored?.content_text ?? "")).not.toContain("Bali");
+  });
+
+  it("rotates the token on retry and revokes it on terminal failure", async () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://leadfix.in");
+    const db = fakeSupabase();
+    h.whatsappConfigs = [
+      { account_id: "acct-1", access_token: encrypt("token-1"), phone_number_id: "pn-1" },
+    ];
+    h.templates = [
+      {
+        account_id: "acct-1",
+        name: "new_lead_link",
+        language: "en_US",
+        status: "APPROVED",
+        body_text: "Lead Name: {{1}} Phone Number: {{2}}",
+        buttons: [
+          { type: "URL", text: "View Lead Details", url: "https://leadfix.in/lead-details/{{1}}" },
+        ],
+      },
+    ];
+    queued({
+      channel: "whatsapp",
+      assignee_id: "assignee-ext",
+      to_phone: "+15551234567",
+      flow_run_id: "run-1",
+      template_name: "new_lead_link",
+      template_language: "en_US",
+      lead_name: "Asha",
+      lead_phone: "+919876543210",
+      lead_details: "City: Goa",
+      lead_details_structured: [{ question: "City", answer: "Goa" }],
+    });
+    const row = h.notifications[0];
+    // Attempt 1: Meta times out AFTER token persistence.
+    h.whatsappThrows = true;
+    const first = await drainTableAssignmentNotifications(db as never);
+    expect(first).toMatchObject({ sent: 0, failed: 1 });
+    const hash1 = String(row.detail_token_hash ?? "");
+    expect(hash1).toMatch(/^[0-9a-f]{64}$/);
+    expect(row.detail_link_revoked_at ?? null).toBeNull();
+    // Retry becomes due; attempt 2 succeeds with a ROTATED token.
+    row.next_attempt_at = new Date(0).toISOString();
+    h.whatsappThrows = false;
+    const second = await drainTableAssignmentNotifications(db as never);
+    expect(second).toMatchObject({ sent: 1, failed: 0 });
+    expect(String(row.detail_token_hash)).not.toBe(hash1);
+    const sentToken = (
+      h.sentWhatsapp[0] as { messageParams: { buttonParams?: Record<number, string> } }
+    ).messageParams.buttonParams?.[0];
+    expect(hashDetailLinkToken(sentToken!)).toBe(row.detail_token_hash);
+    // Terminal failure revokes: force attempt budget exhaustion.
+    queued({
+      channel: "whatsapp",
+      assignee_id: "assignee-ext",
+      to_phone: "+15551234567",
+      flow_run_id: "run-2",
+      template_name: "new_lead_link",
+      template_language: "en_US",
+      lead_name: "Asha",
+      lead_phone: "+919876543210",
+      lead_details: "City: Goa",
+      lead_details_structured: [{ question: "City", answer: "Goa" }],
+      attempt: 4,
+      max_attempts: 5,
+    });
+    h.whatsappThrows = true;
+    const deadRow = h.notifications[h.notifications.length - 1];
+    const third = await drainTableAssignmentNotifications(db as never);
+    expect(third.failed).toBeGreaterThanOrEqual(1);
+    expect(deadRow.status).toBe("failed");
+    expect(typeof deadRow.detail_token_hash).toBe("string");
+    expect(deadRow.detail_link_revoked_at).toBeTruthy();
+  });
+
+  it("mixed recipients: inline row and link row send independently", async () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://leadfix.in");
+    const db = fakeSupabase();
+    h.whatsappConfigs = [
+      { account_id: "acct-1", access_token: encrypt("token-1"), phone_number_id: "pn-1" },
+    ];
+    h.templates = [
+      {
+        account_id: "acct-1",
+        name: "inline_tpl",
+        language: "en_US",
+        status: "APPROVED",
+        body_text: "Name {{1}} Phone {{2}} Details {{3}}",
+      },
+      {
+        account_id: "acct-1",
+        name: "link_tpl",
+        language: "en_US",
+        status: "APPROVED",
+        body_text: "Name {{1}} Phone {{2}}",
+        buttons: [
+          { type: "URL", text: "View Lead Details", url: "https://leadfix.in/lead-details/{{1}}" },
+        ],
+      },
+    ];
+    queued({
+      channel: "whatsapp",
+      assignee_id: "assignee-ext",
+      to_phone: "+15550000001",
+      flow_run_id: "run-1",
+      template_name: "inline_tpl",
+      template_language: "en_US",
+      lead_name: "Asha",
+      lead_phone: "+919876543210",
+      lead_details: "City: Goa",
+    });
+    queued({
+      channel: "whatsapp",
+      assignee_id: "assignee-ext",
+      to_phone: "+15550000002",
+      flow_run_id: "run-1",
+      template_name: "link_tpl",
+      template_language: "en_US",
+      lead_name: "Asha",
+      lead_phone: "+919876543210",
+      lead_details: "City: Goa",
+      lead_details_structured: [{ question: "City", answer: "Goa" }],
+    });
+    const result = await drainTableAssignmentNotifications(db as never);
+    expect(result).toMatchObject({ sent: 2, failed: 0 });
+    const byTemplate = Object.fromEntries(
+      (h.sentWhatsapp as Array<Record<string, unknown>>).map((s) => [s.templateName, s]),
+    );
+    expect(byTemplate.inline_tpl).toMatchObject({
+      messageParams: { body: ["Asha", "+919876543210", "City: Goa"] },
+    });
+    expect(byTemplate.inline_tpl.messageParams).not.toHaveProperty("buttonParams");
+    const linkSent = byTemplate.link_tpl as {
+      messageParams: { body: string[]; buttonParams?: Record<number, string> };
+    };
+    expect(linkSent.messageParams.body).toEqual(["Asha", "+919876543210"]);
+    expect(linkSent.messageParams.buttonParams?.[0]).toMatch(/^[A-Za-z0-9_-]{43}$/);
   });
 
   it("fails terminally before Meta when the lead phone is missing for {{2}}", async () => {
@@ -1507,5 +1774,87 @@ describe("buildAssignmentBodyParams", () => {
         "   ",
       ),
     ).toEqual(["Asha", "+15550001111", "No additional form responses provided."]);
+  });
+
+  it("link mode: {{1}}/{{2}} body only, correct URL button index past other buttons", () => {
+    const out = buildAssignmentSendParams(
+      tpl("Lead Name: {{1}} Phone Number: {{2}}", {
+        buttons: [
+          { type: "QUICK_REPLY", text: "Call" },
+          { type: "URL", text: "View Lead Details", url: "https://leadfix.in/lead-details/{{1}}" },
+        ],
+      }),
+      "t",
+      "en_US",
+      "Asha",
+      "+15550001111",
+      "Travel destination: Bali",
+      "https://leadfix.in",
+    );
+    expect(out.linkButtonIndex).toBe(1);
+    expect(out.body).toEqual(["Asha", "+15550001111"]);
+  });
+
+  it("link mode wins over {{3}} when both exist — no answers in the body", () => {
+    const out = buildAssignmentSendParams(
+      tpl("{{1}} {{2}} {{3}}", {
+        buttons: [
+          { type: "URL", text: "View Lead Details", url: "https://leadfix.in/lead-details/{{1}}" },
+        ],
+      }),
+      "t",
+      "en_US",
+      "Asha",
+      "+15550001111",
+      "Travel destination: Bali",
+      "https://leadfix.in",
+    );
+    expect(out.linkButtonIndex).toBe(0);
+    expect(out.body).toEqual(["Asha", "+15550001111", ASSIGNMENT_LINK_POINTER_TEXT]);
+    expect(JSON.stringify(out.body)).not.toContain("Bali");
+  });
+
+  it("wrong-origin or wrong-path URL buttons do not trigger link mode", () => {
+    for (const badUrl of [
+      "https://evil.example/lead-details/{{1}}",
+      "https://leadfix.in/somewhere/{{1}}",
+      "https://leadfix.in/lead-details/static",
+    ]) {
+      // No {{3}} either → the existing loud terminal error.
+      expect(() =>
+        buildAssignmentSendParams(
+          tpl("{{1}} {{2}}", {
+            buttons: [{ type: "URL", text: "View Lead Details", url: badUrl }],
+          }),
+          "t",
+          "en_US",
+          "Asha",
+          "+15550001111",
+          "City: Goa",
+          "https://leadfix.in",
+        ),
+      ).toThrow(/cannot be sent/);
+    }
+  });
+
+  it("setting OFF: dynamic URL buttons still rejected (no token is ever minted)", () => {
+    // A link template cannot be sent with the feature off: Meta
+    // requires a value for its dynamic URL suffix and OFF means
+    // we never generate one. The loud pre-Meta error stands.
+    expect(() =>
+      buildAssignmentSendParams(
+        tpl("{{1}} {{2}}", {
+          buttons: [
+            { type: "URL", text: "View Lead Details", url: "https://leadfix.in/lead-details/{{1}}" },
+          ],
+        }),
+        "t",
+        "en_US",
+        "Asha",
+        "+15550001111",
+        null,
+        "https://leadfix.in",
+      ),
+    ).toThrow(/button/);
   });
 });

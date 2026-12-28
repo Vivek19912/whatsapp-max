@@ -78,14 +78,36 @@ export function sanitizeLeadDetailsParameter(value: unknown): string {
   return s.trim();
 }
 
-/** Answer keys never repeated in the block (name/phone ride {{1}}/{{2}}). */
+/**
+ * Answer keys never shown as questions, matched EXACTLY (never by
+ * substring — a legitimate `company_name` question is unaffected):
+ * identity fields already carried by {{1}}/{{2}} or the page
+ * header, plus known Meta-internal metadata (`meta_lead_source`
+ * is our own system var; `phone_number_verified` is Meta's
+ * verification flag, excluded per the same display rule used in
+ * `src/lib/plus-workspace/lead-info.ts`).
+ */
 const SUPPRESSED_IDENTITY_KEYS: ReadonlySet<string> = new Set([
   ...META_IDENTITY_ANSWER_KEYS,
   "first_name",
   "firstname",
   "last_name",
   "lastname",
+  "meta_lead_source",
+  "phone_number_verified",
 ]);
+
+/**
+ * Human-readable fallback label from a raw field key when no
+ * stored question label exists: underscores/hyphens become
+ * spaces and the first letter is capitalized. Never applied to
+ * stored labels — only to key-derived fallbacks.
+ */
+export function humanizeQuestionKey(key: string): string {
+  const spaced = key.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+  if (spaced === "") return spaced;
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
 
 /** Workspace system column stored in flow_runs.vars — not a form answer. */
 const SYSTEM_VAR_KEYS: ReadonlySet<string> = new Set(["meta_lead_source"]);
@@ -172,8 +194,10 @@ function entriesFromFieldData(
     if (resolved.trim() === "") return;
     const label =
       (typeof question?.label === "string" && question.label.trim() !== "" ? question.label : null) ??
-      (typeof question?.key === "string" && question.key.trim() !== "" ? question.key : null) ??
-      (rawName.trim() !== "" ? rawName : answerKey);
+      (typeof question?.key === "string" && question.key.trim() !== ""
+        ? humanizeQuestionKey(question.key)
+        : null) ??
+      (rawName.trim() !== "" ? humanizeQuestionKey(rawName) : humanizeQuestionKey(answerKey));
     entries.push({ label: label.trim(), value: resolved.trim() });
   });
   return entries;
@@ -203,8 +227,8 @@ function entriesFromAnswers(
       if (resolved.trim() === "") return;
       const label =
         (typeof q.label === "string" && q.label.trim() !== "" ? q.label : null) ??
-        (typeof q.key === "string" && q.key.trim() !== "" ? q.key : null) ??
-        answerKey;
+        (typeof q.key === "string" && q.key.trim() !== "" ? humanizeQuestionKey(q.key) : null) ??
+        humanizeQuestionKey(answerKey);
       entries.push({ label: label.trim(), value: resolved.trim() });
     });
     return entries;
@@ -216,23 +240,28 @@ function entriesFromAnswers(
     if (!isUsableDetailValue(raw)) continue;
     const text = valueToDisplayText(raw);
     if (text === "") continue;
-    // Never invent a label: the stored key itself is the fallback.
-    entries.push({ label: trimmedKey, value: text });
+    // No stored label survives: fall back to a humanized form of
+    // the stored key (never invented content, just readability).
+    entries.push({ label: humanizeQuestionKey(trimmedKey), value: text });
   }
   return entries;
 }
 
+/** One answered form question, structured for snapshot storage. */
+export interface LeadDetailEntry {
+  question: string;
+  answer: string;
+}
+
 /**
- * Format every answered (non-identity) form question for one lead
- * as "Label: value" pairs joined by " | " on a single line for
- * the {{3}} template variable (see sanitizeLeadDetailsParameter
- * for why no line breaks may survive).
- * Returns LEAD_DETAILS_NO_RESPONSES when nothing usable exists.
- * Blocks longer than LEAD_DETAILS_MAX_LENGTH are truncated with
- * a clear suffix — answers are never silently dropped without
- * the salesperson being told.
+ * Build the structured answered-question entries for one lead:
+ * original labels preserved, duplicates kept in form order,
+ * multi-values joined, option keys resolved, identity/internal
+ * keys excluded, blank answers dropped (0/false kept). This is
+ * the single derivation behind both the {{3}} text projection
+ * and the JSONB snapshot the lead-details page renders.
  */
-export function formatLeadDetailsForNotification(input: LeadDetailsInput): string {
+export function buildLeadDetailEntries(input: LeadDetailsInput): LeadDetailEntry[] {
   const questions = parseStoredQuestions(input.questions);
   const questionKeys = questionVarKeys(questions);
   const labelMap = buildOptionLabelMap(questions, questionKeys);
@@ -245,14 +274,37 @@ export function formatLeadDetailsForNotification(input: LeadDetailsInput): strin
   if (entries.length === 0 && input.answers && typeof input.answers === "object") {
     entries = entriesFromAnswers(input.answers, questions, questionKeys, labelMap, choiceKeys);
   }
-  if (entries.length === 0) return LEAD_DETAILS_NO_RESPONSES;
+  return entries.map((e) => ({ question: e.label, answer: e.value }));
+}
 
+/**
+ * Project structured entries onto the single-line {{3}} text
+ * form ("Label: value | Label: value", sanitized, 1024-capped).
+ * Returns LEAD_DETAILS_NO_RESPONSES for an empty list. Blocks
+ * longer than LEAD_DETAILS_MAX_LENGTH are truncated with a
+ * clear suffix — answers are never silently dropped without
+ * the salesperson being told.
+ */
+export function formatLeadDetailEntries(entries: LeadDetailEntry[]): string {
+  if (!entries || entries.length === 0) return LEAD_DETAILS_NO_RESPONSES;
   const block = sanitizeLeadDetailsParameter(
-    entries.map((e) => `${e.label}: ${e.value}`).join("\n"),
+    entries.map((e) => `${e.question}: ${e.answer}`).join("\n"),
   );
+  if (block === "") return LEAD_DETAILS_NO_RESPONSES;
   if (block.length <= LEAD_DETAILS_MAX_LENGTH) return block;
 
   const budget = LEAD_DETAILS_MAX_LENGTH - TRUNCATION_SUFFIX.length;
   const head = block.slice(0, budget).replace(/[\s|]+$/, "");
   return head + TRUNCATION_SUFFIX;
+}
+
+/**
+ * Format every answered (non-identity) form question for one lead
+ * as "Label: value" pairs joined by " | " on a single line for
+ * the {{3}} template variable (see sanitizeLeadDetailsParameter
+ * for why no line breaks may survive).
+ * Returns LEAD_DETAILS_NO_RESPONSES when nothing usable exists.
+ */
+export function formatLeadDetailsForNotification(input: LeadDetailsInput): string {
+  return formatLeadDetailEntries(buildLeadDetailEntries(input));
 }

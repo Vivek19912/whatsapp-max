@@ -198,6 +198,24 @@ describe("middleware — refreshed auth cookies survive redirects", () => {
     expect(res.headers.get("location")).toBeNull();
     expect(res.cookies.get(ROTATED.name)?.value).toBe(ROTATED.value);
   });
+
+  it("bypasses auth for /lead-details/<token> with private no-store headers, no auth lookup", async () => {
+    // Anonymous bearer-link hit: must pass through untouched,
+    // must never reach getUser() (whose failure logging prints
+    // the pathname — the token would leak), and must be barred
+    // from shared caches.
+    mockUser = null;
+    const token = "a".repeat(43);
+    const res = await middleware(
+      new NextRequest(`https://app.test/lead-details/${token}`),
+    );
+    expect(res.headers.get("location")).toBeNull();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+    // createServerClient never ran -> zero auth round-trip.
+    expect(capturedGlobalFetch).toBeUndefined();
+  });
 });
 
 describe("middleware — getUser() resolved auth errors are classified, never discarded", () => {

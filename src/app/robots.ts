@@ -30,6 +30,7 @@ export default function robots(): MetadataRoute.Robots {
           "/signup",
           "/forgot-password",
           "/join",
+          "/lead-details",
           "/api/",
         ],
       },

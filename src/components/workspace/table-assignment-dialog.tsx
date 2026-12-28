@@ -221,6 +221,7 @@ import {
   TemplatePreviewEye,
   TemplatePreviewPopover,
 } from "./template-preview";
+import { findLeadDetailsButtonIndex } from "@/lib/lead-assignment/detail-link-url";
 export {
   decodeTemplateKey,
   encodeTemplateKey,
@@ -609,6 +610,13 @@ export function validateCompleteDetailsTemplates(args: {
   templateLanguage: string;
   drafts: ReadonlyArray<NotifyStepDraft>;
   templateBodyTextFor?: (name: string, language: string) => string | null;
+  /** Stored buttons (with URLs) for a template; null when unknown. */
+  templateButtonsFor?: (
+    name: string,
+    language: string,
+  ) => ReadonlyArray<{ type: string; url?: string }> | null;
+  /** Serving origin for lead-details URL validation; "" = path-only. */
+  appOrigin?: string;
 }): string | null {
   if (!args.notifyEnabled) {
     return "Include Complete Lead Details needs WhatsApp notifications on for at least one salesperson.";
@@ -619,11 +627,22 @@ export function validateCompleteDetailsTemplates(args: {
     const bodyText = args.templateBodyTextFor?.(name, language);
     if (bodyText === null || bodyText === undefined) return null;
     const indices = templateBodyVariableIndices(bodyText);
-    const ok =
-      indices.includes(1) && indices.includes(2) && indices.includes(3) &&
-      indices.every((n, i) => n === i + 1) && indices.length === 3;
-    if (ok) return null;
-    return `${label}: template "${name}" (${language}) cannot send complete lead details — it needs body variables {{1}} (lead name), {{2}} (lead phone) and {{3}} (form responses) with no gaps. Choose a template with a {{3}} details variable for this number, or turn off Include Complete Lead Details.`;
+    const sequential = indices.every((n, i) => n === i + 1);
+    // Inline mode: {{1}} {{2}} {{3}} exactly.
+    const inlineOk = sequential && indices.length === 3 && indices.includes(3);
+    if (inlineOk) return null;
+    // Link mode: {{1}} {{2}} body + one valid dynamic lead-details
+    // URL button. Link mode wins at send time when both exist.
+    const linkBodyOk = sequential && indices.length === 2 && indices.includes(1) && indices.includes(2);
+    if (linkBodyOk) {
+      const buttons = args.templateButtonsFor?.(name, language);
+      if (buttons == null) return null; // unknown buttons: send-time guards
+      if (findLeadDetailsButtonIndex(buttons, args.appOrigin ?? "") !== null) return null;
+    }
+    // Both-shapes templates are link-mode at send time; the body
+    // still resolves ({{3}} filled with a pointer), so a template
+    // with [1,2,3] + valid button also passes via inlineOk above.
+    return `${label}: template "${name}" (${language}) cannot send complete lead details — it needs either body variables {{1}} (lead name), {{2}} (lead phone) and {{3}} (form responses) with no gaps, or {{1}} and {{2}} plus a dynamic "View Lead Details" URL button pointing at this app's /lead-details/ page. Choose a compatible template for this number, or turn off Include Complete Lead Details.`;
   };
   for (const d of args.drafts) {
     const draft = d as NotifyStepDraft & { notify_whatsapp?: unknown };
@@ -674,6 +693,13 @@ export function validateNotifyStep(args: {
    * skipped here and remains enforced at send time.
    */
   templateBodyTextFor?: (name: string, language: string) => string | null;
+  /** Stored buttons (with URLs) lookup; null when unknown. */
+  templateButtonsFor?: (
+    name: string,
+    language: string,
+  ) => ReadonlyArray<{ type: string; url?: string }> | null;
+  /** Serving origin for lead-details URL validation. */
+  appOrigin?: string;
 }): string | null {
   if (args.notifyEnabled && args.templateName.trim() === "") {
     return "Choose a notification template or turn notifications off.";
@@ -688,6 +714,8 @@ export function validateNotifyStep(args: {
       templateLanguage: args.templateLanguage ?? "en_US",
       drafts: args.drafts,
       templateBodyTextFor: args.templateBodyTextFor,
+      templateButtonsFor: args.templateButtonsFor,
+      appOrigin: args.appOrigin,
     });
     if (problem) return problem;
   }
@@ -978,7 +1006,9 @@ export function AssignmentReviewSummary({
         {includeCompleteDetails !== undefined ? (
           <p className="mt-1 text-xs text-muted-foreground">
             Complete lead details:{" "}
-            {includeCompleteDetails ? "Included in WhatsApp alerts" : "Not included"}
+            {includeCompleteDetails
+              ? "Included via secure View Lead Details link or inline template"
+              : "Not included"}
           </p>
         ) : null}
         <p className="mt-1 text-xs text-muted-foreground">
@@ -1712,6 +1742,10 @@ export function TableAssignmentDialog({
     templateBodyTextFor: (name: string, language: string) =>
       templateDetails.get(encodeTemplateKey({ name: name.trim(), language: language.trim() || "en_US" }))
         ?.bodyText ?? null,
+    templateButtonsFor: (name: string, language: string) =>
+      templateDetails.get(encodeTemplateKey({ name: name.trim(), language: language.trim() || "en_US" }))
+        ?.buttons ?? null,
+    appOrigin: typeof window !== "undefined" ? window.location.origin : "",
   });
 
   const goNext = () => {
@@ -2649,8 +2683,28 @@ export function TableAssignmentDialog({
                                 sampleValues: {},
                               };
                             if (!includeCompleteDetails) return base;
-                            // Show exactly how the dynamically formatted
-                            // form responses will land in {{3}}.
+                            // Link mode (valid dynamic lead-details
+                            // button + {{1}}{{2}} body): only name/phone
+                            // render in the body; the stored button
+                            // ("View Lead Details") shows below it.
+                            const origin =
+                              typeof window !== "undefined" ? window.location.origin : "";
+                            const indices = templateBodyVariableIndices(base.bodyText);
+                            const linkMode =
+                              indices.length === 2 &&
+                              findLeadDetailsButtonIndex(base.buttons, origin) !== null;
+                            if (linkMode) {
+                              return {
+                                ...base,
+                                sampleValues: {
+                                  ...base.sampleValues,
+                                  body: ["Rahul Sharma", "9876543210"],
+                                },
+                              };
+                            }
+                            // Inline mode: show exactly how the
+                            // dynamically formatted form responses
+                            // will land in {{3}}.
                             return {
                               ...base,
                               sampleValues: {
@@ -2711,9 +2765,9 @@ export function TableAssignmentDialog({
                               Include Complete Lead Details
                             </p>
                             <p className="mt-0.5 text-xs text-muted-foreground">
-                              Include lead contact details and all answered Meta form
-                              questions in the WhatsApp notification. Requires a
-                              template with the additional details variable.
+                              Send complete form details through a secure View Lead
+                              Details link or an existing compatible WhatsApp
+                              template.
                             </p>
                           </div>
                           <Switch
@@ -2727,15 +2781,22 @@ export function TableAssignmentDialog({
                         templateKey !== "" &&
                         (() => {
                           const detail = templateDetails.get(templateKey);
-                          return (
-                            detail?.bodyText &&
-                            !templateBodyVariableIndices(detail.bodyText).includes(3)
-                          );
+                          if (!detail?.bodyText) return false;
+                          const indices = templateBodyVariableIndices(detail.bodyText);
+                          const inlineOk =
+                            indices.length === 3 && indices.includes(3);
+                          const origin =
+                            typeof window !== "undefined" ? window.location.origin : "";
+                          const linkOk =
+                            indices.length === 2 &&
+                            findLeadDetailsButtonIndex(detail.buttons, origin) !== null;
+                          return !inlineOk && !linkOk;
                         })() ? (
                           <p role="alert" className="text-xs font-medium text-amber-600 dark:text-amber-400">
-                            The selected template has no {"{{3}}"} details variable —
-                            complete lead details cannot be sent with it. Choose a
-                            template with a third variable, or turn this off.
+                            The selected template cannot carry complete lead details
+                            — it needs either a {"{{3}}"} details variable or a
+                            dynamic View Lead Details button pointing at this app.
+                            Choose a compatible template, or turn this off.
                           </p>
                         ) : null}
                       </div>

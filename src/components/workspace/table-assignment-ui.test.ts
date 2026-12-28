@@ -21,6 +21,7 @@ import {
   validateNotifyStep,
 } from "./table-assignment-dialog";
 import { filterSearchableOptions } from "./searchable-select";
+import { toTemplateDetails } from "./assignment-template-utils";
 
 const root = process.cwd();
 const src = (p: string) => readFileSync(`${root}/${p}`, "utf8");
@@ -1086,9 +1087,9 @@ describe("Include Complete Lead Details (Meta tables, table-level, default OFF)"
   it("renders the toggle only for Meta Lead Ads tables and persists it", () => {
     expect(dialog).toContain("Include Complete Lead Details");
     expect(dialog).toContain(
-      "Include lead contact details and all answered Meta form",
+      "Send complete form details through a secure View Lead",
     );
-    expect(dialog).toContain("questions in the WhatsApp notification.");
+    expect(dialog).toContain("Details link or an existing compatible WhatsApp");
     expect(dialog).toContain("{isMetaTable ? (");
     expect(dialog).toContain('aria-label="Include Complete Lead Details"');
     // Default OFF, restored from saved config, included in the save
@@ -1101,7 +1102,8 @@ describe("Include Complete Lead Details (Meta tables, table-level, default OFF)"
       "include_complete_lead_details: isMetaTable && includeCompleteDetails,",
     );
     expect(dialog).toContain("Complete lead details:");
-    expect(dialog).toContain("Included in WhatsApp alerts");
+    expect(dialog).toContain("Included via secure View Lead Details link or inline template");
+    expect(dialog).toContain("findLeadDetailsButtonIndex");
   });
 
   it("previews {{3}} with sample form responses when enabled", () => {
@@ -1137,13 +1139,15 @@ describe("Include Complete Lead Details (Meta tables, table-level, default OFF)"
         templateBodyTextFor: bodyFor,
       }),
     ).toBeNull();
-    // Table template without {{3}} -> actionable error naming it.
+    // Table template without {{3}} (and no link button) -> error.
     const problem = validateCompleteDetailsTemplates({
       notifyEnabled: true,
       templateName: "legacy",
       templateLanguage: "en_US",
       drafts,
       templateBodyTextFor: bodyFor,
+      templateButtonsFor: () => [],
+      appOrigin: "https://leadfix.in",
     });
     expect(problem).toContain("legacy");
     expect(problem).toContain("{{3}}");
@@ -1157,6 +1161,52 @@ describe("Include Complete Lead Details (Meta tables, table-level, default OFF)"
         templateBodyTextFor: () => null,
       }),
     ).toBeNull();
+    // Link mode: {{1}}{{2}} body + valid dynamic lead-details button.
+    const linkButtonsFor = (name: string) =>
+      name === "linktpl"
+        ? [{ type: "URL", text: "View Lead Details", url: "https://leadfix.in/lead-details/{{1}}" }]
+        : [];
+    expect(
+      validateCompleteDetailsTemplates({
+        notifyEnabled: true,
+        templateName: "linktpl",
+        templateLanguage: "en_US",
+        drafts,
+        templateBodyTextFor: (name) =>
+          name === "linktpl" ? "Lead Name: {{1}} Phone Number: {{2}}" : null,
+        templateButtonsFor: linkButtonsFor,
+        appOrigin: "https://leadfix.in",
+      }),
+    ).toBeNull();
+    // Same template against a foreign origin is NOT link-compatible.
+    const foreign = validateCompleteDetailsTemplates({
+      notifyEnabled: true,
+      templateName: "linktpl",
+      templateLanguage: "en_US",
+      drafts,
+      templateBodyTextFor: (name) =>
+        name === "linktpl" ? "Lead Name: {{1}} Phone Number: {{2}}" : null,
+      templateButtonsFor: linkButtonsFor,
+      appOrigin: "https://app.example.test",
+    });
+    expect(foreign).toContain("View Lead Details");
+    // Button URLs survive preview construction (dialog needs them
+    // to recognize link-mode templates).
+    const details = toTemplateDetails([
+      {
+        name: "linktpl",
+        language: "en_US",
+        status: "APPROVED",
+        body_text: "Lead Name: {{1}}",
+        buttons: [
+          { type: "URL", text: "View Lead Details", url: "https://leadfix.in/lead-details/{{1}}" },
+        ],
+      },
+    ]);
+    const detail = [...details.values()][0];
+    expect(detail.buttons).toEqual([
+      { type: "URL", text: "View Lead Details", url: "https://leadfix.in/lead-details/{{1}}" },
+    ]);
     // Details on with every WhatsApp switch off -> actionable error.
     expect(
       validateNotifyStep({
