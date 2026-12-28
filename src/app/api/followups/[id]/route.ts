@@ -3,7 +3,17 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { requireRole, toErrorResponse } from "@/lib/auth/account";
 import { canManageReminder } from "@/lib/followups/ownership";
-import { validateFollowupInput } from "@/lib/followups/types";
+import {
+  META_LEAD_PHONE_CODE,
+  META_LEAD_PHONE_ERROR,
+  isMetaLeadPhoneNumber,
+} from "@/lib/followups/meta-lead-phone-guard";
+import {
+  mergeRecipientDeliveries,
+  normalizeRecipientPhones,
+  parseRecipientDeliveries,
+  validateFollowupInput,
+} from "@/lib/followups/types";
 
 async function loadFollowup(
   supabase: SupabaseClient,
@@ -27,10 +37,11 @@ function bad(message: string) {
 /**
  * PATCH /api/followups/[id] — Agent+, creator-owned (admin override).
  * - { action: "cancel" }: scheduled → cancelled (never sent after).
- * - { message_text?, scheduled_for?, template_name?, template_language? }:
- *   edit a scheduled (or failed) reminder. Sent rows are immutable.
- *   The recipient snapshot is never editable; the customer context
- *   is preserved as-is.
+ * - { message_text?, scheduled_for?, template_name?, template_language?,
+ *   recipient_phones? }: edit a scheduled, failed or partial reminder.
+ *   Sent rows are immutable. An explicit recipient list replaces the
+ *   snapshot (successful deliveries for still-selected recipients are
+ *   preserved and never re-sent); omitting it leaves recipients as-is.
  */
 export async function PATCH(
   request: Request,
@@ -72,8 +83,8 @@ export async function PATCH(
       return NextResponse.json({ cancelled: true });
     }
 
-    if (row.status !== "scheduled" && row.status !== "failed") {
-      return bad("Only scheduled or failed reminders can be edited.");
+    if (row.status !== "scheduled" && row.status !== "failed" && row.status !== "partial") {
+      return bad("Only scheduled, failed or partially delivered reminders can be edited.");
     }
     let input;
     try {
@@ -91,7 +102,38 @@ export async function PATCH(
     } catch (err) {
       return bad(err instanceof Error ? err.message : "Invalid input.");
     }
-    // Editing re-arms the row: failed edits reschedule cleanly.
+    // Optional recipient-list replacement. Successful deliveries for
+    // recipients that remain selected are preserved (never re-sent);
+    // removed recipients drop out; new ones start pending.
+    const recipientPatch: Record<string, unknown> = {};
+    if (body.recipient_phones !== undefined) {
+      let phones: string[];
+      try {
+        phones = normalizeRecipientPhones(body.recipient_phones);
+      } catch (err) {
+        return bad(err instanceof Error ? err.message : "Invalid recipients.");
+      }
+      if (phones.length === 0) {
+        return bad("Add at least one WhatsApp number to receive this reminder.");
+      }
+      for (const phone of phones) {
+        if (await isMetaLeadPhoneNumber(supabase, phone)) {
+          return NextResponse.json(
+            { error: META_LEAD_PHONE_ERROR, code: META_LEAD_PHONE_CODE },
+            { status: 400 },
+          );
+        }
+      }
+      recipientPatch.recipient_phones = phones;
+      recipientPatch.recipient_phone = phones[0];
+      recipientPatch.recipient_custom = true;
+      recipientPatch.recipient_deliveries = mergeRecipientDeliveries(
+        parseRecipientDeliveries(row.recipient_deliveries),
+        phones,
+      );
+    }
+    // Editing re-arms the row: failed/partial edits reschedule cleanly
+    // (already-sent recipients are skipped by the scheduler).
     const { data, error } = await supabase
       .from("whatsapp_followups")
       .update({
@@ -102,10 +144,11 @@ export async function PATCH(
         status: "scheduled",
         failure_reason: null,
         failed_at: null,
+        ...recipientPatch,
       })
       .eq("id", id)
       .eq("account_id", accountId)
-      .in("status", ["scheduled", "failed"])
+      .in("status", ["scheduled", "failed", "partial"])
       .select()
       .single();
     if (error) throw error;

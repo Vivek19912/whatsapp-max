@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
     status: "failed",
     created_by: "user-1",
   } as Record<string, unknown> | null,
+  patch: null as Record<string, unknown> | null,
 }));
 
 function statusError(status: number, message: string) {
@@ -40,7 +41,11 @@ function fakeSupabase() {
   const api: Record<string, unknown> = {
     select: () => api,
     eq: () => api,
-    update: () => api,
+    in: () => api,
+    update: (patch: Record<string, unknown>) => {
+      h.patch = patch;
+      return api;
+    },
     maybeSingle: async () => ({ data: h.row, error: null }),
     single: async () => ({ data: h.row, error: null }),
   };
@@ -53,6 +58,13 @@ const params = { params: Promise.resolve({ id: "fu-1" }) };
 beforeEach(() => {
   h.role = "agent";
   h.userId = "user-1";
+  h.patch = null;
+  h.row = {
+    id: "fu-1",
+    account_id: "acct-1",
+    status: "failed",
+    created_by: "user-1",
+  };
 });
 
 describe("POST /api/followups/[id]/retry", () => {
@@ -71,6 +83,27 @@ describe("POST /api/followups/[id]/retry", () => {
       params,
     );
     expect(res.status).toBe(403);
+  });
+
+  it("partial retry re-arms only failed recipients, preserving sent entries verbatim", async () => {
+    h.row = {
+      id: "fu-1",
+      account_id: "acct-1",
+      status: "partial",
+      created_by: "user-1",
+      recipient_deliveries: [
+        { phone: "919876543210", status: "sent", attempts: 1, whatsapp_message_id: "wamid-1", failure_reason: null, sent_at: "2026-12-29T10:00:00.000Z" },
+        { phone: "919123456780", status: "failed", attempts: 1, whatsapp_message_id: null, failure_reason: "boom", sent_at: null },
+      ],
+    };
+    const res = await POST(
+      new Request("https://app.test/x", { method: "POST" }),
+      params,
+    );
+    expect(res.status).toBe(200);
+    const deliveries = h.patch?.recipient_deliveries as Array<Record<string, unknown>>;
+    expect(deliveries[0]).toMatchObject({ phone: "919876543210", status: "sent", whatsapp_message_id: "wamid-1" });
+    expect(deliveries[1]).toMatchObject({ phone: "919123456780", status: "pending" });
   });
 
   it("403s viewers", async () => {

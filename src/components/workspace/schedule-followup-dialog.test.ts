@@ -147,12 +147,14 @@ describe("Meta-lead recipient guard (field-level, no partial saves)", () => {
   });
 
   it("highlights the Send reminder to input and preserves the entered number", () => {
-    expect(SRC).toContain("aria-invalid={recipientError !== null}");
+    // Per-row aria-invalid lives in the shared editor; the dialog
+    // keeps the guard error region below the list.
+    expect(SRC).toContain("ReminderRecipientsEditor");
     expect(SRC).toContain('id="fu-recipient-error"');
-    // Typing clears only the error; rejection paths never reset
-    // the recipient input itself.
+    // Editing clears only the error; rejection paths never reset
+    // the recipient inputs themselves.
     expect(SRC).toContain("setRecipientError(null)");
-    expect(SRC).toContain("setRecipient(e.target.value)");
+    expect(SRC).toContain("setRecipients(next)");
   });
 
   it("rolls the follow-up cell back when the real save rejects the number", () => {
@@ -161,17 +163,16 @@ describe("Meta-lead recipient guard (field-level, no partial saves)", () => {
 });
 
 describe("per-reminder recipient field", () => {
-  it("renders an editable recipient input below the lead card", () => {
-    expect(SRC).toContain('Label htmlFor="fu-recipient">Send reminder to');
-    expect(SRC).toContain('id="fu-recipient"');
-    expect(SRC).toContain("value={recipient}");
-    expect(SRC).toContain("maxLength={32}");
-    // Prefilled from the saved recipient, else the Settings default —
-    // never from the lead's own number.
-    expect(SRC).toContain("setRecipient(savedRecipient)");
-    expect(SRC).toContain("setRecipient(profileNumber)");
+  it("renders an editable recipient list below the lead card", () => {
+    expect(SRC).toContain("ReminderRecipientsEditor");
+    expect(SRC).toContain("value={recipients}");
+    expect(SRC).toContain('idPrefix="fu-recipient"');
+    // Prefilled from the linked reminder's saved list, else the
+    // Settings list — never from the lead's own number.
+    expect(SRC).toContain("setRecipients(linkedList.map(");
+    expect(SRC).toContain("setRecipients(profileNumbers.map(");
     expect(SRC).not.toContain("setRecipient(leadPhone");
-    expect(SRC).not.toContain("normalizeAgentWhatsappNumber(leadPhone");
+    expect(SRC).not.toContain("setRecipients(leadPhone");
   });
 
   it("protects typed input from async prefills and cross-lead leaks", () => {
@@ -179,9 +180,9 @@ describe("per-reminder recipient field", () => {
     expect(SRC).toContain("if (recipientDirtyRef.current) return;");
   });
 
-  it("validates inline and sends the normalized recipient with the request", () => {
-    expect(SRC).toContain("normalizeAgentWhatsappNumber(recipient)");
-    expect(SRC).toContain("Enter a valid WhatsApp number to receive this reminder.");
+  it("validates inline and sends the normalized recipient list with the request", () => {
+    expect(SRC).toContain("validateRecipientRows(recipients)");
     expect(SRC).toContain("recipient_phone: normalizedRecipient");
+    expect(SRC).toContain("recipient_phones: normalizedRecipients");
   });
 });

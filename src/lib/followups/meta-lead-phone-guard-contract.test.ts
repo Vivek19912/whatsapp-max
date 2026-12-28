@@ -63,7 +63,7 @@ describe("173 centralized Meta-lead phone predicate", () => {
 describe("creation routes enforce the guard before any write", () => {
   it("workspace followup-reminder POST validates explicitly-set numbers and supports dry-run pre-check", () => {
     // Guard runs before update/insert branches.
-    expect(reminderRoute).toContain("isMetaLeadPhoneNumber(supabase, outgoingRecipient)");
+    expect(reminderRoute).toContain("isMetaLeadPhoneNumber(supabase, candidate)");
     expect(reminderRoute.indexOf("isMetaLeadPhoneNumber")).toBeLessThan(
       reminderRoute.indexOf(".update({"),
     );
@@ -78,7 +78,7 @@ describe("creation routes enforce the guard before any write", () => {
   });
 
   it("generic followups POST validates the snapshot recipient before insert", () => {
-    expect(followupsRoute).toContain("isMetaLeadPhoneNumber(supabase, recipient_phone)");
+    expect(followupsRoute).toContain("isMetaLeadPhoneNumber(supabase, phone)");
     expect(followupsRoute.indexOf("isMetaLeadPhoneNumber")).toBeLessThan(
       followupsRoute.indexOf('.insert({'),
     );
@@ -99,11 +99,11 @@ describe("schedule dialog surfaces the rejection inline without partial saves", 
   });
 
   it("highlights the Send reminder to input and keeps the entered number", () => {
-    expect(dialog).toContain('aria-invalid={recipientError !== null}');
+    expect(dialog).toContain("ReminderRecipientsEditor");
     expect(dialog).toContain('id="fu-recipient-error"');
-    // Typing clears only the error — the entered number stays put
-    // (rejection paths never reset the recipient input).
+    // Editing clears only the error — the entered numbers stay put
+    // (rejection paths never reset the recipient inputs).
     expect(dialog).toContain("setRecipientError(null)");
-    expect(dialog).toContain("setRecipient(e.target.value)");
+    expect(dialog).toContain("setRecipients(next)");
   });
 });

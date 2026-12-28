@@ -119,8 +119,17 @@ export async function reconcileReminderDelivery(
     return none;
   }
 
-  // Only in-flight (sent, accepted-but-unreconciled) rows move.
-  if (!row || row.status !== "sent") return { matched: true, updated: false };
+  // Only in-flight (sent/partial, accepted-but-unreconciled) rows
+  // move. Partial rows reconcile delivered/read receipts onto the
+  // parent stamps (the parent wamid is the first recipient's);
+  // a failed receipt never flips a partial row wholesale — its
+  // per-recipient outcome already lives in recipient_deliveries.
+  if (!row || (row.status !== "sent" && row.status !== "partial")) {
+    return { matched: true, updated: false };
+  }
+  if (params.status === "failed" && row.status === "partial") {
+    return { matched: true, updated: false };
+  }
   if (params.status === "sent") return { matched: true, updated: false };
 
   const patch: Record<string, unknown> = {};

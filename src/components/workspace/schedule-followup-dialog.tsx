@@ -15,13 +15,16 @@ import {
   FollowupDateField,
   FollowupTimeField,
 } from "@/components/workspace/followup-datetime-pickers";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   FOLLOWUP_MESSAGE_MAX,
+  formatAgentNumberForDisplay,
   normalizeAgentWhatsappNumber,
+  parseRecipientPhones,
+  validateRecipientRows,
 } from "@/lib/followups/types";
+import { ReminderRecipientsEditor } from "@/components/followups/reminder-recipients-editor";
 import {
   META_LEAD_PHONE_CODE,
   META_LEAD_PHONE_ERROR,
@@ -100,12 +103,14 @@ export function ScheduleFollowupDialog({
     [leadName, leadPhone],
   );
   const [message, setMessage] = useState(defaultMessage);
-  // Per-reminder recipient ("Send reminder to"). Prefilled from the
-  // linked reminder's saved value, else the agent's current Settings
-  // default. The dirty ref keeps async prefills from clobbering
-  // typing — and from leaking one lead's/user's number into the
-  // next dialog session (reset on every open).
-  const [recipient, setRecipient] = useState("");
+  // Per-reminder recipients ("Send reminder to"). Prefilled from the
+  // linked reminder's saved list, else the agent's current Settings
+  // numbers (all selected). The dirty ref keeps async prefills from
+  // clobbering typing — and from leaking one lead's/user's numbers
+  // into the next dialog session (reset on every open). Edits here
+  // apply to THIS reminder only, never to global Settings.
+  const [recipients, setRecipients] = useState<string[]>([]);
+  const [recipientRowErrors, setRecipientRowErrors] = useState<Record<number, string>>({});
   // Tracks whether the agent typed into the recipient field since
   // the dialog opened, so async prefills never clobber typing — and
   // never leak one lead's/user's number into the next session
@@ -154,7 +159,8 @@ export function ScheduleFollowupDialog({
     setDate(parts?.date ?? defaultFollowupDate());
     setTime(parts?.time ?? DEFAULT_FOLLOWUP_TIME);
     setMessage(defaultMessage);
-    setRecipient("");
+    setRecipients([]);
+    setRecipientRowErrors({});
     recipientDirtyRef.current = false;
     setRecipientFromSettings(false);
     setLinkedReminderId(null);
@@ -164,22 +170,25 @@ export function ScheduleFollowupDialog({
     setRecipientError(null);
     let cancelled = false;
     const supabase = createClient();
-    const fetchProfileNumber = (async (): Promise<string | null> => {
-      if (!user?.id) return null;
+    const fetchProfileNumber = (async (): Promise<string[]> => {
+      if (!user?.id) return [];
       const { data, error } = await supabase
         .from("profiles")
-        .select("whatsapp_number")
+        .select("whatsapp_number, whatsapp_numbers")
         .eq("user_id", user.id)
         .maybeSingle();
-      if (error || !data) return null;
-      return normalizeAgentWhatsappNumber(
-        (data as { whatsapp_number?: unknown }).whatsapp_number,
-      );
+      if (error || !data) return [];
+      const rec = data as { whatsapp_number?: unknown; whatsapp_numbers?: unknown };
+      const list = parseRecipientPhones(rec.whatsapp_numbers);
+      if (list && list.length > 0) return list;
+      const single = normalizeAgentWhatsappNumber(rec.whatsapp_number);
+      return single ? [single] : [];
     })();
     const fetchLinked = (async (): Promise<{
       id?: unknown;
       message_text?: unknown;
       recipient_phone?: unknown;
+      recipient_phones?: unknown;
     } | null> => {
       try {
         const res = await fetch(
@@ -199,7 +208,7 @@ export function ScheduleFollowupDialog({
         return null;
       }
     })();
-    void Promise.all([fetchProfileNumber, fetchLinked]).then(([profileNumber, linked]) => {
+    void Promise.all([fetchProfileNumber, fetchLinked]).then(([profileNumbers, linked]) => {
       if (cancelled) return;
       setLinkedReminderId(
         typeof linked?.id === "string" && linked.id !== "" ? linked.id : null,
@@ -217,17 +226,18 @@ export function ScheduleFollowupDialog({
         );
       }
       if (recipientDirtyRef.current) return;
-      const savedRecipient =
-        typeof linked?.recipient_phone === "string" && linked.recipient_phone.trim() !== ""
-          ? linked.recipient_phone.trim()
-          : null;
-      if (savedRecipient) {
-        setRecipient(savedRecipient);
-      } else if (profileNumber) {
-        setRecipient(profileNumber);
+      const linkedList =
+        parseRecipientPhones(linked?.recipient_phones) ??
+        (typeof linked?.recipient_phone === "string" && linked.recipient_phone.trim() !== ""
+          ? [linked.recipient_phone.trim()]
+          : null);
+      if (linkedList && linkedList.length > 0) {
+        setRecipients(linkedList.map((n) => formatAgentNumberForDisplay(n)));
+      } else if (profileNumbers.length > 0) {
+        setRecipients(profileNumbers.map((n) => formatAgentNumberForDisplay(n)));
         setRecipientFromSettings(true);
       } else {
-        setRecipient("");
+        setRecipients([]);
       }
     });
     return () => {
@@ -248,14 +258,19 @@ export function ScheduleFollowupDialog({
       setError(validationError);
       return;
     }
-    // Validate the per-reminder destination with the same rules as
-    // Settings → Reminder WhatsApp Number. Invalid input blocks the
-    // save inline so no other field values are lost.
-    const normalizedRecipient = normalizeAgentWhatsappNumber(recipient);
-    if (!normalizedRecipient) {
-      setError("Enter a valid WhatsApp number to receive this reminder.");
+    // Validate every per-reminder recipient with the same rules as
+    // Settings → Reminder WhatsApp Numbers. Row errors are shown
+    // beside their inputs so no other field values are lost.
+    const { phones: normalizedRecipients, errors: rowErrors } =
+      validateRecipientRows(recipients);
+    setRecipientRowErrors(rowErrors);
+    if (normalizedRecipients.length === 0 || Object.keys(rowErrors).length > 0) {
+      if (normalizedRecipients.length === 0 && Object.keys(rowErrors).length === 0) {
+        setError("Add at least one WhatsApp number to receive this reminder.");
+      }
       return;
     }
+    const normalizedRecipient = normalizedRecipients[0];
     // Combine in the viewer's timezone into one unambiguous UTC
     // instant used for ALL writes below.
     const iso = combineFollowupDateTime(date, time);
@@ -278,6 +293,7 @@ export function ScheduleFollowupDialog({
           scheduled_for: iso,
           message: trimmedMessage === "" ? null : message,
           recipient_phone: normalizedRecipient,
+          recipient_phones: normalizedRecipients,
           lead_name: leadName,
           lead_phone: leadPhone,
           validate_only: true,
@@ -326,6 +342,7 @@ export function ScheduleFollowupDialog({
           scheduled_for: iso,
           message: trimmedMessage === "" ? null : message,
           recipient_phone: normalizedRecipient,
+          recipient_phones: normalizedRecipients,
           lead_name: leadName,
           lead_phone: leadPhone,
         }),
@@ -446,27 +463,18 @@ export function ScheduleFollowupDialog({
           </dl>
 
           <div className="grid gap-2">
-            <Label htmlFor="fu-recipient">Send reminder to</Label>
-            <Input
-              id="fu-recipient"
-              type="tel"
-              value={recipient}
-              onChange={(e) => {
-                setRecipient(e.target.value);
+            <ReminderRecipientsEditor
+              value={recipients}
+              onChange={(next) => {
+                setRecipients(next);
                 recipientDirtyRef.current = true;
                 setRecipientFromSettings(false);
                 setRecipientError(null);
+                setRecipientRowErrors({});
               }}
-              maxLength={32}
-              placeholder="WhatsApp number"
-              autoComplete="tel"
-              aria-invalid={recipientError !== null}
-              aria-describedby={recipientError ? "fu-recipient-error" : undefined}
-              className={
-                recipientError
-                  ? "border-red-500 focus-visible:ring-red-500/30"
-                  : undefined
-              }
+              disabled={busy}
+              errors={recipientRowErrors}
+              idPrefix="fu-recipient"
             />
             {recipientError ? (
               <p
@@ -478,7 +486,9 @@ export function ScheduleFollowupDialog({
               </p>
             ) : (
               <p className="text-xs text-muted-foreground">
-                {recipientFromSettings ? "Defaulted from Settings. You can change it for this reminder." : "Enter the WhatsApp number that should receive this reminder."}
+                {recipientFromSettings
+                  ? "Defaulted from Settings. Changes apply to this reminder only."
+                  : "Every number listed receives this reminder individually."}
               </p>
             )}
           </div>

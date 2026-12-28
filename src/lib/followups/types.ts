@@ -25,6 +25,7 @@ export const FOLLOWUP_STATUSES = [
   'scheduled',
   'processing',
   'sent',
+  'partial',
   'failed',
   'cancelled',
 ] as const;
@@ -38,6 +39,17 @@ export function isFollowupStatus(value: unknown): value is FollowupStatus {
   );
 }
 
+/** Per-recipient delivery outcome stored in `recipient_deliveries` JSONB. */
+export interface RecipientDelivery {
+  /** Canonical digits-only E.164 recipient. */
+  phone: string;
+  status: "pending" | "sent" | "failed";
+  attempts: number;
+  whatsapp_message_id: string | null;
+  failure_reason: string | null;
+  sent_at: string | null;
+}
+
 export interface Followup {
   id: string;
   account_id: string;
@@ -45,9 +57,18 @@ export interface Followup {
    * Immutable recipient snapshot: the creating agent's own WhatsApp
    * number (digits-only E.164) captured at creation. The scheduler
    * sends ONLY here. NULL only on legacy pre-snapshot rows, which
-   * the scheduler fails loudly instead of guessing.
+   * the scheduler fails loudly instead of guessing. For multi-
+   * recipient rows this mirrors the FIRST entry of recipient_phones.
    */
   recipient_phone: string | null;
+  /**
+   * Multi-recipient snapshot (migration 215). NULL = legacy single
+   * recipient via recipient_phone. Non-null lists are authoritative
+   * and immune to later Settings changes.
+   */
+  recipient_phones?: string[] | null;
+  /** Per-recipient outcomes for list rows; null on legacy rows. */
+  recipient_deliveries?: RecipientDelivery[] | null;
   /** Optional customer context only — NEVER the recipient. */
   contact_id: string | null;
   conversation_id: string | null;
@@ -96,6 +117,7 @@ export type FollowupDisplayStatus =
   | "scheduled"
   | "processing"
   | "sent"
+  | "partial"
   | "delivered"
   | "read"
   | "failed"
@@ -137,6 +159,8 @@ export interface FollowupInput {
   message_text: unknown;
   template_name?: unknown;
   template_language?: unknown;
+  /** Optional explicit recipient list (multi-recipient reminders). */
+  recipient_phones?: unknown;
 }
 
 export interface ValidFollowupInput {
@@ -217,6 +241,189 @@ export function formatAgentNumberForDisplay(value: unknown): string {
   const inMatch = digits.match(/^91(\d{5})(\d{5})$/);
   if (inMatch) return `+91 ${inMatch[1]} ${inMatch[2]}`;
   return digits === value ? `+${digits}` : value;
+}
+
+/** Maximum reminder recipients per reminder / per user Settings list. */
+export const MAX_REMINDER_RECIPIENTS = 10;
+
+/**
+ * Validate + normalize a candidate recipient LIST. Every entry is
+ * normalized with normalizeAgentWhatsappNumber; duplicates collapse
+ * by canonical digits with first-occurrence order preserved.
+ * Invalid or empty entries REJECT the whole list with an error
+ * naming the entry — user input is never silently discarded.
+ * An empty array returns [] (callers that require a recipient
+ * reject it themselves).
+ */
+export function normalizeRecipientPhones(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    throw new Error("Recipients must be a list of WhatsApp numbers.");
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  value.forEach((entry, index) => {
+    if (typeof entry !== "string" || entry.trim() === "") {
+      throw new Error(`Recipient ${index + 1} is empty — enter a WhatsApp number or remove the row.`);
+    }
+    const normalized = normalizeAgentWhatsappNumber(entry);
+    if (!normalized) {
+      throw new Error(
+        `Recipient ${index + 1} ("${entry.trim()}") is not a valid WhatsApp number. Use international format with country code, e.g. +919876543210.`,
+      );
+    }
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  });
+  if (out.length > MAX_REMINDER_RECIPIENTS) {
+    throw new Error(`A reminder can have at most ${MAX_REMINDER_RECIPIENTS} recipients.`);
+  }
+  return out;
+}
+
+/**
+ * Validate raw editor rows (strings as typed) into a canonical
+ * recipient list, collecting PER-ROW errors instead of throwing:
+ * blank rows among filled rows are errors, invalid rows name the
+ * problem, later duplicates of an earlier canonical number are
+ * flagged. Returns the de-duplicated canonical list (only rows
+ * without errors contribute).
+ */
+export function validateRecipientRows(rows: string[]): {
+  phones: string[];
+  errors: Record<number, string>;
+} {
+  const errors: Record<number, string> = {};
+  const phones: string[] = [];
+  const seen = new Set<string>();
+  const hasFilled = rows.some((r) => r.trim() !== "");
+  rows.forEach((raw, i) => {
+    const trimmed = raw.trim();
+    if (trimmed === "") {
+      if (hasFilled) errors[i] = "Enter a number or remove this row";
+      return;
+    }
+    const normalized = normalizeAgentWhatsappNumber(trimmed);
+    if (!normalized) {
+      errors[i] = "Enter a valid WhatsApp number, e.g. +919876543210";
+      return;
+    }
+    if (seen.has(normalized)) {
+      errors[i] = "Duplicate number — each number can appear only once";
+      return;
+    }
+    seen.add(normalized);
+    phones.push(normalized);
+  });
+  if (phones.length > MAX_REMINDER_RECIPIENTS) {
+    errors[-1] = `A reminder can have at most ${MAX_REMINDER_RECIPIENTS} recipients.`;
+  }
+  return { phones, errors };
+}
+
+/**
+ * Tolerant reader for a STORED recipient_phones JSONB value:
+ * returns the canonical list, or null when the value is not an
+ * array at all (legacy rows). Invalid stored entries are dropped
+ * (they were validated at write time; this only guards garbage).
+ */
+export function parseRecipientPhones(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    const normalized = normalizeAgentWhatsappNumber(entry);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+/** Tolerant reader for stored recipient_deliveries JSONB. */
+export function parseRecipientDeliveries(value: unknown): RecipientDelivery[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: RecipientDelivery[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const phone = normalizeAgentWhatsappNumber(rec.phone);
+    if (!phone) continue;
+    const status =
+      rec.status === "sent" || rec.status === "failed" ? rec.status : "pending";
+    out.push({
+      phone,
+      status,
+      attempts: typeof rec.attempts === "number" && Number.isFinite(rec.attempts) ? rec.attempts : 0,
+      whatsapp_message_id:
+        typeof rec.whatsapp_message_id === "string" ? rec.whatsapp_message_id : null,
+      failure_reason: typeof rec.failure_reason === "string" ? rec.failure_reason : null,
+      sent_at: typeof rec.sent_at === "string" ? rec.sent_at : null,
+    });
+  }
+  return out;
+}
+
+/**
+ * Resolve the effective recipient list for a stored row: the
+ * multi-recipient snapshot when present and non-empty, else the
+ * legacy single recipient_phone as a one-element list.
+ */
+export function resolveReminderRecipients(row: {
+  recipient_phones?: unknown;
+  recipient_phone?: string | null;
+}): string[] {
+  const list = parseRecipientPhones(row.recipient_phones);
+  if (list && list.length > 0) return list;
+  const single = normalizeAgentWhatsappNumber(row.recipient_phone);
+  return single ? [single] : [];
+}
+
+/** Order-sensitive equality for two canonical recipient lists. */
+export function recipientListsEqual(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((phone, i) => phone === b[i]);
+}
+
+/**
+ * Reconcile stored delivery records with a (possibly edited)
+ * recipient list: records for still-selected recipients are kept
+ * verbatim (sent stays sent — never re-sent), removed recipients
+ * drop out, newly selected recipients start pending. Failed
+ * records for still-selected recipients are kept as failed; the
+ * scheduler/manual retry re-attempts them when the parent row is
+ * re-armed.
+ */
+export function mergeRecipientDeliveries(
+  existing: RecipientDelivery[] | null | undefined,
+  phones: string[],
+): RecipientDelivery[] {
+  const byPhone = new Map<string, RecipientDelivery>();
+  for (const entry of existing ?? []) byPhone.set(entry.phone, entry);
+  return phones.map(
+    (phone) =>
+      byPhone.get(phone) ?? {
+        phone,
+        status: "pending" as const,
+        attempts: 0,
+        whatsapp_message_id: null,
+        failure_reason: null,
+        sent_at: null,
+      },
+  );
+}
+
+/** Fresh pending delivery records for a recipient list. */
+export function freshRecipientDeliveries(phones: string[]): RecipientDelivery[] {
+  return phones.map((phone) => ({
+    phone,
+    status: "pending" as const,
+    attempts: 0,
+    whatsapp_message_id: null,
+    failure_reason: null,
+    sent_at: null,
+  }));
 }
 
 /**

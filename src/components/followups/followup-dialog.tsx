@@ -22,8 +22,11 @@ import {
   FOLLOWUP_MESSAGE_MAX,
   formatAgentNumberForDisplay,
   normalizeAgentWhatsappNumber,
+  parseRecipientPhones,
+  validateRecipientRows,
   type Followup,
 } from "@/lib/followups/types";
+import { ReminderRecipientsEditor } from "@/components/followups/reminder-recipients-editor";
 
 /**
  * Create / edit a reminder. The reminder is delivered TO THE
@@ -67,11 +70,12 @@ export function FollowupDialog({
   const [date, setDate] = useState("");
   const [time, setTime] = useState("");
   const [message, setMessage] = useState("");
-  // The creator's own WhatsApp number — the reminder recipient.
-  // Fetched separately (not via useAuth) so a pre-migration schema
-  // degrades to the blocking state instead of breaking the dialog.
-    const [agentNumber, setAgentNumber] = useState<string | null>(null);
-  const [agentNumberLoading, setAgentNumberLoading] = useState(true);
+  // Reminder recipients: the creator's saved Settings list on
+  // create, the reminder's own snapshot when editing. Editable
+  // here for THIS reminder only — global Settings are untouched.
+  const [recipients, setRecipients] = useState<string[]>([]);
+  const [recipientsLoading, setRecipientsLoading] = useState(true);
+  const [recipientErrors, setRecipientErrors] = useState<Record<number, string>>({});
   const [senderLine, setSenderLine] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const { user } = useAuth();
@@ -88,46 +92,57 @@ export function FollowupDialog({
       setTime("");
       setMessage("");
     }
-    // Recipient: the creator's CURRENT Reminder WhatsApp Number
-    // (`profiles.whatsapp_number` — the same field Settings →
-    // Reminder WhatsApp Number reads and writes). Re-fetched on
-    // every open and reset first so a previously loaded value can
-    // never linger after the user saves a new number in Settings.
-    // Missing/invalid = blocking state (the server also fails
-    // closed on save).
-    setAgentNumberLoading(true);
-    setAgentNumber(null);
-    const supabase = createClient();
-    if (user?.id) {
-      // Two-arg `then` (no `.catch`): the PostgREST builder's
-      // thenable types as PromiseLike, which has no `catch`.
-      void supabase
-        .from("profiles")
-        .select("whatsapp_number")
-        .eq("user_id", user.id)
-        .maybeSingle()
-        .then(
-          ({ data, error }) => {
-            if (error || !data) {
-              setAgentNumber(null);
-            } else {
-              // Strict normalization applies the +91 default for
-              // bare 10-digit numbers; null blocks submission.
-              setAgentNumber(
-                normalizeAgentWhatsappNumber(
-                  (data as { whatsapp_number?: unknown }).whatsapp_number,
-                ),
-              );
-            }
-            setAgentNumberLoading(false);
-          },
-          () => {
-            setAgentNumber(null);
-            setAgentNumberLoading(false);
-          },
-        );
+    // Recipients: editing uses the reminder's own saved snapshot
+    // (recipient_phones, legacy fallback recipient_phone); creating
+    // uses the creator's CURRENT Settings list
+    // (`profiles.whatsapp_numbers`, legacy fallback the single
+    // `whatsapp_number`). Re-fetched on every open and reset first
+    // so a previously loaded value can never linger.
+    setRecipientsLoading(true);
+    setRecipientErrors({});
+    if (editing) {
+      const mine =
+        parseRecipientPhones(editing.recipient_phones) ??
+        (editing.recipient_phone ? [editing.recipient_phone] : []);
+      setRecipients(mine.map((n) => formatAgentNumberForDisplay(n)));
+      setRecipientsLoading(false);
     } else {
-      setAgentNumberLoading(false);
+      setRecipients([]);
+      const supabase = createClient();
+      if (user?.id) {
+        // Two-arg `then` (no `.catch`): the PostgREST builder's
+        // thenable types as PromiseLike, which has no `catch`.
+        void supabase
+          .from("profiles")
+          .select("whatsapp_number, whatsapp_numbers")
+          .eq("user_id", user.id)
+          .maybeSingle()
+          .then(
+            ({ data, error }) => {
+              if (error || !data) {
+                setRecipients([]);
+              } else {
+                const rec = data as { whatsapp_number?: unknown; whatsapp_numbers?: unknown };
+                const list = parseRecipientPhones(rec.whatsapp_numbers);
+                const mine =
+                  list && list.length > 0
+                    ? list
+                    : (() => {
+                        const single = normalizeAgentWhatsappNumber(rec.whatsapp_number);
+                        return single ? [single] : [];
+                      })();
+                setRecipients(mine.map((n) => formatAgentNumberForDisplay(n)));
+              }
+              setRecipientsLoading(false);
+            },
+            () => {
+              setRecipients([]);
+              setRecipientsLoading(false);
+            },
+          );
+      } else {
+        setRecipientsLoading(false);
+      }
     }
     // Connected sender (read-only context).
     fetch("/api/whatsapp/business-profile", { cache: "no-store" })
@@ -153,17 +168,23 @@ export function FollowupDialog({
     scheduledISO !== null &&
     !Number.isNaN(scheduledISO.getTime()) &&
     scheduledISO.getTime() > Date.now();
-  // The recipient is always the creator's saved number, so a
-  // missing agent number blocks submission (fail closed).
+  const recipientCheck = validateRecipientRows(recipients);
   const canSubmit =
     !saving &&
-    !agentNumberLoading &&
-    agentNumber !== null &&
+    !recipientsLoading &&
+    recipientCheck.phones.length > 0 &&
+    Object.keys(recipientCheck.errors).length === 0 &&
     scheduledValid &&
     message.trim().length > 0;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    const check = validateRecipientRows(recipients);
+    setRecipientErrors(check.errors);
+    if (check.phones.length === 0 || Object.keys(check.errors).length > 0) {
+      toast.error("Add at least one valid WhatsApp number to receive this reminder.");
+      return;
+    }
     if (!canSubmit || !scheduledISO) return;
     setSaving(true);
     try {
@@ -172,6 +193,7 @@ export function FollowupDialog({
         contact_id: null,
         scheduled_for: scheduledISO.toISOString(),
         message_text: message.trim(),
+        recipient_phones: check.phones,
         // New reminders are text-only. Preserve any template stored
         // on a legacy row being edited (no UI to change it).
         template_name: editing?.template_name ?? null,
@@ -208,16 +230,13 @@ export function FollowupDialog({
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="grid gap-4">
-          {!agentNumberLoading && agentNumber === null && (
-            <p
-              role="alert"
-              className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300"
-            >
-              Add your WhatsApp number in{" "}
+          {!recipientsLoading && recipientCheck.phones.length === 0 && (
+            <p className="text-sm text-muted-foreground">
+              Add a WhatsApp number below, or save your defaults in{" "}
               <Link href="/settings?tab=reminder-number" className="font-medium underline">
-                Settings → Reminder WhatsApp Number
-              </Link>{" "}
-              before creating a reminder.
+                Settings → Reminder WhatsApp Numbers
+              </Link>
+              .
             </p>
           )}
           <div className="grid grid-cols-2 gap-3">
@@ -242,6 +261,16 @@ export function FollowupDialog({
               />
             </div>
           </div>
+          <ReminderRecipientsEditor
+            value={recipients}
+            onChange={(next) => {
+              setRecipients(next);
+              setRecipientErrors({});
+            }}
+            disabled={saving || recipientsLoading}
+            errors={recipientErrors}
+            idPrefix="fu-recipient"
+          />
           {/* <p className="-mt-2 text-xs text-muted-foreground">
             Uses your device timezone.
           </p> */}
@@ -272,11 +301,11 @@ export function FollowupDialog({
             <div>
               <span className="text-muted-foreground">Send to · </span>
               <span className="font-medium text-foreground">
-                {agentNumberLoading
+                {recipientsLoading
                   ? "Loading…"
-                  : agentNumber
-                    ? formatAgentNumberForDisplay(agentNumber)
-                    : "Set your number in Settings → Reminder WhatsApp Number"}
+                  : recipientCheck.phones.length > 0
+                    ? recipientCheck.phones.map((n) => formatAgentNumberForDisplay(n)).join(", ")
+                    : "Add a number above"}
               </span>
             </div>
           </div>

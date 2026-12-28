@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   followups: [] as Array<Record<string, unknown>>,
   sends: [] as Array<{ to: string; text: string; accountId: string }>,
   sendBehavior: "ok" as "ok" | "meta-fail",
+  failPhones: [] as string[],
   tablesRead: [] as string[],
   writes: [] as Array<{ table: string; op: string }>,
   // Creator's CURRENT Reminder WhatsApp Number. Defaults to the
@@ -43,7 +44,7 @@ vi.mock("./reminder-send", async (importOriginal) => {
       params: { to: string; text: string },
     ) => {
       h.sends.push({ ...params, accountId });
-      if (h.sendBehavior === "meta-fail") {
+      if (h.sendBehavior === "meta-fail" || h.failPhones.includes(params.to)) {
         throw new actual.SendMessageError("meta_error", "Meta API error", 502);
       }
       return {
@@ -212,6 +213,7 @@ beforeEach(() => {
   h.followups = [];
   h.sends = [];
   h.sendBehavior = "ok";
+  h.failPhones = [];
   h.tablesRead = [];
   h.writes = [];
   h.profileNumber = "919876543210";
@@ -431,5 +433,120 @@ describe("drainDueFollowups (self-reminders)", () => {
     const out = await drainDueFollowups(db as never, NOW);
     expect(out).toMatchObject({ sent: 1 });
     expect(h.sends[0].accountId).toBe("acct-9");
+  });
+});
+
+describe("drainDueFollowups (multi-recipient list rows)", () => {
+  const A = "919876543210";
+  const B = "919123456780";
+  const C = "919999999999";
+
+  function listRow(overrides: Partial<Row> = {}): Row {
+    return row({
+      recipient_phone: A,
+      recipient_phones: [A, B],
+      recipient_custom: true,
+      ...overrides,
+    });
+  }
+
+  it("sends individually to every recipient and marks the parent sent", async () => {
+    const r = listRow();
+    h.followups = [r];
+    const out = await drainDueFollowups(fakeDb() as never, NOW);
+    expect(out).toMatchObject({ sent: 1, partial: 0, failed: 0 });
+    expect(h.sends.map((s) => s.to)).toEqual([A, B]);
+    expect(r.status).toBe("sent");
+    const deliveries = r.recipient_deliveries as Array<Record<string, unknown>>;
+    expect(deliveries.map((d) => d.phone)).toEqual([A, B]);
+    expect(deliveries.every((d) => d.status === "sent")).toBe(true);
+    expect(new Set(deliveries.map((d) => d.whatsapp_message_id)).size).toBe(2);
+    // Parent wamid mirrors the FIRST recipient (webhook correlation).
+    expect(r.whatsapp_message_id).toBe(deliveries[0].whatsapp_message_id);
+  });
+
+  it("first succeeds, second fails → partial; both attempted", async () => {
+    const r = listRow();
+    h.followups = [r];
+    h.failPhones = [B];
+    const out = await drainDueFollowups(fakeDb() as never, NOW);
+    expect(out).toMatchObject({ partial: 1, sent: 0, failed: 0 });
+    expect(h.sends.map((s) => s.to)).toEqual([A, B]);
+    expect(r.status).toBe("partial");
+    const deliveries = r.recipient_deliveries as Array<Record<string, unknown>>;
+    expect(deliveries.map((d) => d.status)).toEqual(["sent", "failed"]);
+    expect(deliveries[1].failure_reason).toContain("Meta API error");
+  });
+
+  it("first fails, second succeeds → partial (failure never blocks others)", async () => {
+    const r = listRow();
+    h.followups = [r];
+    h.failPhones = [A];
+    const out = await drainDueFollowups(fakeDb() as never, NOW);
+    expect(out).toMatchObject({ partial: 1 });
+    expect(h.sends.map((s) => s.to)).toEqual([A, B]);
+    expect(r.status).toBe("partial");
+  });
+
+  it("all fail → parent failed", async () => {
+    const r = listRow();
+    h.followups = [r];
+    h.failPhones = [A, B];
+    const out = await drainDueFollowups(fakeDb() as never, NOW);
+    expect(out).toMatchObject({ failed: 1, partial: 0 });
+    expect(r.status).toBe("failed");
+    const deliveries = r.recipient_deliveries as Array<Record<string, unknown>>;
+    expect(deliveries.map((d) => d.status)).toEqual(["failed", "failed"]);
+  });
+
+  it("crash recovery: stale processing row skips already-sent recipients", async () => {
+    const r = listRow({
+      status: "processing",
+      attempts: 1,
+      scheduled_for: "2026-01-01T00:00:00.000Z",
+      updated_at: new Date(NOW.getTime() - 11 * 60_000).toISOString(),
+      recipient_deliveries: [
+        { phone: A, status: "sent", attempts: 1, whatsapp_message_id: "wamid-earlier", failure_reason: null, sent_at: "2026-09-23T11:59:00.000Z" },
+        { phone: B, status: "pending", attempts: 0, whatsapp_message_id: null, failure_reason: null, sent_at: null },
+      ],
+    });
+    h.followups = [r];
+    const out = await drainDueFollowups(fakeDb() as never, NOW);
+    expect(out).toMatchObject({ sent: 1 });
+    // Only B was sent in this drain; A's earlier wamid preserved.
+    expect(h.sends.map((s) => s.to)).toEqual([B]);
+    const deliveries = r.recipient_deliveries as Array<Record<string, unknown>>;
+    expect(deliveries[0]).toMatchObject({ status: "sent", whatsapp_message_id: "wamid-earlier" });
+    expect(deliveries[1].status).toBe("sent");
+    expect(r.status).toBe("sent");
+  });
+
+  it("list snapshots are immune to later Settings changes (no refresh)", async () => {
+    const r = listRow();
+    h.followups = [r];
+    h.profileNumber = C; // creator changed Settings after scheduling
+    const out = await drainDueFollowups(fakeDb() as never, NOW);
+    expect(out).toMatchObject({ sent: 1 });
+    expect(h.sends.map((s) => s.to)).toEqual([A, B]);
+    expect(r.recipient_phone).toBe(A);
+  });
+
+  it("two reminders due at the same time both process independently", async () => {
+    const r1 = listRow();
+    const r2 = listRow({ recipient_phones: [C] , recipient_phone: C });
+    h.followups = [r1, r2];
+    const out = await drainDueFollowups(fakeDb() as never, NOW);
+    expect(out).toMatchObject({ processed: 2, sent: 2 });
+    expect(h.sends.map((s) => s.to)).toEqual([A, B, C]);
+  });
+
+  it("legacy single rows keep the exact pre-multi writes (no deliveries column)", async () => {
+    const r = row({});
+    h.followups = [r];
+    const out = await drainDueFollowups(fakeDb() as never, NOW);
+    expect(out).toMatchObject({ sent: 1 });
+    expect(h.sends.map((s) => s.to)).toEqual([A]);
+    expect(r.recipient_deliveries ?? null).toBeNull();
+    expect(r.status).toBe("sent");
   });
 });

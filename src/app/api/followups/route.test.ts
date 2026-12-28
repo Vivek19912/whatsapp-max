@@ -251,6 +251,54 @@ describe("POST /api/followups", () => {
     expect(h.rows).toHaveLength(0);
   });
 
+  it("creates a multi-recipient reminder from an explicit recipient_phones list", async () => {
+    const res = await POST(
+      post({ ...valid, recipient_phones: ["9876543210", "+91 91234 56780", "919876543210"] }),
+    );
+    expect(res.status).toBe(201);
+    const inserted = h.rows[0];
+    // Deduped canonical snapshot; first recipient mirrored.
+    expect(inserted.recipient_phones).toEqual(["919876543210", "919123456780"]);
+    expect(inserted.recipient_phone).toBe("919876543210");
+    expect(inserted.recipient_custom).toBe(true);
+    expect(inserted.recipient_deliveries).toEqual([
+      { phone: "919876543210", status: "pending", attempts: 0, whatsapp_message_id: null, failure_reason: null, sent_at: null },
+      { phone: "919123456780", status: "pending", attempts: 0, whatsapp_message_id: null, failure_reason: null, sent_at: null },
+    ]);
+    const json = (await res.json()) as { followup: Record<string, unknown> };
+    expect(json.followup.recipient_phones).toEqual(["919876543210", "919123456780"]);
+  });
+
+  it("defaults to the creator's full Settings list when no list is provided", async () => {
+    h.agentProfile = {
+      whatsapp_number: "919876543210",
+      whatsapp_numbers: ["919876543210", "919123456780"],
+    };
+    const res = await POST(post(valid));
+    expect(res.status).toBe(201);
+    expect(h.rows[0].recipient_phones).toEqual(["919876543210", "919123456780"]);
+    expect(h.rows[0].recipient_custom).toBe(false);
+  });
+
+  it("rejects an invalid recipient in the list and creates nothing", async () => {
+    const res = await POST(
+      post({ ...valid, recipient_phones: ["919876543210", "bogus"] }),
+    );
+    expect(res.status).toBe(400);
+    expect(h.rows).toHaveLength(0);
+  });
+
+  it("rejects the whole list when any recipient is a Meta lead number", async () => {
+    h.metaLeadPhone = true;
+    const res = await POST(
+      post({ ...valid, recipient_phones: ["919876543210", "919123456780"] }),
+    );
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { code: string };
+    expect(json.code).toBe("meta_lead_phone");
+    expect(h.rows).toHaveLength(0);
+  });
+
   it("allows creation when the number is not a Meta lead number", async () => {
     h.metaLeadPhone = false;
     const res = await POST(post(valid));

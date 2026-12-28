@@ -5,8 +5,14 @@ import {
   displayFollowupStatus,
   formatAgentNumberForDisplay,
   isFollowupStatus,
+  mergeRecipientDeliveries,
   normalizeAgentWhatsappNumber,
   normalizeRecipientPhone,
+  normalizeRecipientPhones,
+  parseRecipientDeliveries,
+  parseRecipientPhones,
+  resolveReminderRecipients,
+  validateRecipientRows,
   validateFollowupInput,
 } from "./types";
 
@@ -190,5 +196,71 @@ describe("display delivery state (Meta acceptance is not delivery)", () => {
     expect(
       displayFollowupStatus({ ...base, read_at: "2026-11-08T10:34:26.000Z" }),
     ).toBe("read");
+    expect(displayFollowupStatus({ ...base, status: "partial" })).toBe("partial");
+  });
+});
+
+describe("multi-recipient helpers", () => {
+  it("normalizes equivalent formats to one canonical list, deduped in order", () => {
+    expect(
+      normalizeRecipientPhones(["9876543210", "+91 9876543210", "91 9876543210", "+919123456780"]),
+    ).toEqual(["919876543210", "919123456780"]);
+  });
+
+  it("rejects invalid, empty and non-list input with useful errors", () => {
+    expect(() => normalizeRecipientPhones("919876543210")).toThrow(/list of WhatsApp numbers/);
+    expect(() => normalizeRecipientPhones(["919876543210", ""])).toThrow(/Recipient 2 is empty/);
+    expect(() => normalizeRecipientPhones(["not-a-number"])).toThrow(/Recipient 1/);
+    expect(() => normalizeRecipientPhones([42])).toThrow(/Recipient 1 is empty/);
+  });
+
+  it("enforces the maximum of 10 recipients", () => {
+    const eleven = Array.from({ length: 11 }, (_, i) => `9198765432${String(i).padStart(2, "0")}`);
+    expect(() => normalizeRecipientPhones(eleven)).toThrow(/at most 10/);
+  });
+
+  it("validateRecipientRows maps per-row errors and keeps valid phones", () => {
+    const { phones, errors } = validateRecipientRows([
+      "+919876543210",
+      "bogus",
+      "9876543210",
+      "",
+    ]);
+    expect(phones).toEqual(["919876543210"]);
+    expect(errors[1]).toContain("valid WhatsApp number");
+    expect(errors[2]).toContain("Duplicate");
+    expect(errors[3]).toContain("remove this row");
+  });
+
+  it("parseRecipientPhones tolerates legacy/garbage stored values", () => {
+    expect(parseRecipientPhones(null)).toBeNull();
+    expect(parseRecipientPhones("919876543210")).toBeNull();
+    expect(parseRecipientPhones(["919876543210", "junk", 42])).toEqual(["919876543210"]);
+    expect(parseRecipientPhones([])).toEqual([]);
+  });
+
+  it("resolveReminderRecipients prefers the list, falls back to legacy single", () => {
+    expect(
+      resolveReminderRecipients({ recipient_phones: ["919876543210"], recipient_phone: "911111111111" }),
+    ).toEqual(["919876543210"]);
+    expect(resolveReminderRecipients({ recipient_phones: null, recipient_phone: "+919876543210" })).toEqual([
+      "919876543210",
+    ]);
+    expect(resolveReminderRecipients({ recipient_phones: [], recipient_phone: null })).toEqual([]);
+    expect(resolveReminderRecipients({})).toEqual([]);
+  });
+
+  it("mergeRecipientDeliveries preserves sent, drops removed, adds pending", () => {
+    const merged = mergeRecipientDeliveries(
+      parseRecipientDeliveries([
+        { phone: "919876543210", status: "sent", attempts: 1, whatsapp_message_id: "wamid-1", failure_reason: null, sent_at: "2026-12-29T10:00:00.000Z" },
+        { phone: "919999999999", status: "failed", attempts: 1, whatsapp_message_id: null, failure_reason: "boom", sent_at: null },
+      ]),
+      ["919876543210", "919123456780"],
+    );
+    expect(merged).toEqual([
+      { phone: "919876543210", status: "sent", attempts: 1, whatsapp_message_id: "wamid-1", failure_reason: null, sent_at: "2026-12-29T10:00:00.000Z" },
+      { phone: "919123456780", status: "pending", attempts: 0, whatsapp_message_id: null, failure_reason: null, sent_at: null },
+    ]);
   });
 });

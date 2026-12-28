@@ -13,8 +13,13 @@ import {
   isMetaLeadPhoneNumber,
 } from "@/lib/followups/meta-lead-phone-guard";
 import {
+  freshRecipientDeliveries,
   isFollowupStatus,
   normalizeAgentWhatsappNumber,
+  normalizeRecipientPhones,
+  parseRecipientDeliveries,
+  parseRecipientPhones,
+  recipientListsEqual,
   validateFollowupInput,
   type Followup,
   type FollowupCreator,
@@ -26,6 +31,8 @@ function toFollowup(row: Record<string, unknown>): Followup {
     id: row.id as string,
     account_id: row.account_id as string,
     recipient_phone: (row.recipient_phone as string | null) ?? null,
+    recipient_phones: parseRecipientPhones(row.recipient_phones),
+    recipient_deliveries: parseRecipientDeliveries(row.recipient_deliveries),
     contact_id: (row.contact_id as string | null) ?? null,
     conversation_id: (row.conversation_id as string | null) ?? null,
     scheduled_for: row.scheduled_for as string,
@@ -59,6 +66,7 @@ const DISPLAY_VIEWS = [
   "scheduled",
   "processing",
   "sent",
+  "partial",
   "delivered",
   "read",
   "failed",
@@ -114,26 +122,25 @@ function applyViewFilter<Q extends StatusFilterable>(
 }
 
 /**
- * Load the creating agent's stored WhatsApp number
- * (`profiles.whatsapp_number`) and normalize it to the canonical
- * digits-only form Meta expects. Returns null when the agent has
- * no (or no valid) stored number — and also when the column does
- * not exist yet (pre-migration schema): both cases fail closed at
- * the caller, never substituting another number.
+ * The creator's full saved reminder list (migration 215):
+ * `whatsapp_numbers` when present/non-empty, else the legacy
+ * single `whatsapp_number` as a one-element list.
  */
-async function loadAgentRecipientPhone(
+async function loadAgentRecipientPhones(
   supabase: SupabaseClient,
   userId: string,
-): Promise<string | null> {
+): Promise<string[]> {
   const { data, error } = await supabase
     .from("profiles")
-    .select("whatsapp_number")
+    .select("whatsapp_number, whatsapp_numbers")
     .eq("user_id", userId)
     .maybeSingle();
-  if (error || !data) return null;
-  return normalizeAgentWhatsappNumber(
-    (data as { whatsapp_number?: unknown }).whatsapp_number,
-  );
+  if (error || !data) return [];
+  const rec = data as { whatsapp_number?: unknown; whatsapp_numbers?: unknown };
+  const list = parseRecipientPhones(rec.whatsapp_numbers);
+  if (list && list.length > 0) return list;
+  const single = normalizeAgentWhatsappNumber(rec.whatsapp_number);
+  return single ? [single] : [];
 }
 
 /**
@@ -553,16 +560,29 @@ export async function POST(request: Request) {
       );
     }
 
-    // Resolve the creator's stored WhatsApp number and snapshot it.
-    // Fail closed: without a valid agent number there is no
-    // recipient, and NO fallback (customer / business / email) may
-    // be substituted. A missing column (pre-migration schema) also
-    // fails closed — the error tells the agent what to do.
-    const recipient_phone = await loadAgentRecipientPhone(
-      supabase,
-      userId,
-    );
-    if (!recipient_phone) {
+    // Resolve recipients and snapshot them. An explicit
+    // `recipient_phones` list wins (validated per number); absent
+    // falls back to the creator's saved Settings list. Fail
+    // closed: without at least one valid number there is no
+    // recipient, and NO fallback (customer / business / email)
+    // may be substituted.
+    const settingsPhones = await loadAgentRecipientPhones(supabase, userId);
+    let phones: string[];
+    let explicitList = false;
+    if (body.recipient_phones !== undefined) {
+      try {
+        phones = normalizeRecipientPhones(body.recipient_phones);
+      } catch (err) {
+        return NextResponse.json(
+          { error: err instanceof Error ? err.message : "Invalid recipients." },
+          { status: 400 },
+        );
+      }
+      explicitList = true;
+    } else {
+      phones = settingsPhones;
+    }
+    if (phones.length === 0) {
       return NextResponse.json(
         {
           error:
@@ -571,21 +591,34 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
-    // Meta-lead guard: the snapshot destination must not belong to
-    // a Meta Lead Ads lead of this account (all tables). Runs
+    // Meta-lead guard: NO snapshot destination may belong to a
+    // Meta Lead Ads lead of this account (all tables). Runs
     // before the insert, so a rejected number creates nothing.
-    if (await isMetaLeadPhoneNumber(supabase, recipient_phone)) {
-      return NextResponse.json(
-        { error: META_LEAD_PHONE_ERROR, code: META_LEAD_PHONE_CODE },
-        { status: 400 },
-      );
+    for (const phone of phones) {
+      if (await isMetaLeadPhoneNumber(supabase, phone)) {
+        return NextResponse.json(
+          { error: META_LEAD_PHONE_ERROR, code: META_LEAD_PHONE_CODE },
+          { status: 400 },
+        );
+      }
     }
+    const multi = explicitList || phones.length > 1;
+    const recipient_phone = phones[0];
 
     const { data, error } = await supabase
       .from("whatsapp_followups")
       .insert({
         account_id: accountId,
         recipient_phone,
+        ...(multi
+          ? {
+              recipient_phones: phones,
+              recipient_deliveries: freshRecipientDeliveries(phones),
+              recipient_custom: explicitList
+                ? !recipientListsEqual(phones, settingsPhones)
+                : false,
+            }
+          : {}),
         contact_id: null,
         // No thread for a self-reminder: delivery goes straight to
         // the agent's number, never into a customer conversation.

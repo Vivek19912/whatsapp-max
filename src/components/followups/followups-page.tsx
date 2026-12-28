@@ -38,6 +38,7 @@ const STATUS_TONE: Record<FollowupStatus, string> = {
   scheduled: "border-primary/40 text-primary",
   processing: "border-amber-500/40 text-amber-600 dark:text-amber-400",
   sent: "border-emerald-500/40 text-emerald-600 dark:text-emerald-400",
+  partial: "border-amber-500/40 text-amber-600 dark:text-amber-400",
   failed: "border-red-500/40 text-red-500",
   cancelled: "border-border text-muted-foreground",
 };
@@ -248,8 +249,18 @@ export function FollowupsPage() {
                       </span>
                     </span>
                   </p>
-                  {f.status === "failed" && f.failure_reason && (
+                  {f.recipient_phones && f.recipient_phones.length > 1 && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      +{f.recipient_phones.length - 1} more recipient{f.recipient_phones.length === 2 ? "" : "s"}
+                    </p>
+                  )}
+                  {(f.status === "failed" || f.status === "partial") && f.failure_reason && (
                     <p className="mt-1 text-xs text-red-500">{f.failure_reason}</p>
+                  )}
+                  {f.status === "partial" && f.sent_at && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Partially delivered · sent {formatWhen(f.sent_at)}
+                    </p>
                   )}
                   {f.status === "sent" && f.sent_at && (
                     <p className="mt-1 text-xs text-muted-foreground">
@@ -267,7 +278,7 @@ export function FollowupsPage() {
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {(f.status === "scheduled" || f.status === "failed") &&
+                  {(f.status === "scheduled" || f.status === "failed" || f.status === "partial") &&
                     canSendMessages && (
                       <Button
                         type="button"
@@ -293,7 +304,7 @@ export function FollowupsPage() {
                       Cancel
                     </Button>
                   )}
-                  {f.status === "failed" && canSendMessages && (
+                  {(f.status === "failed" || f.status === "partial") && canSendMessages && (
                     <Button
                       type="button"
                       variant="outline"

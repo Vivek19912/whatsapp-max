@@ -60,7 +60,10 @@ function fakeSupabase() {
   function lastWrite() {
     return h.writes[h.writes.length - 1] ?? {};
   }
-  return { from: () => api };
+  return {
+    from: () => api,
+    rpc: async () => ({ data: false, error: null }),
+  };
 }
 
 const { PATCH } = await import("./route");
@@ -121,6 +124,38 @@ describe("PATCH /api/followups/[id]", () => {
     h.role = "admin";
     const res = await PATCH(patch({ action: "cancel" }), params);
     expect(res.status).toBe(200);
+  });
+
+  it("replaces the recipient list on a partial reminder, preserving sent deliveries", async () => {
+    h.row = {
+      id: "fu-1",
+      account_id: "acct-1",
+      contact_id: "c-1",
+      recipient_phone: "919876543210",
+      recipient_phones: ["919876543210", "919123456780"],
+      recipient_deliveries: [
+        { phone: "919876543210", status: "sent", attempts: 1, whatsapp_message_id: "wamid-1", failure_reason: null, sent_at: "2026-12-29T10:00:00.000Z" },
+        { phone: "919123456780", status: "failed", attempts: 1, whatsapp_message_id: null, failure_reason: "boom", sent_at: null },
+      ],
+      created_by: "user-1",
+      status: "partial",
+      scheduled_for: "2999-01-01T10:00:00.000Z",
+      message_text: "Hi",
+      template_name: null,
+      template_language: null,
+    };
+    const res = await PATCH(
+      patch({ recipient_phones: ["919876543210", "919999999999"] }),
+      params,
+    );
+    expect(res.status).toBe(200);
+    const write = h.writes[0];
+    expect(write.recipient_phones).toEqual(["919876543210", "919999999999"]);
+    expect(write.recipient_phone).toBe("919876543210");
+    expect(write.recipient_deliveries).toEqual([
+      { phone: "919876543210", status: "sent", attempts: 1, whatsapp_message_id: "wamid-1", failure_reason: null, sent_at: "2026-12-29T10:00:00.000Z" },
+      { phone: "919999999999", status: "pending", attempts: 0, whatsapp_message_id: null, failure_reason: null, sent_at: null },
+    ]);
   });
 
   it("404s cross-account ids and 403s viewers", async () => {

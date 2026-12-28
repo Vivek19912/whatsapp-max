@@ -4,7 +4,14 @@ import {
   SendMessageError,
   sendReminderViaTemplate,
 } from '@/lib/followups/reminder-send';
-import { normalizeAgentWhatsappNumber } from '@/lib/followups/types';
+import {
+  mergeRecipientDeliveries,
+  normalizeAgentWhatsappNumber,
+  parseRecipientDeliveries,
+  parseRecipientPhones,
+  resolveReminderRecipients,
+  type RecipientDelivery,
+} from '@/lib/followups/types';
 import { persistReminderOutboundMessage } from '@/lib/whatsapp/send-message';
 
 // ============================================================
@@ -57,6 +64,9 @@ interface FollowupRow {
   id: string;
   account_id: string;
   recipient_phone: string | null;
+  /** Multi-recipient snapshot (migration 215); null = legacy single. */
+  recipient_phones: string[] | null;
+  recipient_deliveries: RecipientDelivery[] | null;
   contact_id: string | null;
   conversation_id: string | null;
   scheduled_for: string;
@@ -80,6 +90,8 @@ function toFollowup(row: Record<string, unknown>): FollowupRow {
     id: row.id as string,
     account_id: row.account_id as string,
     recipient_phone: (row.recipient_phone as string | null) ?? null,
+    recipient_phones: parseRecipientPhones(row.recipient_phones),
+    recipient_deliveries: parseRecipientDeliveries(row.recipient_deliveries),
     contact_id: (row.contact_id as string | null) ?? null,
     conversation_id: (row.conversation_id as string | null) ?? null,
     scheduled_for: row.scheduled_for as string,
@@ -96,6 +108,7 @@ function toFollowup(row: Record<string, unknown>): FollowupRow {
 export interface DrainResult {
   processed: number;
   sent: number;
+  partial: number;
   failed: number;
   skipped: number;
 }
@@ -225,7 +238,7 @@ async function processOne(
   db: SupabaseClient,
   row: FollowupRow,
   now: Date = new Date(),
-): Promise<'sent' | 'failed' | 'skipped'> {
+): Promise<'sent' | 'partial' | 'failed' | 'skipped'> {
   // Re-read under the claim: skip anything no longer scheduled
   // (cancelled concurrently) or already finished.
   const { data: fresh, error: freshErr } = await db
@@ -235,14 +248,17 @@ async function processOne(
     .maybeSingle();
   if (freshErr || !fresh) return 'skipped';
   const current = toFollowup(fresh as Record<string, unknown>);
-  if (current.status === 'cancelled' || current.status === 'sent') {
+  if (current.status === 'cancelled' || current.status === 'sent' || current.status === 'partial') {
     return 'skipped';
   }
-  // The recipient is the immutable creation-time snapshot of the
-  // creator's own WhatsApp number. Legacy rows without one fail
-  // loudly — the scheduler must never guess (no customer phone,
-  // no profile re-read, no conversation inference).
-  if (!current.recipient_phone) {
+  // List rows (migration 215) carry their own immutable snapshot;
+  // legacy rows resolve through the single recipient_phone exactly
+  // as before. Rows with neither fail loudly — the scheduler must
+  // never guess (no customer phone, no profile re-read, no
+  // conversation inference).
+  const storedList = parseRecipientPhones(current.recipient_phones);
+  const listMode = storedList !== null;
+  if (!listMode && !current.recipient_phone) {
     await markFollowup(db, row.id, {
       status: 'failed',
       failed_at: new Date().toISOString(),
@@ -264,16 +280,32 @@ async function processOne(
     return 'failed';
   }
 
-  // Stale-snapshot refresh (scheduled rows only — history is never
-  // rewritten): when the creator changed their Reminder WhatsApp
-  // Number after scheduling, the stored snapshot points at the old
-  // handset. Re-point this row to the CURRENT configured number
-  // before sending and log it. The Customer field is never
-  // consulted — destination is always the creator's own number.
-  const refreshed = await refreshStaleRecipient(db, row, current);
-  if (refreshed !== null) {
-    current.recipient_phone = refreshed;
+  // Stale-snapshot refresh (LEGACY single rows only — scheduled rows
+  // only, history is never rewritten): when the creator changed
+  // their Reminder WhatsApp Number after scheduling, the stored
+  // snapshot points at the old handset. Re-point this row to the
+  // CURRENT configured number before sending and log it. List rows
+  // are NEVER refreshed: their creation-time snapshot is
+  // authoritative even if Settings changed afterwards.
+  if (!listMode) {
+    const refreshed = await refreshStaleRecipient(db, row, current);
+    if (refreshed !== null) {
+      current.recipient_phone = refreshed;
+    }
   }
+  const recipients = resolveReminderRecipients(current);
+  if (recipients.length === 0) {
+    await markFollowup(db, row.id, {
+      status: 'failed',
+      failed_at: new Date().toISOString(),
+      failure_reason:
+        'Reminder has no recipient phone number. Re-create it after adding your WhatsApp number in Settings → Your profile.',
+    });
+    return 'failed';
+  }
+  // Per-recipient progress (list rows only are persisted; legacy
+  // single rows keep the exact pre-multi writes below).
+  const deliveries = mergeRecipientDeliveries(current.recipient_deliveries, recipients);
 
   // Routing is template-only (no text branch): every reminder
   // sends through the creator's personal APPROVED template when
@@ -281,93 +313,154 @@ async function processOne(
   // The 24-hour window is observed below for logging/diagnostics
   // only — it never changes the send path. Template
   // misconfiguration fails loudly with the reason stored.
-  let windowOpen = false;
-  const sendMode: "template" = "template";
+  const sendMode = "template" as const;
 
-  try {
+  // Sequential fan-out: each recipient gets an individual send and
+  // an immediately-persisted outcome (list rows), so one failure
+  // never blocks the rest and a crashed-worker reclaim skips
+  // already-sent recipients instead of duplicating them. (If Meta
+  // accepts a send but the process dies before the outcome write,
+  // that one recipient can be re-sent on reclaim — the existing
+  // at-least-once semantics of this outbox, not exactly-once.)
+  for (const phone of recipients) {
+    const entry = deliveries.find((d) => d.phone === phone);
+    if (!entry || entry.status === 'sent') continue;
+    entry.attempts += 1;
+    let windowOpen = false;
     try {
-      windowOpen = await isReminderWindowOpen(
+      try {
+        windowOpen = await isReminderWindowOpen(db, current.account_id, phone, now);
+      } catch {
+        windowOpen = false;
+      }
+      const result = await sendReminderViaTemplate(
         db,
         current.account_id,
-        current.recipient_phone,
-        now,
+        { to: phone, text: current.message_text },
+        // Personal-first template resolution: this reminder sends
+        // through ITS CREATOR's fallback template when set — never
+        // another agent's configuration.
+        current.created_by,
       );
-    } catch {
-      windowOpen = false;
-    }
-    const result = await sendReminderViaTemplate(
-      db,
-      current.account_id,
-      {
-        to: current.recipient_phone,
-        text: current.message_text,
-      },
-      // Personal-first template resolution: this reminder sends
-      // through ITS CREATOR's fallback template when set — never
-      // another agent's configuration.
-      current.created_by,
-    );
-    await markFollowup(db, row.id, {
-      status: 'sent',
-      sent_at: new Date().toISOString(),
-      whatsapp_message_id: result.whatsappMessageId,
-      failure_reason: null,
-    });
-    // Inbox persistence (best-effort, never throws): thread the
-    // COMPLETE rendered template body onto the RECIPIENT's own
-    // conversation so the Inbox matches the handset. The wamid
-    // dedupes retries; a failure here must not flip the reminder
-    // back to failed.
-    await persistReminderOutboundMessage(db, {
-      accountId: current.account_id,
-      recipientPhone: current.recipient_phone,
-      auditUserId: row.created_by as string,
-      contentText: result.renderedText ?? current.message_text,
-      whatsappMessageId: result.whatsappMessageId,
-      templateName: result.templateName ?? null,
-    });
-    // Delivery diagnostics only (never tokens, never full numbers):
-    // one line per accepted send so a future non-delivery is
-    // traceable from logs alone — Meta acceptance, addressing, the
-    // wamid that later status webhooks correlate on, and which path
-    // delivered it.
-    console.log('[followups] reminder sent', {
-      reminder_id: row.id,
-      to: maskPhoneForLog(current.recipient_phone),
-      window_open: windowOpen,
-      send_mode: sendMode,
-      phone_number_id: result.phoneNumberId,
-      whatsapp_message_id: result.whatsappMessageId,
-      via: result.via ?? 'template',
-      ...(result.templateName ? { template_name: result.templateName } : {}),
-      ...(result.templateLanguage
-        ? { template_language: result.templateLanguage }
-        : {}),
-      ...(result.recipientWaId ? { recipient_wa_id: result.recipientWaId } : {}),
-    });
-    return 'sent';
-  } catch (err) {
-    const reason =
-      err instanceof SendMessageError
-        ? err.message
-        : err instanceof Error
+      entry.status = 'sent';
+      entry.whatsapp_message_id = result.whatsappMessageId;
+      entry.failure_reason = null;
+      entry.sent_at = new Date().toISOString();
+      if (listMode) {
+        const firstSent = deliveries.find((d) => d.status === 'sent');
+        await markFollowup(db, row.id, {
+          recipient_deliveries: deliveries,
+          whatsapp_message_id: firstSent?.whatsapp_message_id ?? null,
+        });
+      }
+      // Inbox persistence (best-effort, never throws): thread the
+      // COMPLETE rendered template body onto THIS RECIPIENT's own
+      // conversation so the Inbox matches the handset. The wamid
+      // dedupes retries; a failure here must not flip the outcome.
+      await persistReminderOutboundMessage(db, {
+        accountId: current.account_id,
+        recipientPhone: phone,
+        auditUserId: row.created_by as string,
+        contentText: result.renderedText ?? current.message_text,
+        whatsappMessageId: result.whatsappMessageId,
+        templateName: result.templateName ?? null,
+      });
+      // Delivery diagnostics only (never tokens, never full numbers).
+      console.log('[followups] reminder sent', {
+        reminder_id: row.id,
+        to: maskPhoneForLog(phone),
+        window_open: windowOpen,
+        send_mode: sendMode,
+        phone_number_id: result.phoneNumberId,
+        whatsapp_message_id: result.whatsappMessageId,
+        via: result.via ?? 'template',
+        ...(result.templateName ? { template_name: result.templateName } : {}),
+        ...(result.templateLanguage
+          ? { template_language: result.templateLanguage }
+          : {}),
+        ...(result.recipientWaId ? { recipient_wa_id: result.recipientWaId } : {}),
+      });
+    } catch (err) {
+      const reason =
+        err instanceof SendMessageError
           ? err.message
-          : 'Send failed.';
-    console.error('[followups] reminder send failed', {
-      reminder_id: row.id,
-      to: maskPhoneForLog(current.recipient_phone),
-      window_open: windowOpen,
-      send_mode: sendMode,
-      error_code: err instanceof SendMessageError ? err.code : 'unknown',
-      reason,
-    });
+          : err instanceof Error
+            ? err.message
+            : 'Send failed.';
+      entry.status = 'failed';
+      entry.failure_reason = reason;
+      entry.sent_at = null;
+      if (listMode) {
+        await markFollowup(db, row.id, { recipient_deliveries: deliveries });
+      }
+      console.error('[followups] reminder send failed', {
+        reminder_id: row.id,
+        to: maskPhoneForLog(phone),
+        window_open: windowOpen,
+        send_mode: sendMode,
+        error_code: err instanceof SendMessageError ? err.code : 'unknown',
+        reason,
+      });
+    }
+  }
+
+  const sentEntries = deliveries.filter((d) => d.status === 'sent');
+  const failedEntries = deliveries.filter((d) => d.status === 'failed');
+  const nowIso = new Date().toISOString();
+  if (!listMode) {
+    // Legacy single-recipient writes, exactly as before.
+    const only = deliveries[0];
+    if (only?.status === 'sent') {
+      await markFollowup(db, row.id, {
+        status: 'sent',
+        sent_at: nowIso,
+        whatsapp_message_id: only.whatsapp_message_id,
+        failure_reason: null,
+      });
+      return 'sent';
+    }
     await markFollowup(db, row.id, {
       status: 'failed',
-      failed_at: new Date().toISOString(),
-      failure_reason: reason,
+      failed_at: nowIso,
+      failure_reason: only?.failure_reason ?? 'Send failed.',
     });
     return 'failed';
   }
+  const firstSent = sentEntries[0] ?? null;
+  const latestSentAt =
+    sentEntries.map((d) => d.sent_at).filter((v): v is string => typeof v === 'string').sort().pop() ??
+    null;
+  if (failedEntries.length === 0) {
+    await markFollowup(db, row.id, {
+      status: 'sent',
+      sent_at: latestSentAt ?? nowIso,
+      failed_at: null,
+      whatsapp_message_id: firstSent?.whatsapp_message_id ?? null,
+      failure_reason: null,
+      recipient_deliveries: deliveries,
+    });
+    return 'sent';
+  }
+  if (sentEntries.length === 0) {
+    await markFollowup(db, row.id, {
+      status: 'failed',
+      sent_at: null,
+      failed_at: nowIso,
+      whatsapp_message_id: null,
+      failure_reason: failedEntries[0]?.failure_reason ?? 'Send failed.',
+      recipient_deliveries: deliveries,
+    });
+    return 'failed';
+  }
+  await markFollowup(db, row.id, {
+    status: 'partial',
+    sent_at: latestSentAt ?? nowIso,
+    failed_at: nowIso,
+    whatsapp_message_id: firstSent?.whatsapp_message_id ?? null,
+    failure_reason: failedEntries[0]?.failure_reason ?? 'Send failed.',
+    recipient_deliveries: deliveries,
+  });
+  return 'partial';
 }
 
 /**
@@ -391,7 +484,7 @@ export async function drainDueFollowups(
   db: SupabaseClient,
   now: Date = new Date(),
 ): Promise<DrainResult> {
-  const outcome: DrainResult = { processed: 0, sent: 0, failed: 0, skipped: 0 };
+  const outcome: DrainResult = { processed: 0, sent: 0, partial: 0, failed: 0, skipped: 0 };
   try {
     const staleCutoff = new Date(now.getTime() - FOLLOWUP_STALE_MS).toISOString();
     const { data: due, error } = await db

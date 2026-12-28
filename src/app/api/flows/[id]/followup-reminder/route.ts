@@ -10,8 +10,15 @@ import {
   isMetaLeadPhoneNumber,
 } from "@/lib/followups/meta-lead-phone-guard";
 import {
+  freshRecipientDeliveries,
+  mergeRecipientDeliveries,
   normalizeAgentWhatsappNumber,
+  normalizeRecipientPhones,
+  parseRecipientDeliveries,
+  parseRecipientPhones,
+  recipientListsEqual,
   validateFollowupInput,
+  type RecipientDelivery,
 } from "@/lib/followups/types";
 import {
   buildWorkspaceFollowupMessage,
@@ -55,6 +62,8 @@ interface LinkRow {
   status: string;
   created_by: string | null;
   recipient_phone: string | null;
+  recipient_phones: string[] | null;
+  recipient_deliveries: RecipientDelivery[] | null;
   recipient_custom: boolean;
 }
 
@@ -141,6 +150,69 @@ async function loadAgentRecipientPhone(
   );
 }
 
+/**
+ * The creator's full saved reminder list (migration 215):
+ * `whatsapp_numbers` when present/non-empty, else the legacy
+ * single `whatsapp_number` as a one-element list.
+ */
+async function loadAgentRecipientPhones(
+  supabase: SupabaseClient,
+  userId: string,
+): Promise<string[]> {
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("whatsapp_number, whatsapp_numbers")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error || !data) return [];
+  const rec = data as { whatsapp_number?: unknown; whatsapp_numbers?: unknown };
+  const list = parseRecipientPhones(rec.whatsapp_numbers);
+  if (list && list.length > 0) return list;
+  const single = normalizeAgentWhatsappNumber(rec.whatsapp_number);
+  return single ? [single] : [];
+}
+
+/** Effective stored recipient list for a linked row (list ?? legacy single). */
+function effectiveStoredList(row: {
+  recipient_phones: string[] | null;
+  recipient_phone: string | null;
+}): string[] {
+  if (row.recipient_phones && row.recipient_phones.length > 0) return row.recipient_phones;
+  return row.recipient_phone ? [row.recipient_phone] : [];
+}
+
+/**
+ * Resolve an explicit recipient LIST against a stored row (or a
+ * create). Unchanged lists keep the stored custom flag and every
+ * delivery record; changed lists mark custom only when they also
+ * differ from the current Settings list, and deliveries merge so
+ * already-sent recipients are never re-sent.
+ */
+function resolveExplicitList(
+  explicitList: string[],
+  profilePhones: string[],
+  stored: LinkRow | null,
+): {
+  recipient_phones: string[];
+  recipient_phone: string;
+  recipient_custom: boolean;
+  recipient_deliveries: RecipientDelivery[];
+} {
+  const unchanged =
+    stored !== null && recipientListsEqual(explicitList, effectiveStoredList(stored));
+  return {
+    recipient_phones: explicitList,
+    recipient_phone: explicitList[0],
+    recipient_custom: unchanged
+      ? stored.recipient_custom
+      : !recipientListsEqual(explicitList, profilePhones),
+    recipient_deliveries: mergeRecipientDeliveries(
+      stored?.recipient_deliveries ?? null,
+      explicitList,
+    ),
+  };
+}
+
 function bad(message: string, status = 400) {
   return NextResponse.json({ error: message }, { status });
 }
@@ -150,11 +222,11 @@ async function findOpenLink(
   accountId: string,
   runId: string,
   createdBy?: string | null,
-  statuses: string[] = ["scheduled", "failed", "processing"],
+  statuses: string[] = ["scheduled", "failed", "partial", "processing"],
 ): Promise<LinkRow | null> {
   let query = supabase
     .from("whatsapp_followups")
-    .select("id, status, created_by, recipient_phone, recipient_custom")
+    .select("id, status, created_by, recipient_phone, recipient_phones, recipient_deliveries, recipient_custom")
     .eq("account_id", accountId)
     .eq("source_kind", WORKSPACE_FOLLOWUP_SOURCE_KIND)
     .eq("source_run_id", runId)
@@ -179,6 +251,8 @@ async function findOpenLink(
     status: found.status as string,
     created_by: (found.created_by as string | null) ?? null,
     recipient_phone: (found.recipient_phone as string | null) ?? null,
+    recipient_phones: parseRecipientPhones(found.recipient_phones),
+    recipient_deliveries: parseRecipientDeliveries(found.recipient_deliveries),
     recipient_custom: (found.recipient_custom as boolean | null) ?? false,
   };
 }
@@ -271,7 +345,7 @@ export async function GET(
     }
     const { data, error } = await supabase
       .from("whatsapp_followups")
-      .select("id, scheduled_for, message_text, status, recipient_phone")
+      .select("id, scheduled_for, message_text, status, recipient_phone, recipient_phones")
       .eq("id", linked.id)
       .eq("account_id", accountId)
       .maybeSingle();
@@ -287,6 +361,7 @@ export async function GET(
         message_text: row.message_text,
         status: row.status,
         recipient_phone: (row.recipient_phone as string | null) ?? null,
+        recipient_phones: parseRecipientPhones(row.recipient_phones),
       },
     });
   } catch (err) {
@@ -401,12 +476,14 @@ export async function POST(
     }
 
     const profile_phone = await loadAgentRecipientPhone(supabase, userId);
+    const profilePhones = await loadAgentRecipientPhones(supabase, userId);
 
     // Per-reminder destination override from the Schedule Follow-up
-    // dialog's "Send reminder to" field. A provided value is
-    // normalized with the same rules as Settings; an invalid one is
-    // a 400 (never silently replaced, never the lead's number).
-    // Absent/blank falls back to the legacy per-row behaviour.
+    // dialog. `recipient_phones` (list) wins when provided; the
+    // legacy single `recipient_phone` is still accepted. Provided
+    // values are normalized with the same rules as Settings; an
+    // invalid one is a 400 (never silently replaced, never the
+    // lead's number). Absent falls back to legacy per-row behaviour.
     const rawRecipient = body.recipient_phone;
     let explicitRecipient: string | null = null;
     if (typeof rawRecipient === "string" && rawRecipient.trim() !== "") {
@@ -415,6 +492,17 @@ export async function POST(
         return bad("Enter a valid WhatsApp number to receive this reminder.");
       }
       explicitRecipient = normalized;
+    }
+    let explicitList: string[] | null = null;
+    if (body.recipient_phones !== undefined) {
+      try {
+        explicitList = normalizeRecipientPhones(body.recipient_phones);
+      } catch (err) {
+        return bad(err instanceof Error ? err.message : "Invalid recipients.");
+      }
+      if (explicitList.length === 0) {
+        return bad("Add at least one WhatsApp number to receive this reminder.");
+      }
     }
 
     const existing = await findManageableOpenLink(supabase, {
@@ -426,25 +514,38 @@ export async function POST(
 
     // Meta-lead guard: a destination being SET must not belong to a
     // Meta Lead Ads lead of this account (all tables). Updates that
-    // keep the stored recipient are untouched, so editing a message
+    // keep the stored recipients are untouched, so editing a message
     // or rescheduling never trips on an unchanged number; creates
     // fall back to the profile snapshot (which then IS the new
-    // recipient). Runs before any write, so a rejected number
-    // creates nothing.
+    // recipient list). Runs before any write, so a rejected number
+    // creates nothing. Every recipient in a newly-set list is
+    // checked independently.
+    const existingEffective = existing ? effectiveStoredList(existing) : [];
     const recipientChanging =
       explicitRecipient !== null &&
       (!existing || explicitRecipient !== existing.recipient_phone);
-    const outgoingRecipient =
-      explicitRecipient ?? (existing ? null : profile_phone);
-    if (
-      (recipientChanging || !existing) &&
-      outgoingRecipient &&
-      (await isMetaLeadPhoneNumber(supabase, outgoingRecipient))
-    ) {
-      return NextResponse.json(
-        { error: META_LEAD_PHONE_ERROR, code: META_LEAD_PHONE_CODE },
-        { status: 400 },
-      );
+    const listChanging =
+      explicitList !== null &&
+      (!existing || !recipientListsEqual(explicitList, existingEffective));
+    const guardCandidates: string[] =
+      explicitList !== null
+        ? listChanging
+          ? explicitList
+          : []
+        : explicitRecipient !== null
+          ? recipientChanging
+            ? [explicitRecipient]
+            : []
+          : existing
+            ? []
+            : profilePhones;
+    for (const candidate of guardCandidates) {
+      if (await isMetaLeadPhoneNumber(supabase, candidate)) {
+        return NextResponse.json(
+          { error: META_LEAD_PHONE_ERROR, code: META_LEAD_PHONE_CODE },
+          { status: 400 },
+        );
+      }
     }
 
     // Read-only pre-validation for the Schedule dialog: every check
@@ -476,6 +577,10 @@ export async function POST(
         explicitRecipient,
         profile_phone,
       );
+      const listResolved =
+        explicitList !== null
+          ? resolveExplicitList(explicitList, profilePhones, existing)
+          : null;
       const { data, error } = await supabase
         .from("whatsapp_followups")
         .update({
@@ -484,12 +589,18 @@ export async function POST(
           status: "scheduled",
           failure_reason: null,
           failed_at: null,
-          recipient_phone: resolved.recipient_phone,
-          recipient_custom: resolved.recipient_custom,
+          recipient_phone: listResolved?.recipient_phone ?? resolved.recipient_phone,
+          recipient_custom: listResolved?.recipient_custom ?? resolved.recipient_custom,
+          ...(listResolved
+            ? {
+                recipient_phones: listResolved.recipient_phones,
+                recipient_deliveries: listResolved.recipient_deliveries,
+              }
+            : {}),
         })
         .eq("id", existing.id)
         .eq("account_id", accountId)
-        .select("id, scheduled_for, message_text, status, recipient_phone")
+        .select("id, scheduled_for, message_text, status, recipient_phone, recipient_phones")
         .single();
       if (error) throw error;
       const row = data as Record<string, unknown>;
@@ -500,13 +611,28 @@ export async function POST(
           message_text: row.message_text,
           status: row.status,
           recipient_phone: row.recipient_phone ?? null,
+          recipient_phones: parseRecipientPhones(row.recipient_phones),
           created: false,
         },
       });
     }
 
     const created = resolveRecipientUpdate(null, explicitRecipient, profile_phone);
-    if (!created.recipient_phone) {
+    // List snapshot for creation: explicit list wins; otherwise a
+    // multi-number Settings list is snapshotted as-is; a single
+    // Settings number keeps the exact legacy insert shape.
+    const createdList =
+      explicitList !== null
+        ? resolveExplicitList(explicitList, profilePhones, null)
+        : profilePhones.length > 1
+          ? {
+              recipient_phones: profilePhones,
+              recipient_phone: profilePhones[0],
+              recipient_custom: false,
+              recipient_deliveries: freshRecipientDeliveries(profilePhones),
+            }
+          : null;
+    if (!createdList && !created.recipient_phone) {
       return bad(
         "Add your WhatsApp number in Settings → Reminder WhatsApp Number before creating a reminder.",
       );
@@ -516,8 +642,14 @@ export async function POST(
       .from("whatsapp_followups")
       .insert({
         account_id: accountId,
-        recipient_phone: created.recipient_phone,
-        recipient_custom: created.recipient_custom,
+        recipient_phone: createdList?.recipient_phone ?? created.recipient_phone,
+        recipient_custom: createdList?.recipient_custom ?? created.recipient_custom,
+        ...(createdList
+          ? {
+              recipient_phones: createdList.recipient_phones,
+              recipient_deliveries: createdList.recipient_deliveries,
+            }
+          : {}),
         contact_id: null,
         conversation_id: null,
         scheduled_for: input.scheduled_for,
@@ -529,7 +661,7 @@ export async function POST(
         source_kind: WORKSPACE_FOLLOWUP_SOURCE_KIND,
         source_run_id: runId,
       })
-      .select("id, scheduled_for, message_text, status, recipient_phone")
+      .select("id, scheduled_for, message_text, status, recipient_phone, recipient_phones")
       .single();
     if (error) {
       // Lost a concurrent insert race: the winner's row is now the
@@ -568,6 +700,10 @@ export async function POST(
           explicitRecipient,
           profile_phone,
         );
+        const racedList =
+          explicitList !== null
+            ? resolveExplicitList(explicitList, profilePhones, winner)
+            : createdList;
         const { data: updated, error: updateErr } = await supabase
           .from("whatsapp_followups")
           .update({
@@ -576,12 +712,18 @@ export async function POST(
             status: "scheduled",
             failure_reason: null,
             failed_at: null,
-            recipient_phone: raced.recipient_phone,
-            recipient_custom: raced.recipient_custom,
+            recipient_phone: racedList?.recipient_phone ?? raced.recipient_phone,
+            recipient_custom: racedList?.recipient_custom ?? raced.recipient_custom,
+            ...(racedList
+              ? {
+                  recipient_phones: racedList.recipient_phones,
+                  recipient_deliveries: racedList.recipient_deliveries,
+                }
+              : {}),
           })
           .eq("id", winner.id)
           .eq("account_id", accountId)
-          .select("id, scheduled_for, message_text, status, recipient_phone")
+          .select("id, scheduled_for, message_text, status, recipient_phone, recipient_phones")
           .single();
         if (updateErr) throw updateErr;
         const row = updated as Record<string, unknown>;
@@ -592,6 +734,7 @@ export async function POST(
             message_text: row.message_text,
             status: row.status,
             recipient_phone: row.recipient_phone ?? null,
+            recipient_phones: parseRecipientPhones(row.recipient_phones),
             created: false,
           },
         });
@@ -607,6 +750,7 @@ export async function POST(
           message_text: row.message_text,
           status: row.status,
           recipient_phone: row.recipient_phone ?? null,
+          recipient_phones: parseRecipientPhones(row.recipient_phones),
           created: true,
         },
       },
