@@ -33,6 +33,7 @@ import { decrypt } from "@/lib/whatsapp/encryption";
 import { standardContactFromAnswers } from "@/lib/meta-lead-ads/normalize";
 import {
   formatLeadDetailsForNotification,
+  sanitizeLeadDetailsParameter,
   LEAD_DETAILS_NO_RESPONSES,
 } from "@/lib/meta-lead-ads/lead-details";
 import { getMetaSmtpStatus } from "@/lib/meta-lead-ads/notify";
@@ -1017,8 +1018,15 @@ export function buildAssignmentBodyParams(
       `Template ${label} cannot be sent with complete lead details: it has no {{3}} details variable. Choose a template with a third {{3}} variable for the form responses, or turn off Include Complete Lead Details.`,
     );
   }
+  // Defensive send-time sanitization: snapshots enqueued before
+  // the single-line formatter existed may still hold multiline
+  // text, which Meta rejects with #132018 (no new-line/tab chars
+  // or >4 consecutive spaces in a parameter). Sanitize the
+  // outgoing value only — the stored snapshot is never rewritten.
+  // An empty result still falls back, so {{3}} is never empty.
+  const sanitizedDetails = detailsOn ? sanitizeLeadDetailsParameter(leadDetails) : "";
   const detailsValue =
-    detailsOn && leadDetails.trim() !== "" ? leadDetails : LEAD_DETAILS_NO_RESPONSES;
+    sanitizedDetails !== "" ? sanitizedDetails : LEAD_DETAILS_NO_RESPONSES;
   const body: string[] = [];
   for (const n of bodyIndices) {
     if (n === 1) {

@@ -3,7 +3,10 @@
 //
 // Builds the single {{3}} template-variable block carrying every
 // ANSWERED Instant Form question for one lead: "Label: value"
-// lines, one per question, in form order. Pure and
+// pairs joined by " | " on ONE line, in form order. Meta rejects
+// template parameters containing new-line/tab characters or more
+// than 4 consecutive spaces (#132018), so the block is always
+// single-line (see sanitizeLeadDetailsParameter). Pure and
 // dependency-light — unit tested directly.
 //
 // Sources, in priority order:
@@ -46,7 +49,34 @@ export const LEAD_DETAILS_NO_RESPONSES = "No additional form responses provided.
  */
 export const LEAD_DETAILS_MAX_LENGTH = 1024;
 
-const TRUNCATION_SUFFIX = "\n… (details truncated)";
+const TRUNCATION_SUFFIX = " … (details truncated)";
+
+/**
+ * Make any text safe to send as a WhatsApp template text
+ * parameter. Meta error #132018: "Param text cannot have
+ * new-line/tab characters or more than 4 consecutive spaces".
+ *
+ * Rules: tabs/form-feeds/vertical-tabs become spaces; every line
+ * break (CRLF/CR/LF) becomes a " | " separator; runs of
+ * whitespace collapse to a single space (so never more than 4
+ * consecutive spaces); repeated separators from blank lines
+ * collapse to one; leading/trailing separators and whitespace
+ * are trimmed. All other characters — including Unicode and
+ * meaningful punctuation — are preserved verbatim. Applied at
+ * format time AND again at send time, so outbox snapshots
+ * written before this sanitizer existed are handled without
+ * rewriting the stored snapshot.
+ */
+export function sanitizeLeadDetailsParameter(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  let s = String(value);
+  s = s.replace(/[\t\f\v]/g, " ");
+  s = s.replace(/\r\n|\r|\n/g, " | ");
+  s = s.replace(/\s{2,}/g, " ");
+  s = s.replace(/(\s*\|\s*){2,}/g, " | ");
+  s = s.replace(/^\s*\|\s*/, "").replace(/\s*\|\s*$/, "");
+  return s.trim();
+}
 
 /** Answer keys never repeated in the block (name/phone ride {{1}}/{{2}}). */
 const SUPPRESSED_IDENTITY_KEYS: ReadonlySet<string> = new Set([
@@ -194,11 +224,13 @@ function entriesFromAnswers(
 
 /**
  * Format every answered (non-identity) form question for one lead
- * as "Label: value" lines for the {{3}} template variable.
+ * as "Label: value" pairs joined by " | " on a single line for
+ * the {{3}} template variable (see sanitizeLeadDetailsParameter
+ * for why no line breaks may survive).
  * Returns LEAD_DETAILS_NO_RESPONSES when nothing usable exists.
- * Blocks longer than LEAD_DETAILS_MAX_LENGTH are truncated at a
- * line boundary with a clear suffix — answers are never silently
- * dropped without the salesperson being told.
+ * Blocks longer than LEAD_DETAILS_MAX_LENGTH are truncated with
+ * a clear suffix — answers are never silently dropped without
+ * the salesperson being told.
  */
 export function formatLeadDetailsForNotification(input: LeadDetailsInput): string {
   const questions = parseStoredQuestions(input.questions);
@@ -215,12 +247,12 @@ export function formatLeadDetailsForNotification(input: LeadDetailsInput): strin
   }
   if (entries.length === 0) return LEAD_DETAILS_NO_RESPONSES;
 
-  const block = entries.map((e) => `${e.label}: ${e.value}`).join("\n");
+  const block = sanitizeLeadDetailsParameter(
+    entries.map((e) => `${e.label}: ${e.value}`).join("\n"),
+  );
   if (block.length <= LEAD_DETAILS_MAX_LENGTH) return block;
 
   const budget = LEAD_DETAILS_MAX_LENGTH - TRUNCATION_SUFFIX.length;
-  const cut = block.slice(0, budget);
-  const lastNewline = cut.lastIndexOf("\n");
-  const head = (lastNewline > 0 ? cut.slice(0, lastNewline) : cut).trimEnd();
+  const head = block.slice(0, budget).replace(/[\s|]+$/, "");
   return head + TRUNCATION_SUFFIX;
 }

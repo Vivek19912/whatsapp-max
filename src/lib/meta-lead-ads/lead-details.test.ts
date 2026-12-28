@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatLeadDetailsForNotification,
   isUsableDetailValue,
+  sanitizeLeadDetailsParameter,
   LEAD_DETAILS_MAX_LENGTH,
   LEAD_DETAILS_NO_RESPONSES,
 } from "./lead-details";
@@ -46,7 +47,8 @@ describe("formatLeadDetailsForNotification — raw field_data", () => {
         { name: "number_of_travellers", values: ["2 Adults"] },
       ],
     });
-    expect(out).toBe("Travel destination: Bali\nNumber of travellers: 2 Adults");
+    expect(out).toBe("Travel destination: Bali | Number of travellers: 2 Adults");
+    expect(out).not.toContain("\n");
   });
 
   it("preserves 0 and false answers", () => {
@@ -58,7 +60,7 @@ describe("formatLeadDetailsForNotification — raw field_data", () => {
       ],
     });
     expect(out).toBe(
-      "number_of_children: 0\nneeds_visa: false\nflexible_dates: false",
+      "number_of_children: 0 | needs_visa: false | flexible_dates: false",
     );
   });
 
@@ -73,7 +75,7 @@ describe("formatLeadDetailsForNotification — raw field_data", () => {
         { name: "city", values: ["Jaipur"] },
       ],
     });
-    expect(out).toBe("City: Goa, Manali\nCity: Jaipur");
+    expect(out).toBe("City: Goa, Manali | City: Jaipur");
   });
 
   it("resolves option keys to human-readable labels", () => {
@@ -122,7 +124,7 @@ describe("formatLeadDetailsForNotification — raw field_data", () => {
     expect(out).toBe(LEAD_DETAILS_NO_RESPONSES);
   });
 
-  it("truncates oversized blocks at a line boundary with a clear suffix", () => {
+  it("truncates oversized blocks with a clear suffix, still single-line", () => {
     const fieldData = Array.from({ length: 60 }, (_, i) => ({
       name: `question_${i}`,
       values: [`answer-${i}-${"x".repeat(30)}`],
@@ -130,7 +132,21 @@ describe("formatLeadDetailsForNotification — raw field_data", () => {
     const out = formatLeadDetailsForNotification({ fieldData });
     expect(out.length).toBeLessThanOrEqual(LEAD_DETAILS_MAX_LENGTH);
     expect(out).toContain("(details truncated)");
+    expect(out).not.toContain("\n");
     expect(out.startsWith("question_0: answer-0-")).toBe(true);
+  });
+
+  it("flattens multiline, tabbed and over-spaced answers into one safe line", () => {
+    const out = formatLeadDetailsForNotification({
+      fieldData: [
+        { name: "notes", values: ["first line\r\nsecond\tline    with     spaces"] },
+        { name: "city", values: ["Lucknow"] },
+        { name: "empty_note", values: ["   "] },
+      ],
+    });
+    expect(out).toBe("notes: first line | second line with spaces | city: Lucknow");
+    expect(out).not.toMatch(/\n|\r|\t/);
+    expect(out).not.toMatch(/ {5,}/);
   });
 });
 
@@ -149,7 +165,7 @@ describe("formatLeadDetailsForNotification — legacy answers fallback", () => {
       },
     });
     expect(out).toBe(
-      "Travel destination: Bali\nDeparture city: Lucknow\nNumber of travellers: 2",
+      "Travel destination: Bali | Departure city: Lucknow | Number of travellers: 2",
     );
   });
 
@@ -162,7 +178,7 @@ describe("formatLeadDetailsForNotification — legacy answers fallback", () => {
         notes: undefined,
       },
     });
-    expect(out).toBe("travel_destination: Bali\nnumber_of_children: 0");
+    expect(out).toBe("travel_destination: Bali | number_of_children: 0");
   });
 
   it("returns the fallback for empty/absent sources", () => {
@@ -171,5 +187,42 @@ describe("formatLeadDetailsForNotification — legacy answers fallback", () => {
     expect(
       formatLeadDetailsForNotification({ fieldData: [], answers: { full_name: "A" } }),
     ).toBe(LEAD_DETAILS_NO_RESPONSES);
+  });
+});
+
+describe("sanitizeLeadDetailsParameter (Meta #132018)", () => {
+  it("converts LF, CRLF and CR breaks to ' | ' separators", () => {
+    expect(sanitizeLeadDetailsParameter("A: 1\nB: 2\r\nC: 3\rD: 4")).toBe(
+      "A: 1 | B: 2 | C: 3 | D: 4",
+    );
+  });
+
+  it("replaces tabs with spaces and collapses repeated spaces to one", () => {
+    expect(sanitizeLeadDetailsParameter("a\t\tb     c      d")).toBe("a b c d");
+  });
+
+  it("collapses blank-line separators and trims edge separators", () => {
+    expect(sanitizeLeadDetailsParameter("\nA: 1\n\n\nB: 2\n")).toBe("A: 1 | B: 2");
+  });
+
+  it("preserves Unicode, Hindi and meaningful special characters", () => {
+    expect(sanitizeLeadDetailsParameter("शहर: लखनऊ\nCafé — ₹50,000!!")).toBe(
+      "शहर: लखनऊ | Café — ₹50,000!!",
+    );
+  });
+
+  it("keeps 0 / false text and returns empty for blank input", () => {
+    expect(sanitizeLeadDetailsParameter("children: 0\nvisa: false")).toBe(
+      "children: 0 | visa: false",
+    );
+    expect(sanitizeLeadDetailsParameter("   \n\t  ")).toBe("");
+    expect(sanitizeLeadDetailsParameter(null)).toBe("");
+    expect(sanitizeLeadDetailsParameter(undefined)).toBe("");
+  });
+
+  it("output never contains newline/tab or more than 4 consecutive spaces", () => {
+    const out = sanitizeLeadDetailsParameter("x\n\ty     z\r\n\r\nw");
+    expect(out).not.toMatch(/[\n\r\t]/);
+    expect(out).not.toMatch(/ {5,}/);
   });
 });

@@ -2658,7 +2658,7 @@ export function TableAssignmentDialog({
                                 body: [
                                   "Rahul Sharma",
                                   "9876543210",
-                                  "Travel destination: Bali\nDeparture city: Lucknow\nTravel month: April 2027\nNumber of travellers: 2 Adults",
+                                  "Travel destination: Bali | Departure city: Lucknow | Travel month: April 2027 | Number of travellers: 2 Adults",
                                 ],
                               },
                             };

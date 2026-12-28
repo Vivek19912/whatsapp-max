@@ -1105,7 +1105,7 @@ describe("Include Complete Lead Details (Meta tables, table-level, default OFF)"
   });
 
   it("previews {{3}} with sample form responses when enabled", () => {
-    expect(dialog).toContain("Travel destination: Bali\\nDeparture city: Lucknow");
+    expect(dialog).toContain("Travel destination: Bali | Departure city: Lucknow");
     expect(dialog).toContain("if (!includeCompleteDetails) return base;");
   });
 

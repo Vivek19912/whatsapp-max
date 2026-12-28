@@ -813,6 +813,44 @@ describe("drainTableAssignmentNotifications", () => {
     expect(h.notifications[0].next_attempt_at).toBeNull();
   });
 
+  it("sends a pre-existing multiline snapshot sanitized, without rewriting the row (#132018)", async () => {
+    const db = fakeSupabase();
+    h.whatsappConfigs = [
+      { account_id: "acct-1", access_token: encrypt("token-1"), phone_number_id: "pn-1" },
+    ];
+    h.templates = [
+      {
+        account_id: "acct-1",
+        name: "new_lead_notify_final",
+        language: "en_US",
+        status: "APPROVED",
+        body_text: "Lead Name: {{1}} Phone Number: {{2}} Details : {{3}}",
+      },
+    ];
+    const snapshot = "Travel destination: Bhutan\nNumber of travellers: 2";
+    queued({
+      channel: "whatsapp",
+      assignee_id: "assignee-ext",
+      to_phone: "+15551234567",
+      flow_run_id: "run-1",
+      template_name: "new_lead_notify_final",
+      template_language: "en_US",
+      lead_name: "Asha",
+      lead_phone: "+919876543210",
+      lead_details: snapshot,
+    });
+    const result = await drainTableAssignmentNotifications(db as never);
+    expect(result).toMatchObject({ sent: 1, failed: 0 });
+    expect(h.sentWhatsapp).toHaveLength(1);
+    expect(h.sentWhatsapp[0]).toMatchObject({
+      messageParams: {
+        body: ["Asha", "+919876543210", "Travel destination: Bhutan | Number of travellers: 2"],
+      },
+    });
+    // Stored snapshot untouched by the send-time sanitization.
+    expect(h.notifications[0].lead_details).toBe(snapshot);
+  });
+
   it("fails terminally before Meta when the lead phone is missing for {{2}}", async () => {
     const db = fakeSupabase();
     h.whatsappConfigs = [
@@ -1371,13 +1409,49 @@ describe("buildAssignmentBodyParams", () => {
         "en_US",
         "Rahul Sharma",
         "+919876543210",
-        "Travel destination: Bali\nDeparture city: Lucknow",
+        "Travel destination: Bali | Departure city: Lucknow",
       ),
     ).toEqual([
       "Rahul Sharma",
       "+919876543210",
-      "Travel destination: Bali\nDeparture city: Lucknow",
+      "Travel destination: Bali | Departure city: Lucknow",
     ]);
+  });
+
+  it("sanitizes a pre-existing multiline outbox snapshot at send time (#132018)", () => {
+    // Snapshots enqueued before the single-line formatter existed
+    // hold "Label: value\n..." text, which Meta rejects. The
+    // outgoing {{3}} must be single-line; the stored snapshot in
+    // the row is not rewritten by the builder.
+    const out = buildAssignmentBodyParams(
+      tpl("{{1}} {{2}} {{3}}"),
+      "t",
+      "en_US",
+      "Asha",
+      "+15550001111",
+      "Travel destination: Bhutan\r\nNumber of travellers:\t2     Adults\n\nशहर: लखनऊ",
+    );
+    expect(out).toEqual([
+      "Asha",
+      "+15550001111",
+      "Travel destination: Bhutan | Number of travellers: 2 Adults | शहर: लखनऊ",
+    ]);
+    const details = out[2];
+    expect(details).not.toMatch(/[\n\r\t]/);
+    expect(details).not.toMatch(/ {5,}/);
+  });
+
+  it("never sends an empty {{3}} after sanitization", () => {
+    expect(
+      buildAssignmentBodyParams(
+        tpl("{{1}} {{2}} {{3}}"),
+        "t",
+        "en_US",
+        "Asha",
+        "+15550001111",
+        "\n\t  \n",
+      ),
+    ).toEqual(["Asha", "+15550001111", "No additional form responses provided."]);
   });
 
   it("keeps legacy behaviour when details are off (null/undefined)", () => {
