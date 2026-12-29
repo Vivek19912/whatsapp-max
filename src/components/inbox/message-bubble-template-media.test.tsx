@@ -455,3 +455,55 @@ describe('template image top spacing (rendered component)', () => {
     expect(video).not.toMatch(/<span[^>]*absolute[^>]*>([\s\S]*?)Template/);
   });
 });
+
+describe('leadDetailHref CTA', () => {
+  const HREF = '/dashboard/lead-details/notif-123';
+
+  it('renders the clickable button for link-mode template messages', () => {
+    const out = renderToStaticMarkup(
+      <MessageBubble
+        message={msg({ content_text: 'Lead Name: Asha', template_name: 'new_lead_details_link' })}
+        leadDetailHref={HREF}
+      />,
+    );
+    expect(out).toContain('href="/dashboard/lead-details/notif-123"');
+    expect(out).toContain('View Lead Details');
+  });
+
+  it('renders in the media-header branch too', () => {
+    const out = renderToStaticMarkup(
+      <MessageBubble
+        message={msg({ content_text: 'Lead Name: Asha', template_name: 'new_lead_details_link' })}
+        template={{ header_type: 'image', header_media_url: IMG }}
+        leadDetailHref={HREF}
+      />,
+    );
+    expect(out).toContain('href="/dashboard/lead-details/notif-123"');
+    expect(out).toContain('View Lead Details');
+  });
+
+  it('does not render without an href, for inline templates or plain messages', () => {
+    const inline = renderToStaticMarkup(
+      <MessageBubble message={msg({ content_text: 'Details: City: Goa', template_name: 'inline_tpl' })} />,
+    );
+    expect(inline).not.toContain('View Lead Details');
+    const text = renderToStaticMarkup(
+      <MessageBubble message={msg({ content_type: 'text', content_text: 'hi' })} leadDetailHref={HREF} />,
+    );
+    expect(text).not.toContain('View Lead Details');
+  });
+
+  it('historical placeholder text does not block the CTA', () => {
+    const out = renderToStaticMarkup(
+      <MessageBubble
+        message={msg({
+          content_text: 'Lead Name: Asha\n(View Lead Details link was sent with the WhatsApp button.)',
+          template_name: 'new_lead_details_link',
+        })}
+        leadDetailHref={HREF}
+      />,
+    );
+    expect(out).toContain('href="/dashboard/lead-details/notif-123"');
+    expect(out).toContain('View Lead Details');
+  });
+});

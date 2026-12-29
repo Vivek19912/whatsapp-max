@@ -972,12 +972,13 @@ describe("drainTableAssignmentNotifications", () => {
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const row = h.notifications[0];
     expect(row.detail_token_hash).toBe(hashDetailLinkToken(token!));
+    expect(row.sent_message_id).toBe("wa-1");
     expect(new Date(String(row.detail_link_expires_at)).getTime()).toBeGreaterThan(Date.now());
     expect(row.detail_link_revoked_at ?? null).toBeNull();
     // Plaintext token nowhere in the stored row or the Inbox mirror.
     expect(JSON.stringify(row)).not.toContain(token);
     const mirrored = h.inboxMessages.find((m) => m.content_type === "template");
-    expect(mirrored?.content_text).toContain("View Lead Details link was sent");
+    expect(mirrored?.content_text).not.toContain("View Lead Details link was sent");
     expect(String(mirrored?.content_text ?? "")).not.toContain(token);
     expect(String(mirrored?.content_text ?? "")).not.toContain("Bali");
   });

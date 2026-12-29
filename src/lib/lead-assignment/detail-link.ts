@@ -22,6 +22,8 @@ import { createHash, randomBytes } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import type { LeadDetailEntry } from "@/lib/meta-lead-ads/lead-details";
+import { hasMinRole, type AccountRole } from "@/lib/auth/roles";
+import { isRunOwnedByUser } from "@/lib/flows/workspace-ownership";
 
 /** Lead-details link lifetime. */
 export const DETAIL_LINK_EXPIRY_DAYS = 30;
@@ -109,6 +111,58 @@ export function isDetailLinkRowLive(
   if (!row.detail_link_expires_at) return false;
   const expires = new Date(row.detail_link_expires_at).getTime();
   return Number.isFinite(expires) && expires > now.getTime();
+}
+
+/**
+ * Authorization for the INTERNAL (authenticated) lead-details
+ * page and the Inbox link resolver. The caller must already be
+ * account-scoped (row.account_id === caller's account — enforced
+ * by both callers' queries); this decides WHO inside the account
+ * may open the snapshot:
+ *   - owner/admin (hasMinRole 'admin'), or
+ *   - the notification's assignee (assignees.user_id === caller), or
+ *   - the current Workspace run owner (Assigned To cell).
+ * Fail-closed: any lookup error counts as not authorized.
+ * Bearer expiry/revocation intentionally do NOT apply here —
+ * session authorization supersedes the public-link window.
+ */
+export async function canAccessLeadDetailNotification(
+  db: SupabaseClient,
+  row: {
+    account_id: string;
+    assignee_id: string | null;
+    flow_id: string | null;
+    flow_run_id: string | null;
+  },
+  caller: { userId: string; role: AccountRole },
+): Promise<boolean> {
+  if (hasMinRole(caller.role, "admin")) return true;
+  try {
+    if (row.assignee_id) {
+      const { data } = await db
+        .from("lead_assignment_table_assignees")
+        .select("user_id")
+        .eq("id", row.assignee_id)
+        .maybeSingle();
+      const assigneeUserId = (data as { user_id?: string | null } | null)?.user_id;
+      if (assigneeUserId && assigneeUserId === caller.userId) return true;
+    }
+  } catch {
+    // Fail closed below unless run ownership grants access.
+  }
+  try {
+    if (row.flow_id && row.flow_run_id) {
+      return await isRunOwnedByUser(db, {
+        accountId: row.account_id,
+        flowId: row.flow_id,
+        runId: row.flow_run_id,
+        userId: caller.userId,
+      });
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 /**

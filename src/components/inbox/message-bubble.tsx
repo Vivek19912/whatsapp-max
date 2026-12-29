@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 import type { Message, MessageReaction, MessageTemplate } from '@/types';
 import {
   Download,
+  ExternalLink,
   FileText,
   MapPin,
   LayoutTemplate,
@@ -53,6 +54,26 @@ interface MessageBubbleProps {
    * render from the row's own media_url only.
    */
   template?: TemplateHeaderInfo | null;
+  /**
+   * Authenticated internal lead-details href for link-mode
+   * assignment notifications (resolved by the thread via
+   * /api/lead-details/resolve). Renders a clickable
+   * "View Lead Details" button under template bubbles only.
+   */
+  leadDetailHref?: string | null;
+}
+
+/** Clickable internal lead-details action under a template bubble. */
+function LeadDetailButton({ href }: { href: string }) {
+  return (
+    <a
+      href={href}
+      className="border-primary-foreground/25 bg-primary-foreground/10 text-primary-foreground hover:bg-primary-foreground/20 mt-2 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors"
+    >
+      <ExternalLink className="size-3.5" aria-hidden />
+      View Lead Details
+    </a>
+  );
 }
 
 /**
@@ -860,6 +881,7 @@ export function MessageBubble({
   onToggleReaction,
   deliveryError,
   template,
+  leadDetailHref,
 }: MessageBubbleProps) {
   const isAgent =
     message.sender_type === 'agent' || message.sender_type === 'bot';
@@ -940,6 +962,11 @@ export function MessageBubble({
           onPrimary={isAgent && !isSticker}
           template={template}
         />
+        {message.content_type === 'template' && leadDetailHref ? (
+          <div className={isTemplateMedia ? 'px-2 pb-1' : 'px-2.5'}>
+            <LeadDetailButton href={leadDetailHref} />
+          </div>
+        ) : null}
         <div
           className={cn(
             'mt-1 flex items-center gap-1',

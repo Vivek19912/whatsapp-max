@@ -266,6 +266,12 @@ export async function middleware(request: NextRequest) {
     )
   }
 
+  // Internal lead-details pages carry customer PII: never let a
+  // shared cache retain the authenticated response.
+  if (request.nextUrl.pathname.startsWith('/dashboard/lead-details/')) {
+    supabaseResponse.headers.set('Cache-Control', 'private, no-store')
+  }
+
   return supabaseResponse
 }
 

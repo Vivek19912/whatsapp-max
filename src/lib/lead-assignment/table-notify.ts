@@ -561,16 +561,20 @@ export async function drainTableAssignmentNotifications(
     if (!claimed) continue;
 
     try {
+      let sentMessageId: string | null = null;
       if (row.channel === "email") {
         await sendAssignmentEmail(db, row, nowIso);
       } else {
-        await sendAssignmentWhatsapp(db, row);
+        sentMessageId = await sendAssignmentWhatsapp(db, row);
       }
       await db
         .from("lead_assignment_notifications")
         .update({
           status: "sent",
           sent_at: nowIso,
+          // Persist the wamid: it is the join key that lets the
+          // Inbox resolve this row's internal lead-details link.
+          ...(sentMessageId ? { sent_message_id: sentMessageId } : {}),
           last_error: null,
           next_attempt_at: null,
           updated_at: nowIso,
@@ -681,7 +685,7 @@ async function sendAssignmentEmail(
 async function sendAssignmentWhatsapp(
   db: SupabaseClient,
   row: Record<string, unknown>,
-): Promise<void> {
+): Promise<string> {
   const accountId = row.account_id as string;
   const phone =
     typeof row.to_phone === "string" ? sanitizePhoneForMeta(row.to_phone) : "";
@@ -807,10 +811,11 @@ async function sendAssignmentWhatsapp(
     bodyValues: body,
     providerMessageId: sendResult.messageId,
     salespersonPhone: row.to_phone as string,
-    // Rendered as a human-readable note only — the plaintext
+    // No placeholder text: the Inbox renders the CTA button from
+    // the resolver mapping (keyed by this wamid); the plaintext
     // token is never written to the Inbox message.
-    hasDetailLink: sendParams.linkButtonIndex !== null,
   });
+  return sendResult.messageId;
 }
 
 /**
@@ -935,13 +940,6 @@ export async function persistAssignmentWhatsappToInbox(
     bodyValues: string[];
     providerMessageId: string;
     salespersonPhone: string;
-    /**
-     * Link mode was used: the WhatsApp message carried a
-     * "View Lead Details" button instead of inline answers.
-     * The mirror notes that fact in plain text — it never
-     * stores the bearer token itself.
-     */
-    hasDetailLink?: boolean;
   },
 ): Promise<{ messageId: string } | null> {
   try {
@@ -999,12 +997,9 @@ export async function persistAssignmentWhatsappToInbox(
       .eq("message_id", providerMessageId)
       .maybeSingle();
     if (existing) return { messageId: (existing as { id: string }).id };
-    const renderedBase =
+    const rendered =
       renderAssignmentTemplateText(template.body_text, bodyValues) ||
       `[${template.name}]`;
-    const rendered = args.hasDetailLink
-      ? `${renderedBase}\n(View Lead Details link was sent with the WhatsApp button.)`
-      : renderedBase;
     const media = assignmentTemplateMedia(template);
     const { data: inserted, error: insertErr } = await db
       .from("messages")

@@ -397,6 +397,49 @@ export function MessageThread({
   const conversationId = conversation?.id;
   const hasUnread = (conversation?.unread_count ?? 0) > 0;
 
+  // Batch-resolve internal "View Lead Details" hrefs for link-mode
+  // assignment notifications in this thread (keyed by wamid).
+  // Failure is silent: bubbles simply render without the button.
+  const [leadDetailLinks, setLeadDetailLinks] = useState<Record<string, string>>({});
+  const leadResolveKeyRef = useRef("");
+  useEffect(() => {
+    const wamids = [
+      ...new Set(
+        messages
+          .filter((m) => m.content_type === "template" && m.message_id)
+          .map((m) => m.message_id as string),
+      ),
+    ];
+    if (wamids.length === 0) {
+      leadResolveKeyRef.current = "";
+      setLeadDetailLinks({});
+      return;
+    }
+    const batch = wamids.slice(-100);
+    const key = batch.join("|");
+    if (leadResolveKeyRef.current === key) return;
+    leadResolveKeyRef.current = key;
+    let cancelled = false;
+    void fetch("/api/lead-details/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ wamids: batch }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return { links: {} as Record<string, string> };
+        return (await res.json().catch(() => null)) as { links?: Record<string, string> } | null;
+      })
+      .then((json) => {
+        if (!cancelled) setLeadDetailLinks(json?.links ?? {});
+      })
+      .catch(() => {
+        if (!cancelled) setLeadDetailLinks({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [messages]);
+
   // Fetch messages whenever the selected conversation changes. Kept
   // separate from the unread-reset effect so that incoming messages
   // arriving while the thread is open don't trigger a full refetch —
@@ -1246,6 +1289,11 @@ export function MessageThread({
                             msg.content_type === "template" && msg.template_name
                               ? (templatesByName.get(msg.template_name) ?? null)
                               : undefined
+                          }
+                          leadDetailHref={
+                            msg.content_type === "template" && msg.message_id
+                              ? (leadDetailLinks[msg.message_id] ?? null)
+                              : null
                           }
                         />
                       </MessageActions>
