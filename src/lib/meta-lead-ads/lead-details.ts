@@ -247,6 +247,21 @@ function entriesFromAnswers(
   return entries;
 }
 
+const EMAIL_ADDRESS_PATTERN =
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+
+/**
+ * True when the text contains an email address anywhere.
+ * Display-time filter for the internal lead-details page, which
+ * never shows email answers (the address is usually also the
+ * lead's contact identity shown elsewhere in the CRM). Stored
+ * snapshots are never modified.
+ */
+export function containsEmailAddress(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  return EMAIL_ADDRESS_PATTERN.test(value);
+}
+
 /** One answered form question, structured for snapshot storage. */
 export interface LeadDetailEntry {
   question: string;

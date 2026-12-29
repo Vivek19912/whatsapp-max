@@ -104,6 +104,8 @@ function liveRow(overrides: Record<string, unknown> = {}) {
     lead_details_structured: [
       { question: "Travel destination", answer: "Bali" },
       { question: "phone_number_verified", answer: "true" },
+      { question: "What is your email address?", answer: "asha@example.com" },
+      { question: "How can we contact you?", answer: "Email me at asha@example.com please" },
     ],
     detail_token_hash: "a".repeat(64),
     created_at: "2026-12-29T10:00:00.000Z",
@@ -123,13 +125,24 @@ beforeEach(() => {
 });
 
 describe("internal lead-details page", () => {
-  it("renders the snapshot for the assigned salesperson", async () => {
+  it("renders the minimal snapshot for the assigned salesperson (no phone/form/branding/email answers)", async () => {
     const el = await InternalLeadDetailsPage(PARAMS);
     const html = renderToStaticMarkup(el);
     expect(html).toContain("Asha Verma");
     expect(html).toContain("Travel destination");
     expect(html).toContain("Bali");
-    expect(html).toContain("Travel Form");
+    // Simplified internal design: none of these may appear.
+    expect(html).not.toContain("+919876543210");
+    expect(html).not.toContain("tel:");
+    expect(html).not.toContain("Travel Form");
+    expect(html).not.toContain("LeadFix");
+    expect(html).not.toContain("Lead Details");
+    expect(html).not.toContain("Customer");
+    expect(html).not.toContain("Form Responses");
+    // Email-containing answers hidden entirely (question + answer).
+    expect(html).not.toContain("asha@example.com");
+    expect(html).not.toContain("What is your email address?");
+    expect(html).not.toContain("How can we contact you?");
     expect(html).not.toContain("phone_number_verified");
   });
 

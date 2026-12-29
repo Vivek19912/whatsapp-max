@@ -84,24 +84,16 @@ export default async function InternalLeadDetailsPage({
 
   const entries = parseLeadDetailEntries(row.lead_details_structured);
 
-  let formName: string | null = null;
-  if (row.form_id) {
-    const { data: form } = await db
-      .from("meta_lead_forms")
-      .select("form_name")
-      .eq("id", row.form_id)
-      .eq("account_id", row.account_id)
-      .maybeSingle();
-    const name = (form as { form_name?: string | null } | null)?.form_name;
-    formName = typeof name === "string" && name.trim() !== "" ? name.trim() : null;
-  }
-
+  // Minimal internal presentation: lead name + Q&A only. No phone,
+  // form name, branding, or received-date metadata is fetched or
+  // shown on this authenticated page.
   return (
     <LeadDetailsView
+      variant="internal"
       leadName={row.lead_name}
-      leadPhone={row.lead_phone}
-      formName={formName}
-      receivedAt={row.created_at}
+      leadPhone={null}
+      formName={null}
+      receivedAt={null}
       entries={entries}
     />
   );

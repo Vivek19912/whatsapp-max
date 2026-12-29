@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildLeadDetailEntries,
+  containsEmailAddress,
   formatLeadDetailsForNotification,
   formatLeadDetailEntries,
   humanizeQuestionKey,
@@ -190,6 +191,24 @@ describe("formatLeadDetailsForNotification — legacy answers fallback", () => {
     expect(
       formatLeadDetailsForNotification({ fieldData: [], answers: { full_name: "A" } }),
     ).toBe(LEAD_DETAILS_NO_RESPONSES);
+  });
+});
+
+describe("containsEmailAddress", () => {
+  it("detects bare and embedded addresses", () => {
+    expect(containsEmailAddress("akash@example.com")).toBe(true);
+    expect(containsEmailAddress("Email me at akash.smith+trips@mail.travel-agency.co.in please")).toBe(true);
+    expect(containsEmailAddress("ASHA@EXAMPLE.COM")).toBe(true);
+  });
+
+  it("does not flag ordinary answers", () => {
+    expect(containsEmailAddress("We sell B2C tour packages")).toBe(false);
+    expect(containsEmailAddress("Meet @ the office at 5, room v2.0")).toBe(false);
+    expect(containsEmailAddress("a@b")).toBe(false);
+    expect(containsEmailAddress("")).toBe(false);
+    expect(containsEmailAddress(null)).toBe(false);
+    expect(containsEmailAddress(undefined)).toBe(false);
+    expect(containsEmailAddress(42)).toBe(false);
   });
 });
 

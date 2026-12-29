@@ -8,7 +8,10 @@ import { Phone } from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PRODUCT_NAME } from "@/lib/site";
-import type { LeadDetailEntry } from "@/lib/meta-lead-ads/lead-details";
+import {
+  containsEmailAddress,
+  type LeadDetailEntry,
+} from "@/lib/meta-lead-ads/lead-details";
 
 export interface LeadDetailsViewProps {
   leadName: string | null;
@@ -17,6 +20,13 @@ export interface LeadDetailsViewProps {
   /** ISO instant the notification/lead was received, when known. */
   receivedAt: string | null;
   entries: LeadDetailEntry[];
+  /**
+   * "public" (default): full branded page with contact card.
+   * "internal": minimal authenticated view — lead name + Q&A only,
+   * no branding/phone/form metadata, and any answer containing an
+   * email address is hidden entirely.
+   */
+  variant?: "public" | "internal";
 }
 
 function formatReceivedDate(value: string | null): string | null {
@@ -40,7 +50,38 @@ export function LeadDetailsView({
   formName,
   receivedAt,
   entries,
+  variant = "public",
 }: LeadDetailsViewProps) {
+  if (variant === "internal") {
+    const visible = entries.filter((e) => !containsEmailAddress(e.answer));
+    return (
+      <main className="flex flex-col gap-6 py-2">
+        {leadName?.trim() ? (
+          <p className="text-xl font-semibold break-words text-foreground">
+            {leadName}
+          </p>
+        ) : null}
+        {visible.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No additional form responses provided.
+          </p>
+        ) : (
+          <div className="flex flex-col divide-y divide-border">
+            {visible.map((entry, i) => (
+              <div key={`${entry.question}-${i}`} className="py-4 first:pt-0 last:pb-0">
+                <p className="text-base font-medium break-words text-foreground">
+                  {entry.question}
+                </p>
+                <p className="mt-1.5 text-base whitespace-pre-wrap break-words text-muted-foreground">
+                  {entry.answer}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+      </main>
+    );
+  }
   const receivedLabel = formatReceivedDate(receivedAt);
   const phoneDigits = (leadPhone ?? "").replace(/[^\d+]/g, "");
 
