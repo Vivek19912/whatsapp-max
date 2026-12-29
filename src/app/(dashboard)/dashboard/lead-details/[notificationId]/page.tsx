@@ -84,17 +84,8 @@ export default async function InternalLeadDetailsPage({
 
   const entries = parseLeadDetailEntries(row.lead_details_structured);
 
-  // Minimal internal presentation: lead name + Q&A only. No phone,
-  // form name, branding, or received-date metadata is fetched or
-  // shown on this authenticated page.
-  return (
-    <LeadDetailsView
-      variant="internal"
-      leadName={row.lead_name}
-      leadPhone={null}
-      formName={null}
-      receivedAt={null}
-      entries={entries}
-    />
-  );
+  // Minimal presentation (shared with the public page): lead
+  // name + Q&A only. No phone, form name, branding, or
+  // received-date metadata is fetched or shown.
+  return <LeadDetailsView leadName={row.lead_name} entries={entries} />;
 }

@@ -57,28 +57,5 @@ export default async function LeadDetailsPage({
   const { row } = resolved;
   const entries = parseLeadDetailEntries(row.lead_details_structured);
 
-  // Form name is display-only context; fetched by the row's own
-  // form_id scoped to the row's account. Snapshot content itself
-  // never comes from live form metadata.
-  let formName: string | null = null;
-  if (row.form_id) {
-    const { data: form } = await db
-      .from("meta_lead_forms")
-      .select("form_name")
-      .eq("id", row.form_id)
-      .eq("account_id", row.account_id)
-      .maybeSingle();
-    const name = (form as { form_name?: string | null } | null)?.form_name;
-    formName = typeof name === "string" && name.trim() !== "" ? name.trim() : null;
-  }
-
-  return (
-    <LeadDetailsView
-      leadName={row.lead_name}
-      leadPhone={row.lead_phone}
-      formName={formName}
-      receivedAt={row.created_at}
-      entries={entries}
-    />
-  );
+  return <LeadDetailsView leadName={row.lead_name} entries={entries} />;
 }

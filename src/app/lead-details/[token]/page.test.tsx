@@ -41,6 +41,8 @@ function liveRow(overrides: Partial<DetailLinkRow> = {}): DetailLinkRow {
       { question: "What is your primary travel business?", answer: "We sell B2C tour packages" },
       { question: "phone_number_verified", answer: "true" },
       { question: "Company name", answer: "Open Earth" },
+      { question: "What is your email?", answer: "asha@example.com" },
+      { question: "How can we contact you?", answer: "Please email me at asha@example.com" },
     ],
     detail_link_expires_at: new Date(Date.now() + 86400000).toISOString(),
     detail_link_revoked_at: null,
@@ -60,15 +62,26 @@ beforeEach(() => {
 });
 
 describe("/lead-details/[token] page", () => {
-  it("renders customer + structured answers for a live token, internal fields excluded", async () => {
+  it("renders the simplified name + Q&A layout for a live token (no phone/form/branding)", async () => {
     const html = await render(TOKEN);
     expect(html).toContain("Asha Verma");
-    expect(html).toContain('href="tel:+919876543210"');
-    expect(html).toContain("Travel Enquiry Form");
     expect(html).toContain("What is your primary travel business?");
     expect(html).toContain("We sell B2C tour packages");
     expect(html).toContain("Company name");
     expect(html).toContain("Open Earth");
+    // Simplified public design: none of the old chrome/metadata.
+    expect(html).not.toContain("+919876543210");
+    expect(html).not.toContain("tel:");
+    expect(html).not.toContain("Travel Enquiry Form");
+    expect(html).not.toContain("LeadFix");
+    expect(html).not.toContain("Lead Details");
+    expect(html).not.toContain("Customer");
+    expect(html).not.toContain("Form Responses");
+    expect(html).not.toContain("Received:");
+    // Email answers excluded entirely; internal fields excluded.
+    expect(html).not.toContain("asha@example.com");
+    expect(html).not.toContain("What is your email?");
+    expect(html).not.toContain("How can we contact you?");
     expect(html).not.toContain("phone_number_verified");
     expect(html).not.toContain(TOKEN);
   });
