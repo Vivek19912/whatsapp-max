@@ -16,10 +16,15 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  configuredAppOrigin,
+  findLeadDetailsButtonIndex,
+} from '@/lib/lead-assignment/detail-link-url';
 
 interface ApprovedTemplateOption {
   name: string;
   language: string;
+  buttons?: Array<{ type?: unknown; url?: unknown }> | null;
 }
 
 const NONE_VALUE = "__none__";
@@ -54,7 +59,7 @@ export function ReminderTemplatePanel() {
         const [tmplRes, settingRes] = await Promise.all([
           supabase
             .from('message_templates')
-            .select('name, language')
+            .select('name, language, buttons')
             .eq('account_id', accountId)
             .eq('status', 'APPROVED')
             .order('name'),
@@ -97,6 +102,30 @@ export function ReminderTemplatePanel() {
   const dirty =
     (draft === NONE_VALUE ? null : draft) !==
     (saved.name ? `${saved.name}|||${saved.language}` : null);
+
+  // Dynamic URL-button guidance for the current draft selection.
+  // A recognised lead-details button is populated per recipient
+  // for Workspace-linked reminders only — standalone reminders
+  // fail closed at send time. Any other dynamic URL button cannot
+  // be filled by a reminder send at all. Static buttons are fine.
+  const draftTemplate =
+    draft === NONE_VALUE
+      ? null
+      : (options.find((t) => `${t.name}|||${t.language}` === draft) ?? null);
+  const draftButtons = Array.isArray(draftTemplate?.buttons)
+    ? draftTemplate.buttons
+    : [];
+  const draftHasLeadDetailsButton =
+    findLeadDetailsButtonIndex(draftButtons, configuredAppOrigin()) !== null;
+  const draftHasOtherDynamicButton =
+    !draftHasLeadDetailsButton &&
+    draftButtons.some(
+      (b) =>
+        typeof b?.type === 'string' &&
+        b.type.toUpperCase() === 'URL' &&
+        typeof b?.url === 'string' &&
+        b.url.includes('{{'),
+    );
 
   async function handleSave() {
     const cleared = draft === NONE_VALUE;
@@ -167,6 +196,21 @@ export function ReminderTemplatePanel() {
             variable {`{{1}}`} — the template must be APPROVED with
             exactly one body variable.
           </p>
+          {draftHasLeadDetailsButton ? (
+            <p className="text-xs text-amber-600 dark:text-amber-500" role="alert">
+              This template has a dynamic “View Lead Details” button. It
+              can only be sent with reminders linked to a Workspace lead —
+              standalone reminders using this template will fail to send.
+            </p>
+          ) : null}
+          {draftHasOtherDynamicButton ? (
+            <p className="text-xs text-destructive" role="alert">
+              This template has a dynamic URL button that reminders cannot
+              fill. Reminder sends with this template will fail — choose a
+              template without a dynamic URL button (or with a LeadFix
+              “View Lead Details” button for Workspace-linked reminders).
+            </p>
+          ) : null}
         </div>
         <div>
           <Button

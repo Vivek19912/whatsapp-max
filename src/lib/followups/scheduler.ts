@@ -76,6 +76,9 @@ interface FollowupRow {
   status: string;
   attempts: number;
   created_by: string | null;
+  /** Workspace linkage (migration 126); null = standalone reminder. */
+  source_kind: string | null;
+  source_run_id: string | null;
   /**
    * Explicit per-reminder destination override (migration 140).
    * When true, the scheduler never re-points recipient_phone at the
@@ -101,6 +104,8 @@ function toFollowup(row: Record<string, unknown>): FollowupRow {
     status: row.status as string,
     attempts: (row.attempts as number) ?? 0,
     created_by: (row.created_by as string | null) ?? null,
+    source_kind: (row.source_kind as string | null) ?? null,
+    source_run_id: (row.source_run_id as string | null) ?? null,
     recipient_custom: (row.recipient_custom as boolean | null) ?? false,
   };
 }
@@ -336,7 +341,19 @@ async function processOne(
       const result = await sendReminderViaTemplate(
         db,
         current.account_id,
-        { to: phone, text: current.message_text },
+        {
+          to: phone,
+          text: current.message_text,
+          // Workspace linkage for dynamic lead-details buttons:
+          // only rows created from a Workspace lead row carry a
+          // source run; standalone reminders pass null and fail
+          // closed against such templates (see reminder-send).
+          followupId: current.id,
+          sourceRunId:
+            current.source_kind === 'meta_workspace_followup'
+              ? current.source_run_id
+              : null,
+        },
         // Personal-first template resolution: this reminder sends
         // through ITS CREATOR's fallback template when set — never
         // another agent's configuration.

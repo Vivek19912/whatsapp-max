@@ -70,6 +70,9 @@ export interface DetailLinkRow {
   detail_link_expires_at: string | null;
   detail_link_revoked_at: string | null;
   created_at: string | null;
+  /** Workspace linkage (assignment rows only; absent on older selects). */
+  flow_id?: string | null;
+  flow_run_id?: string | null;
 }
 
 /**
@@ -181,7 +184,7 @@ export async function loadLeadDetailLink(
   const { data, error } = await db
     .from("lead_assignment_notifications")
     .select(
-      "account_id, form_id, lead_name, lead_phone, lead_details_structured, detail_link_expires_at, detail_link_revoked_at, created_at",
+      "account_id, form_id, lead_name, lead_phone, lead_details_structured, detail_link_expires_at, detail_link_revoked_at, created_at, flow_id, flow_run_id",
     )
     .eq("detail_token_hash", hashDetailLinkToken(token))
     .maybeSingle();

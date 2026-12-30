@@ -1,6 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { decrypt } from "@/lib/whatsapp/encryption";
+import { ensureReminderDetailLinkToken } from "@/lib/followups/reminder-detail-link";
+import {
+  findLeadDetailsButtonIndex,
+  configuredAppOrigin,
+} from "@/lib/lead-assignment/detail-link-url";
 import { sendTemplateMessage, sendTextMessage } from "@/lib/whatsapp/meta-api";
 import { buildSendComponents } from "@/lib/whatsapp/template-send-builder";
 import type { MessageTemplate } from "@/types";
@@ -48,6 +53,19 @@ export interface ReminderSendParams {
   to: string;
   /** Reminder body (already trimmed, within Meta's text cap). */
   text: string;
+  /**
+   * The reminder row id (whatsapp_followups.id). Required only when
+   * the resolved template carries a dynamic lead-details URL
+   * button: the per-recipient link is minted against this row.
+   */
+  followupId?: string | null;
+  /**
+   * Workspace lead linkage (flow_runs.id) for workspace-created
+   * reminders. Null/absent for standalone reminders — a dynamic
+   * lead-details button template then fails closed (there is no
+   * lead for the button to open).
+   */
+  sourceRunId?: string | null;
 }
 
 export interface ReminderSendResult {
@@ -226,7 +244,14 @@ function assertTemplateParamSendable(param: string, templateName: string, langua
  *   - not APPROVED → `template_unapproved`
  *   - body without exactly one `{{1}}`, or extra send-time
  *     requirements the reminder cannot satisfy (media/text header
- *     variables, URL-button variables) → `template_invalid`
+ *     variables, generic URL-button variables) → `template_invalid`
+ *   - EXCEPTION: a dynamic "View Lead Details" URL button
+ *     (`<app origin>/lead-details/{{1}}`, recognised strictly by
+ *     findLeadDetailsButtonIndex) IS satisfiable — with a
+ *     per-recipient secure token minted against the reminder row —
+ *     but only for workspace-linked reminders. A standalone
+ *     reminder (no sourceRunId) through such a template fails
+ *     closed as `template_invalid` with an actionable message.
  */
 export async function sendReminderViaTemplate(
   db: SupabaseClient,
@@ -356,14 +381,51 @@ export async function sendReminderViaTemplate(
   }
   assertTemplateParamSendable(param, templateName, language);
 
+  // Dynamic "View Lead Details" URL button: recognised strictly
+  // (this app's origin + exact /lead-details/{{1}} suffix — the
+  // same rule assignment notifications use). When present, the
+  // button suffix is a per-recipient secure token minted against
+  // THIS reminder row + recipient (migration 216); a live link is
+  // reused verbatim across retries so a delivered link is never
+  // invalidated by a resend. Standalone reminders have no lead to
+  // open, so the template is rejected clearly and fail-closed —
+  // never sent without its button parameter (Meta would reject
+  // it anyway, less clearly). Generic dynamic URL buttons are
+  // NOT recognised here and keep failing pre-flight below.
+  const linkButtonIndex = findLeadDetailsButtonIndex(
+    (row.buttons ?? []) as Array<{ type?: unknown; url?: unknown }>,
+    configuredAppOrigin(),
+  );
+  let buttonParams: Record<number, string> | undefined;
+  if (linkButtonIndex !== null) {
+    if (!params.followupId || !params.sourceRunId) {
+      throw new SendMessageError(
+        "template_invalid",
+        `The configured reminder template "${templateName}" (${language}) has a dynamic "View Lead Details" button, so it can only be sent with reminders linked to a Workspace lead. This reminder is not linked to a lead — link it from the Workspace lead row, or choose a reminder template without a dynamic URL button.`,
+        400,
+      );
+    }
+    const token = await ensureReminderDetailLinkToken(db, {
+      accountId,
+      followupId: params.followupId,
+      recipientPhone: to,
+    });
+    buttonParams = { [linkButtonIndex]: token };
+  }
+
   // Pre-flight the exact Meta components BEFORE touching the
   // network: a template needing more than the single body value
-  // (media/text header variable, URL-button variable) can never be
-  // satisfied by a reminder send. Surfacing it here keeps the
-  // failure classified as `template_invalid` with the precise
-  // reason instead of a misleading Meta error after the fact.
+  // (media/text header variable, generic URL-button variable) can
+  // never be satisfied by a reminder send. Surfacing it here keeps
+  // the failure classified as `template_invalid` with the precise
+  // reason instead of a misleading Meta error after the fact. A
+  // recognised lead-details button is satisfied above via
+  // buttonParams.
   try {
-    buildSendComponents(row, { body: [param] });
+    buildSendComponents(row, {
+      body: [param],
+      ...(buttonParams ? { buttonParams } : {}),
+    });
   } catch (err) {
     throw new SendMessageError(
       "template_invalid",
@@ -380,13 +442,19 @@ export async function sendReminderViaTemplate(
       templateName,
       language,
       template: row,
-      messageParams: { body: [param] },
+      messageParams: {
+        body: [param],
+        ...(buttonParams ? { buttonParams } : {}),
+      },
     });
     // Complete rendered body using the SAME values sent to Meta —
     // persisted to messages.content_text so the Inbox matches the
     // handset. Includes static header/footer text when the template
     // defines them (reminder templates are body-single-var; media
-    // headers / button vars already rejected above).
+    // headers / generic button vars already rejected above). The
+    // lead-details button TOKEN is deliberately never included —
+    // renderedText is persisted to the Inbox, and the plaintext
+    // bearer must only ever travel inside the WhatsApp button.
     const renderedBody = renderTemplateMessageText(
       row.body_text ?? "",
       { body: [param] },
